@@ -13,7 +13,8 @@
     "test": "vitest run",
     "build": "cd apps/web && node --run build",
     "test:e2e": "playwright test",
-    "check": "node --run lint && node --run typecheck && node --run test && node --run build"
+    "check:master": "node --test scripts/master/audit.test.mjs",
+    "check": "node --run lint && node --run typecheck && node --run test && node --run check:master && node --run build"
   },
   "devDependencies": {
     "@biomejs/biome": "2.3.8",
