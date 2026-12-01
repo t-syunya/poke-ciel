@@ -5,7 +5,11 @@ export default defineConfig({
   esbuild: { jsx: "automatic" },
   test: {
     environment: "node",
-    include: ["apps/*/src/**/*.test.{ts,tsx}", "packages/*/src/**/*.test.ts"],
+    include: [
+      "apps/*/src/**/*.test.{ts,tsx}",
+      "packages/*/src/**/*.test.ts",
+      "tests/**/*.test.ts",
+    ],
     passWithNoTests: false,
   },
 });
