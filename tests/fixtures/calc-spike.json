@@ -1,0 +1,2252 @@
+{
+  "revisions": {
+    "calc": "a47b552c30c132c692c57e848691ffebaf17639b",
+    "showdown": "c06359d6f639525900f26cd90cefeb9761b74209"
+  },
+  "oracle": "Champions statModify and actions.modifyDamage; controlled neutral event harness",
+  "statRows": [
+    {
+      "stat": "hp",
+      "base": 1,
+      "points": 0,
+      "nature": "Hardy",
+      "calc": 1,
+      "showdown": 76,
+      "status": "unsupported"
+    },
+    {
+      "stat": "hp",
+      "base": 1,
+      "points": 0,
+      "nature": "Adamant",
+      "calc": 1,
+      "showdown": 76,
+      "status": "unsupported"
+    },
+    {
+      "stat": "hp",
+      "base": 1,
+      "points": 0,
+      "nature": "Modest",
+      "calc": 1,
+      "showdown": 76,
+      "status": "unsupported"
+    },
+    {
+      "stat": "hp",
+      "base": 1,
+      "points": 1,
+      "nature": "Hardy",
+      "calc": 1,
+      "showdown": 77,
+      "status": "unsupported"
+    },
+    {
+      "stat": "hp",
+      "base": 1,
+      "points": 1,
+      "nature": "Adamant",
+      "calc": 1,
+      "showdown": 77,
+      "status": "unsupported"
+    },
+    {
+      "stat": "hp",
+      "base": 1,
+      "points": 1,
+      "nature": "Modest",
+      "calc": 1,
+      "showdown": 77,
+      "status": "unsupported"
+    },
+    {
+      "stat": "hp",
+      "base": 1,
+      "points": 31,
+      "nature": "Hardy",
+      "calc": 1,
+      "showdown": 107,
+      "status": "unsupported"
+    },
+    {
+      "stat": "hp",
+      "base": 1,
+      "points": 31,
+      "nature": "Adamant",
+      "calc": 1,
+      "showdown": 107,
+      "status": "unsupported"
+    },
+    {
+      "stat": "hp",
+      "base": 1,
+      "points": 31,
+      "nature": "Modest",
+      "calc": 1,
+      "showdown": 107,
+      "status": "unsupported"
+    },
+    {
+      "stat": "hp",
+      "base": 1,
+      "points": 32,
+      "nature": "Hardy",
+      "calc": 1,
+      "showdown": 108,
+      "status": "unsupported"
+    },
+    {
+      "stat": "hp",
+      "base": 1,
+      "points": 32,
+      "nature": "Adamant",
+      "calc": 1,
+      "showdown": 108,
+      "status": "unsupported"
+    },
+    {
+      "stat": "hp",
+      "base": 1,
+      "points": 32,
+      "nature": "Modest",
+      "calc": 1,
+      "showdown": 108,
+      "status": "unsupported"
+    },
+    {
+      "stat": "hp",
+      "base": 80,
+      "points": 0,
+      "nature": "Hardy",
+      "calc": 155,
+      "showdown": 155,
+      "status": "supported"
+    },
+    {
+      "stat": "hp",
+      "base": 80,
+      "points": 0,
+      "nature": "Adamant",
+      "calc": 155,
+      "showdown": 155,
+      "status": "supported"
+    },
+    {
+      "stat": "hp",
+      "base": 80,
+      "points": 0,
+      "nature": "Modest",
+      "calc": 155,
+      "showdown": 155,
+      "status": "supported"
+    },
+    {
+      "stat": "hp",
+      "base": 80,
+      "points": 1,
+      "nature": "Hardy",
+      "calc": 156,
+      "showdown": 156,
+      "status": "supported"
+    },
+    {
+      "stat": "hp",
+      "base": 80,
+      "points": 1,
+      "nature": "Adamant",
+      "calc": 156,
+      "showdown": 156,
+      "status": "supported"
+    },
+    {
+      "stat": "hp",
+      "base": 80,
+      "points": 1,
+      "nature": "Modest",
+      "calc": 156,
+      "showdown": 156,
+      "status": "supported"
+    },
+    {
+      "stat": "hp",
+      "base": 80,
+      "points": 31,
+      "nature": "Hardy",
+      "calc": 186,
+      "showdown": 186,
+      "status": "supported"
+    },
+    {
+      "stat": "hp",
+      "base": 80,
+      "points": 31,
+      "nature": "Adamant",
+      "calc": 186,
+      "showdown": 186,
+      "status": "supported"
+    },
+    {
+      "stat": "hp",
+      "base": 80,
+      "points": 31,
+      "nature": "Modest",
+      "calc": 186,
+      "showdown": 186,
+      "status": "supported"
+    },
+    {
+      "stat": "hp",
+      "base": 80,
+      "points": 32,
+      "nature": "Hardy",
+      "calc": 187,
+      "showdown": 187,
+      "status": "supported"
+    },
+    {
+      "stat": "hp",
+      "base": 80,
+      "points": 32,
+      "nature": "Adamant",
+      "calc": 187,
+      "showdown": 187,
+      "status": "supported"
+    },
+    {
+      "stat": "hp",
+      "base": 80,
+      "points": 32,
+      "nature": "Modest",
+      "calc": 187,
+      "showdown": 187,
+      "status": "supported"
+    },
+    {
+      "stat": "hp",
+      "base": 100,
+      "points": 0,
+      "nature": "Hardy",
+      "calc": 175,
+      "showdown": 175,
+      "status": "supported"
+    },
+    {
+      "stat": "hp",
+      "base": 100,
+      "points": 0,
+      "nature": "Adamant",
+      "calc": 175,
+      "showdown": 175,
+      "status": "supported"
+    },
+    {
+      "stat": "hp",
+      "base": 100,
+      "points": 0,
+      "nature": "Modest",
+      "calc": 175,
+      "showdown": 175,
+      "status": "supported"
+    },
+    {
+      "stat": "hp",
+      "base": 100,
+      "points": 1,
+      "nature": "Hardy",
+      "calc": 176,
+      "showdown": 176,
+      "status": "supported"
+    },
+    {
+      "stat": "hp",
+      "base": 100,
+      "points": 1,
+      "nature": "Adamant",
+      "calc": 176,
+      "showdown": 176,
+      "status": "supported"
+    },
+    {
+      "stat": "hp",
+      "base": 100,
+      "points": 1,
+      "nature": "Modest",
+      "calc": 176,
+      "showdown": 176,
+      "status": "supported"
+    },
+    {
+      "stat": "hp",
+      "base": 100,
+      "points": 31,
+      "nature": "Hardy",
+      "calc": 206,
+      "showdown": 206,
+      "status": "supported"
+    },
+    {
+      "stat": "hp",
+      "base": 100,
+      "points": 31,
+      "nature": "Adamant",
+      "calc": 206,
+      "showdown": 206,
+      "status": "supported"
+    },
+    {
+      "stat": "hp",
+      "base": 100,
+      "points": 31,
+      "nature": "Modest",
+      "calc": 206,
+      "showdown": 206,
+      "status": "supported"
+    },
+    {
+      "stat": "hp",
+      "base": 100,
+      "points": 32,
+      "nature": "Hardy",
+      "calc": 207,
+      "showdown": 207,
+      "status": "supported"
+    },
+    {
+      "stat": "hp",
+      "base": 100,
+      "points": 32,
+      "nature": "Adamant",
+      "calc": 207,
+      "showdown": 207,
+      "status": "supported"
+    },
+    {
+      "stat": "hp",
+      "base": 100,
+      "points": 32,
+      "nature": "Modest",
+      "calc": 207,
+      "showdown": 207,
+      "status": "supported"
+    },
+    {
+      "stat": "atk",
+      "base": 1,
+      "points": 0,
+      "nature": "Hardy",
+      "calc": 21,
+      "showdown": 21,
+      "status": "supported"
+    },
+    {
+      "stat": "atk",
+      "base": 1,
+      "points": 0,
+      "nature": "Adamant",
+      "calc": 23,
+      "showdown": 23,
+      "status": "supported"
+    },
+    {
+      "stat": "atk",
+      "base": 1,
+      "points": 0,
+      "nature": "Modest",
+      "calc": 18,
+      "showdown": 18,
+      "status": "supported"
+    },
+    {
+      "stat": "atk",
+      "base": 1,
+      "points": 1,
+      "nature": "Hardy",
+      "calc": 22,
+      "showdown": 22,
+      "status": "supported"
+    },
+    {
+      "stat": "atk",
+      "base": 1,
+      "points": 1,
+      "nature": "Adamant",
+      "calc": 24,
+      "showdown": 24,
+      "status": "supported"
+    },
+    {
+      "stat": "atk",
+      "base": 1,
+      "points": 1,
+      "nature": "Modest",
+      "calc": 19,
+      "showdown": 19,
+      "status": "supported"
+    },
+    {
+      "stat": "atk",
+      "base": 1,
+      "points": 31,
+      "nature": "Hardy",
+      "calc": 52,
+      "showdown": 52,
+      "status": "supported"
+    },
+    {
+      "stat": "atk",
+      "base": 1,
+      "points": 31,
+      "nature": "Adamant",
+      "calc": 57,
+      "showdown": 57,
+      "status": "supported"
+    },
+    {
+      "stat": "atk",
+      "base": 1,
+      "points": 31,
+      "nature": "Modest",
+      "calc": 46,
+      "showdown": 46,
+      "status": "supported"
+    },
+    {
+      "stat": "atk",
+      "base": 1,
+      "points": 32,
+      "nature": "Hardy",
+      "calc": 53,
+      "showdown": 53,
+      "status": "supported"
+    },
+    {
+      "stat": "atk",
+      "base": 1,
+      "points": 32,
+      "nature": "Adamant",
+      "calc": 58,
+      "showdown": 58,
+      "status": "supported"
+    },
+    {
+      "stat": "atk",
+      "base": 1,
+      "points": 32,
+      "nature": "Modest",
+      "calc": 47,
+      "showdown": 47,
+      "status": "supported"
+    },
+    {
+      "stat": "atk",
+      "base": 80,
+      "points": 0,
+      "nature": "Hardy",
+      "calc": 100,
+      "showdown": 100,
+      "status": "supported"
+    },
+    {
+      "stat": "atk",
+      "base": 80,
+      "points": 0,
+      "nature": "Adamant",
+      "calc": 110,
+      "showdown": 110,
+      "status": "supported"
+    },
+    {
+      "stat": "atk",
+      "base": 80,
+      "points": 0,
+      "nature": "Modest",
+      "calc": 90,
+      "showdown": 90,
+      "status": "supported"
+    },
+    {
+      "stat": "atk",
+      "base": 80,
+      "points": 1,
+      "nature": "Hardy",
+      "calc": 101,
+      "showdown": 101,
+      "status": "supported"
+    },
+    {
+      "stat": "atk",
+      "base": 80,
+      "points": 1,
+      "nature": "Adamant",
+      "calc": 111,
+      "showdown": 111,
+      "status": "supported"
+    },
+    {
+      "stat": "atk",
+      "base": 80,
+      "points": 1,
+      "nature": "Modest",
+      "calc": 90,
+      "showdown": 90,
+      "status": "supported"
+    },
+    {
+      "stat": "atk",
+      "base": 80,
+      "points": 31,
+      "nature": "Hardy",
+      "calc": 131,
+      "showdown": 131,
+      "status": "supported"
+    },
+    {
+      "stat": "atk",
+      "base": 80,
+      "points": 31,
+      "nature": "Adamant",
+      "calc": 144,
+      "showdown": 144,
+      "status": "supported"
+    },
+    {
+      "stat": "atk",
+      "base": 80,
+      "points": 31,
+      "nature": "Modest",
+      "calc": 117,
+      "showdown": 117,
+      "status": "supported"
+    },
+    {
+      "stat": "atk",
+      "base": 80,
+      "points": 32,
+      "nature": "Hardy",
+      "calc": 132,
+      "showdown": 132,
+      "status": "supported"
+    },
+    {
+      "stat": "atk",
+      "base": 80,
+      "points": 32,
+      "nature": "Adamant",
+      "calc": 145,
+      "showdown": 145,
+      "status": "supported"
+    },
+    {
+      "stat": "atk",
+      "base": 80,
+      "points": 32,
+      "nature": "Modest",
+      "calc": 118,
+      "showdown": 118,
+      "status": "supported"
+    },
+    {
+      "stat": "atk",
+      "base": 100,
+      "points": 0,
+      "nature": "Hardy",
+      "calc": 120,
+      "showdown": 120,
+      "status": "supported"
+    },
+    {
+      "stat": "atk",
+      "base": 100,
+      "points": 0,
+      "nature": "Adamant",
+      "calc": 132,
+      "showdown": 132,
+      "status": "supported"
+    },
+    {
+      "stat": "atk",
+      "base": 100,
+      "points": 0,
+      "nature": "Modest",
+      "calc": 108,
+      "showdown": 108,
+      "status": "supported"
+    },
+    {
+      "stat": "atk",
+      "base": 100,
+      "points": 1,
+      "nature": "Hardy",
+      "calc": 121,
+      "showdown": 121,
+      "status": "supported"
+    },
+    {
+      "stat": "atk",
+      "base": 100,
+      "points": 1,
+      "nature": "Adamant",
+      "calc": 133,
+      "showdown": 133,
+      "status": "supported"
+    },
+    {
+      "stat": "atk",
+      "base": 100,
+      "points": 1,
+      "nature": "Modest",
+      "calc": 108,
+      "showdown": 108,
+      "status": "supported"
+    },
+    {
+      "stat": "atk",
+      "base": 100,
+      "points": 31,
+      "nature": "Hardy",
+      "calc": 151,
+      "showdown": 151,
+      "status": "supported"
+    },
+    {
+      "stat": "atk",
+      "base": 100,
+      "points": 31,
+      "nature": "Adamant",
+      "calc": 166,
+      "showdown": 166,
+      "status": "supported"
+    },
+    {
+      "stat": "atk",
+      "base": 100,
+      "points": 31,
+      "nature": "Modest",
+      "calc": 135,
+      "showdown": 135,
+      "status": "supported"
+    },
+    {
+      "stat": "atk",
+      "base": 100,
+      "points": 32,
+      "nature": "Hardy",
+      "calc": 152,
+      "showdown": 152,
+      "status": "supported"
+    },
+    {
+      "stat": "atk",
+      "base": 100,
+      "points": 32,
+      "nature": "Adamant",
+      "calc": 167,
+      "showdown": 167,
+      "status": "supported"
+    },
+    {
+      "stat": "atk",
+      "base": 100,
+      "points": 32,
+      "nature": "Modest",
+      "calc": 136,
+      "showdown": 136,
+      "status": "supported"
+    },
+    {
+      "stat": "def",
+      "base": 1,
+      "points": 0,
+      "nature": "Hardy",
+      "calc": 21,
+      "showdown": 21,
+      "status": "supported"
+    },
+    {
+      "stat": "def",
+      "base": 1,
+      "points": 0,
+      "nature": "Adamant",
+      "calc": 21,
+      "showdown": 21,
+      "status": "supported"
+    },
+    {
+      "stat": "def",
+      "base": 1,
+      "points": 0,
+      "nature": "Modest",
+      "calc": 21,
+      "showdown": 21,
+      "status": "supported"
+    },
+    {
+      "stat": "def",
+      "base": 1,
+      "points": 1,
+      "nature": "Hardy",
+      "calc": 22,
+      "showdown": 22,
+      "status": "supported"
+    },
+    {
+      "stat": "def",
+      "base": 1,
+      "points": 1,
+      "nature": "Adamant",
+      "calc": 22,
+      "showdown": 22,
+      "status": "supported"
+    },
+    {
+      "stat": "def",
+      "base": 1,
+      "points": 1,
+      "nature": "Modest",
+      "calc": 22,
+      "showdown": 22,
+      "status": "supported"
+    },
+    {
+      "stat": "def",
+      "base": 1,
+      "points": 31,
+      "nature": "Hardy",
+      "calc": 52,
+      "showdown": 52,
+      "status": "supported"
+    },
+    {
+      "stat": "def",
+      "base": 1,
+      "points": 31,
+      "nature": "Adamant",
+      "calc": 52,
+      "showdown": 52,
+      "status": "supported"
+    },
+    {
+      "stat": "def",
+      "base": 1,
+      "points": 31,
+      "nature": "Modest",
+      "calc": 52,
+      "showdown": 52,
+      "status": "supported"
+    },
+    {
+      "stat": "def",
+      "base": 1,
+      "points": 32,
+      "nature": "Hardy",
+      "calc": 53,
+      "showdown": 53,
+      "status": "supported"
+    },
+    {
+      "stat": "def",
+      "base": 1,
+      "points": 32,
+      "nature": "Adamant",
+      "calc": 53,
+      "showdown": 53,
+      "status": "supported"
+    },
+    {
+      "stat": "def",
+      "base": 1,
+      "points": 32,
+      "nature": "Modest",
+      "calc": 53,
+      "showdown": 53,
+      "status": "supported"
+    },
+    {
+      "stat": "def",
+      "base": 80,
+      "points": 0,
+      "nature": "Hardy",
+      "calc": 100,
+      "showdown": 100,
+      "status": "supported"
+    },
+    {
+      "stat": "def",
+      "base": 80,
+      "points": 0,
+      "nature": "Adamant",
+      "calc": 100,
+      "showdown": 100,
+      "status": "supported"
+    },
+    {
+      "stat": "def",
+      "base": 80,
+      "points": 0,
+      "nature": "Modest",
+      "calc": 100,
+      "showdown": 100,
+      "status": "supported"
+    },
+    {
+      "stat": "def",
+      "base": 80,
+      "points": 1,
+      "nature": "Hardy",
+      "calc": 101,
+      "showdown": 101,
+      "status": "supported"
+    },
+    {
+      "stat": "def",
+      "base": 80,
+      "points": 1,
+      "nature": "Adamant",
+      "calc": 101,
+      "showdown": 101,
+      "status": "supported"
+    },
+    {
+      "stat": "def",
+      "base": 80,
+      "points": 1,
+      "nature": "Modest",
+      "calc": 101,
+      "showdown": 101,
+      "status": "supported"
+    },
+    {
+      "stat": "def",
+      "base": 80,
+      "points": 31,
+      "nature": "Hardy",
+      "calc": 131,
+      "showdown": 131,
+      "status": "supported"
+    },
+    {
+      "stat": "def",
+      "base": 80,
+      "points": 31,
+      "nature": "Adamant",
+      "calc": 131,
+      "showdown": 131,
+      "status": "supported"
+    },
+    {
+      "stat": "def",
+      "base": 80,
+      "points": 31,
+      "nature": "Modest",
+      "calc": 131,
+      "showdown": 131,
+      "status": "supported"
+    },
+    {
+      "stat": "def",
+      "base": 80,
+      "points": 32,
+      "nature": "Hardy",
+      "calc": 132,
+      "showdown": 132,
+      "status": "supported"
+    },
+    {
+      "stat": "def",
+      "base": 80,
+      "points": 32,
+      "nature": "Adamant",
+      "calc": 132,
+      "showdown": 132,
+      "status": "supported"
+    },
+    {
+      "stat": "def",
+      "base": 80,
+      "points": 32,
+      "nature": "Modest",
+      "calc": 132,
+      "showdown": 132,
+      "status": "supported"
+    },
+    {
+      "stat": "def",
+      "base": 100,
+      "points": 0,
+      "nature": "Hardy",
+      "calc": 120,
+      "showdown": 120,
+      "status": "supported"
+    },
+    {
+      "stat": "def",
+      "base": 100,
+      "points": 0,
+      "nature": "Adamant",
+      "calc": 120,
+      "showdown": 120,
+      "status": "supported"
+    },
+    {
+      "stat": "def",
+      "base": 100,
+      "points": 0,
+      "nature": "Modest",
+      "calc": 120,
+      "showdown": 120,
+      "status": "supported"
+    },
+    {
+      "stat": "def",
+      "base": 100,
+      "points": 1,
+      "nature": "Hardy",
+      "calc": 121,
+      "showdown": 121,
+      "status": "supported"
+    },
+    {
+      "stat": "def",
+      "base": 100,
+      "points": 1,
+      "nature": "Adamant",
+      "calc": 121,
+      "showdown": 121,
+      "status": "supported"
+    },
+    {
+      "stat": "def",
+      "base": 100,
+      "points": 1,
+      "nature": "Modest",
+      "calc": 121,
+      "showdown": 121,
+      "status": "supported"
+    },
+    {
+      "stat": "def",
+      "base": 100,
+      "points": 31,
+      "nature": "Hardy",
+      "calc": 151,
+      "showdown": 151,
+      "status": "supported"
+    },
+    {
+      "stat": "def",
+      "base": 100,
+      "points": 31,
+      "nature": "Adamant",
+      "calc": 151,
+      "showdown": 151,
+      "status": "supported"
+    },
+    {
+      "stat": "def",
+      "base": 100,
+      "points": 31,
+      "nature": "Modest",
+      "calc": 151,
+      "showdown": 151,
+      "status": "supported"
+    },
+    {
+      "stat": "def",
+      "base": 100,
+      "points": 32,
+      "nature": "Hardy",
+      "calc": 152,
+      "showdown": 152,
+      "status": "supported"
+    },
+    {
+      "stat": "def",
+      "base": 100,
+      "points": 32,
+      "nature": "Adamant",
+      "calc": 152,
+      "showdown": 152,
+      "status": "supported"
+    },
+    {
+      "stat": "def",
+      "base": 100,
+      "points": 32,
+      "nature": "Modest",
+      "calc": 152,
+      "showdown": 152,
+      "status": "supported"
+    },
+    {
+      "stat": "spa",
+      "base": 1,
+      "points": 0,
+      "nature": "Hardy",
+      "calc": 21,
+      "showdown": 21,
+      "status": "supported"
+    },
+    {
+      "stat": "spa",
+      "base": 1,
+      "points": 0,
+      "nature": "Adamant",
+      "calc": 18,
+      "showdown": 18,
+      "status": "supported"
+    },
+    {
+      "stat": "spa",
+      "base": 1,
+      "points": 0,
+      "nature": "Modest",
+      "calc": 23,
+      "showdown": 23,
+      "status": "supported"
+    },
+    {
+      "stat": "spa",
+      "base": 1,
+      "points": 1,
+      "nature": "Hardy",
+      "calc": 22,
+      "showdown": 22,
+      "status": "supported"
+    },
+    {
+      "stat": "spa",
+      "base": 1,
+      "points": 1,
+      "nature": "Adamant",
+      "calc": 19,
+      "showdown": 19,
+      "status": "supported"
+    },
+    {
+      "stat": "spa",
+      "base": 1,
+      "points": 1,
+      "nature": "Modest",
+      "calc": 24,
+      "showdown": 24,
+      "status": "supported"
+    },
+    {
+      "stat": "spa",
+      "base": 1,
+      "points": 31,
+      "nature": "Hardy",
+      "calc": 52,
+      "showdown": 52,
+      "status": "supported"
+    },
+    {
+      "stat": "spa",
+      "base": 1,
+      "points": 31,
+      "nature": "Adamant",
+      "calc": 46,
+      "showdown": 46,
+      "status": "supported"
+    },
+    {
+      "stat": "spa",
+      "base": 1,
+      "points": 31,
+      "nature": "Modest",
+      "calc": 57,
+      "showdown": 57,
+      "status": "supported"
+    },
+    {
+      "stat": "spa",
+      "base": 1,
+      "points": 32,
+      "nature": "Hardy",
+      "calc": 53,
+      "showdown": 53,
+      "status": "supported"
+    },
+    {
+      "stat": "spa",
+      "base": 1,
+      "points": 32,
+      "nature": "Adamant",
+      "calc": 47,
+      "showdown": 47,
+      "status": "supported"
+    },
+    {
+      "stat": "spa",
+      "base": 1,
+      "points": 32,
+      "nature": "Modest",
+      "calc": 58,
+      "showdown": 58,
+      "status": "supported"
+    },
+    {
+      "stat": "spa",
+      "base": 80,
+      "points": 0,
+      "nature": "Hardy",
+      "calc": 100,
+      "showdown": 100,
+      "status": "supported"
+    },
+    {
+      "stat": "spa",
+      "base": 80,
+      "points": 0,
+      "nature": "Adamant",
+      "calc": 90,
+      "showdown": 90,
+      "status": "supported"
+    },
+    {
+      "stat": "spa",
+      "base": 80,
+      "points": 0,
+      "nature": "Modest",
+      "calc": 110,
+      "showdown": 110,
+      "status": "supported"
+    },
+    {
+      "stat": "spa",
+      "base": 80,
+      "points": 1,
+      "nature": "Hardy",
+      "calc": 101,
+      "showdown": 101,
+      "status": "supported"
+    },
+    {
+      "stat": "spa",
+      "base": 80,
+      "points": 1,
+      "nature": "Adamant",
+      "calc": 90,
+      "showdown": 90,
+      "status": "supported"
+    },
+    {
+      "stat": "spa",
+      "base": 80,
+      "points": 1,
+      "nature": "Modest",
+      "calc": 111,
+      "showdown": 111,
+      "status": "supported"
+    },
+    {
+      "stat": "spa",
+      "base": 80,
+      "points": 31,
+      "nature": "Hardy",
+      "calc": 131,
+      "showdown": 131,
+      "status": "supported"
+    },
+    {
+      "stat": "spa",
+      "base": 80,
+      "points": 31,
+      "nature": "Adamant",
+      "calc": 117,
+      "showdown": 117,
+      "status": "supported"
+    },
+    {
+      "stat": "spa",
+      "base": 80,
+      "points": 31,
+      "nature": "Modest",
+      "calc": 144,
+      "showdown": 144,
+      "status": "supported"
+    },
+    {
+      "stat": "spa",
+      "base": 80,
+      "points": 32,
+      "nature": "Hardy",
+      "calc": 132,
+      "showdown": 132,
+      "status": "supported"
+    },
+    {
+      "stat": "spa",
+      "base": 80,
+      "points": 32,
+      "nature": "Adamant",
+      "calc": 118,
+      "showdown": 118,
+      "status": "supported"
+    },
+    {
+      "stat": "spa",
+      "base": 80,
+      "points": 32,
+      "nature": "Modest",
+      "calc": 145,
+      "showdown": 145,
+      "status": "supported"
+    },
+    {
+      "stat": "spa",
+      "base": 100,
+      "points": 0,
+      "nature": "Hardy",
+      "calc": 120,
+      "showdown": 120,
+      "status": "supported"
+    },
+    {
+      "stat": "spa",
+      "base": 100,
+      "points": 0,
+      "nature": "Adamant",
+      "calc": 108,
+      "showdown": 108,
+      "status": "supported"
+    },
+    {
+      "stat": "spa",
+      "base": 100,
+      "points": 0,
+      "nature": "Modest",
+      "calc": 132,
+      "showdown": 132,
+      "status": "supported"
+    },
+    {
+      "stat": "spa",
+      "base": 100,
+      "points": 1,
+      "nature": "Hardy",
+      "calc": 121,
+      "showdown": 121,
+      "status": "supported"
+    },
+    {
+      "stat": "spa",
+      "base": 100,
+      "points": 1,
+      "nature": "Adamant",
+      "calc": 108,
+      "showdown": 108,
+      "status": "supported"
+    },
+    {
+      "stat": "spa",
+      "base": 100,
+      "points": 1,
+      "nature": "Modest",
+      "calc": 133,
+      "showdown": 133,
+      "status": "supported"
+    },
+    {
+      "stat": "spa",
+      "base": 100,
+      "points": 31,
+      "nature": "Hardy",
+      "calc": 151,
+      "showdown": 151,
+      "status": "supported"
+    },
+    {
+      "stat": "spa",
+      "base": 100,
+      "points": 31,
+      "nature": "Adamant",
+      "calc": 135,
+      "showdown": 135,
+      "status": "supported"
+    },
+    {
+      "stat": "spa",
+      "base": 100,
+      "points": 31,
+      "nature": "Modest",
+      "calc": 166,
+      "showdown": 166,
+      "status": "supported"
+    },
+    {
+      "stat": "spa",
+      "base": 100,
+      "points": 32,
+      "nature": "Hardy",
+      "calc": 152,
+      "showdown": 152,
+      "status": "supported"
+    },
+    {
+      "stat": "spa",
+      "base": 100,
+      "points": 32,
+      "nature": "Adamant",
+      "calc": 136,
+      "showdown": 136,
+      "status": "supported"
+    },
+    {
+      "stat": "spa",
+      "base": 100,
+      "points": 32,
+      "nature": "Modest",
+      "calc": 167,
+      "showdown": 167,
+      "status": "supported"
+    },
+    {
+      "stat": "spd",
+      "base": 1,
+      "points": 0,
+      "nature": "Hardy",
+      "calc": 21,
+      "showdown": 21,
+      "status": "supported"
+    },
+    {
+      "stat": "spd",
+      "base": 1,
+      "points": 0,
+      "nature": "Adamant",
+      "calc": 21,
+      "showdown": 21,
+      "status": "supported"
+    },
+    {
+      "stat": "spd",
+      "base": 1,
+      "points": 0,
+      "nature": "Modest",
+      "calc": 21,
+      "showdown": 21,
+      "status": "supported"
+    },
+    {
+      "stat": "spd",
+      "base": 1,
+      "points": 1,
+      "nature": "Hardy",
+      "calc": 22,
+      "showdown": 22,
+      "status": "supported"
+    },
+    {
+      "stat": "spd",
+      "base": 1,
+      "points": 1,
+      "nature": "Adamant",
+      "calc": 22,
+      "showdown": 22,
+      "status": "supported"
+    },
+    {
+      "stat": "spd",
+      "base": 1,
+      "points": 1,
+      "nature": "Modest",
+      "calc": 22,
+      "showdown": 22,
+      "status": "supported"
+    },
+    {
+      "stat": "spd",
+      "base": 1,
+      "points": 31,
+      "nature": "Hardy",
+      "calc": 52,
+      "showdown": 52,
+      "status": "supported"
+    },
+    {
+      "stat": "spd",
+      "base": 1,
+      "points": 31,
+      "nature": "Adamant",
+      "calc": 52,
+      "showdown": 52,
+      "status": "supported"
+    },
+    {
+      "stat": "spd",
+      "base": 1,
+      "points": 31,
+      "nature": "Modest",
+      "calc": 52,
+      "showdown": 52,
+      "status": "supported"
+    },
+    {
+      "stat": "spd",
+      "base": 1,
+      "points": 32,
+      "nature": "Hardy",
+      "calc": 53,
+      "showdown": 53,
+      "status": "supported"
+    },
+    {
+      "stat": "spd",
+      "base": 1,
+      "points": 32,
+      "nature": "Adamant",
+      "calc": 53,
+      "showdown": 53,
+      "status": "supported"
+    },
+    {
+      "stat": "spd",
+      "base": 1,
+      "points": 32,
+      "nature": "Modest",
+      "calc": 53,
+      "showdown": 53,
+      "status": "supported"
+    },
+    {
+      "stat": "spd",
+      "base": 80,
+      "points": 0,
+      "nature": "Hardy",
+      "calc": 100,
+      "showdown": 100,
+      "status": "supported"
+    },
+    {
+      "stat": "spd",
+      "base": 80,
+      "points": 0,
+      "nature": "Adamant",
+      "calc": 100,
+      "showdown": 100,
+      "status": "supported"
+    },
+    {
+      "stat": "spd",
+      "base": 80,
+      "points": 0,
+      "nature": "Modest",
+      "calc": 100,
+      "showdown": 100,
+      "status": "supported"
+    },
+    {
+      "stat": "spd",
+      "base": 80,
+      "points": 1,
+      "nature": "Hardy",
+      "calc": 101,
+      "showdown": 101,
+      "status": "supported"
+    },
+    {
+      "stat": "spd",
+      "base": 80,
+      "points": 1,
+      "nature": "Adamant",
+      "calc": 101,
+      "showdown": 101,
+      "status": "supported"
+    },
+    {
+      "stat": "spd",
+      "base": 80,
+      "points": 1,
+      "nature": "Modest",
+      "calc": 101,
+      "showdown": 101,
+      "status": "supported"
+    },
+    {
+      "stat": "spd",
+      "base": 80,
+      "points": 31,
+      "nature": "Hardy",
+      "calc": 131,
+      "showdown": 131,
+      "status": "supported"
+    },
+    {
+      "stat": "spd",
+      "base": 80,
+      "points": 31,
+      "nature": "Adamant",
+      "calc": 131,
+      "showdown": 131,
+      "status": "supported"
+    },
+    {
+      "stat": "spd",
+      "base": 80,
+      "points": 31,
+      "nature": "Modest",
+      "calc": 131,
+      "showdown": 131,
+      "status": "supported"
+    },
+    {
+      "stat": "spd",
+      "base": 80,
+      "points": 32,
+      "nature": "Hardy",
+      "calc": 132,
+      "showdown": 132,
+      "status": "supported"
+    },
+    {
+      "stat": "spd",
+      "base": 80,
+      "points": 32,
+      "nature": "Adamant",
+      "calc": 132,
+      "showdown": 132,
+      "status": "supported"
+    },
+    {
+      "stat": "spd",
+      "base": 80,
+      "points": 32,
+      "nature": "Modest",
+      "calc": 132,
+      "showdown": 132,
+      "status": "supported"
+    },
+    {
+      "stat": "spd",
+      "base": 100,
+      "points": 0,
+      "nature": "Hardy",
+      "calc": 120,
+      "showdown": 120,
+      "status": "supported"
+    },
+    {
+      "stat": "spd",
+      "base": 100,
+      "points": 0,
+      "nature": "Adamant",
+      "calc": 120,
+      "showdown": 120,
+      "status": "supported"
+    },
+    {
+      "stat": "spd",
+      "base": 100,
+      "points": 0,
+      "nature": "Modest",
+      "calc": 120,
+      "showdown": 120,
+      "status": "supported"
+    },
+    {
+      "stat": "spd",
+      "base": 100,
+      "points": 1,
+      "nature": "Hardy",
+      "calc": 121,
+      "showdown": 121,
+      "status": "supported"
+    },
+    {
+      "stat": "spd",
+      "base": 100,
+      "points": 1,
+      "nature": "Adamant",
+      "calc": 121,
+      "showdown": 121,
+      "status": "supported"
+    },
+    {
+      "stat": "spd",
+      "base": 100,
+      "points": 1,
+      "nature": "Modest",
+      "calc": 121,
+      "showdown": 121,
+      "status": "supported"
+    },
+    {
+      "stat": "spd",
+      "base": 100,
+      "points": 31,
+      "nature": "Hardy",
+      "calc": 151,
+      "showdown": 151,
+      "status": "supported"
+    },
+    {
+      "stat": "spd",
+      "base": 100,
+      "points": 31,
+      "nature": "Adamant",
+      "calc": 151,
+      "showdown": 151,
+      "status": "supported"
+    },
+    {
+      "stat": "spd",
+      "base": 100,
+      "points": 31,
+      "nature": "Modest",
+      "calc": 151,
+      "showdown": 151,
+      "status": "supported"
+    },
+    {
+      "stat": "spd",
+      "base": 100,
+      "points": 32,
+      "nature": "Hardy",
+      "calc": 152,
+      "showdown": 152,
+      "status": "supported"
+    },
+    {
+      "stat": "spd",
+      "base": 100,
+      "points": 32,
+      "nature": "Adamant",
+      "calc": 152,
+      "showdown": 152,
+      "status": "supported"
+    },
+    {
+      "stat": "spd",
+      "base": 100,
+      "points": 32,
+      "nature": "Modest",
+      "calc": 152,
+      "showdown": 152,
+      "status": "supported"
+    },
+    {
+      "stat": "spe",
+      "base": 1,
+      "points": 0,
+      "nature": "Hardy",
+      "calc": 21,
+      "showdown": 21,
+      "status": "supported"
+    },
+    {
+      "stat": "spe",
+      "base": 1,
+      "points": 0,
+      "nature": "Adamant",
+      "calc": 21,
+      "showdown": 21,
+      "status": "supported"
+    },
+    {
+      "stat": "spe",
+      "base": 1,
+      "points": 0,
+      "nature": "Modest",
+      "calc": 21,
+      "showdown": 21,
+      "status": "supported"
+    },
+    {
+      "stat": "spe",
+      "base": 1,
+      "points": 1,
+      "nature": "Hardy",
+      "calc": 22,
+      "showdown": 22,
+      "status": "supported"
+    },
+    {
+      "stat": "spe",
+      "base": 1,
+      "points": 1,
+      "nature": "Adamant",
+      "calc": 22,
+      "showdown": 22,
+      "status": "supported"
+    },
+    {
+      "stat": "spe",
+      "base": 1,
+      "points": 1,
+      "nature": "Modest",
+      "calc": 22,
+      "showdown": 22,
+      "status": "supported"
+    },
+    {
+      "stat": "spe",
+      "base": 1,
+      "points": 31,
+      "nature": "Hardy",
+      "calc": 52,
+      "showdown": 52,
+      "status": "supported"
+    },
+    {
+      "stat": "spe",
+      "base": 1,
+      "points": 31,
+      "nature": "Adamant",
+      "calc": 52,
+      "showdown": 52,
+      "status": "supported"
+    },
+    {
+      "stat": "spe",
+      "base": 1,
+      "points": 31,
+      "nature": "Modest",
+      "calc": 52,
+      "showdown": 52,
+      "status": "supported"
+    },
+    {
+      "stat": "spe",
+      "base": 1,
+      "points": 32,
+      "nature": "Hardy",
+      "calc": 53,
+      "showdown": 53,
+      "status": "supported"
+    },
+    {
+      "stat": "spe",
+      "base": 1,
+      "points": 32,
+      "nature": "Adamant",
+      "calc": 53,
+      "showdown": 53,
+      "status": "supported"
+    },
+    {
+      "stat": "spe",
+      "base": 1,
+      "points": 32,
+      "nature": "Modest",
+      "calc": 53,
+      "showdown": 53,
+      "status": "supported"
+    },
+    {
+      "stat": "spe",
+      "base": 80,
+      "points": 0,
+      "nature": "Hardy",
+      "calc": 100,
+      "showdown": 100,
+      "status": "supported"
+    },
+    {
+      "stat": "spe",
+      "base": 80,
+      "points": 0,
+      "nature": "Adamant",
+      "calc": 100,
+      "showdown": 100,
+      "status": "supported"
+    },
+    {
+      "stat": "spe",
+      "base": 80,
+      "points": 0,
+      "nature": "Modest",
+      "calc": 100,
+      "showdown": 100,
+      "status": "supported"
+    },
+    {
+      "stat": "spe",
+      "base": 80,
+      "points": 1,
+      "nature": "Hardy",
+      "calc": 101,
+      "showdown": 101,
+      "status": "supported"
+    },
+    {
+      "stat": "spe",
+      "base": 80,
+      "points": 1,
+      "nature": "Adamant",
+      "calc": 101,
+      "showdown": 101,
+      "status": "supported"
+    },
+    {
+      "stat": "spe",
+      "base": 80,
+      "points": 1,
+      "nature": "Modest",
+      "calc": 101,
+      "showdown": 101,
+      "status": "supported"
+    },
+    {
+      "stat": "spe",
+      "base": 80,
+      "points": 31,
+      "nature": "Hardy",
+      "calc": 131,
+      "showdown": 131,
+      "status": "supported"
+    },
+    {
+      "stat": "spe",
+      "base": 80,
+      "points": 31,
+      "nature": "Adamant",
+      "calc": 131,
+      "showdown": 131,
+      "status": "supported"
+    },
+    {
+      "stat": "spe",
+      "base": 80,
+      "points": 31,
+      "nature": "Modest",
+      "calc": 131,
+      "showdown": 131,
+      "status": "supported"
+    },
+    {
+      "stat": "spe",
+      "base": 80,
+      "points": 32,
+      "nature": "Hardy",
+      "calc": 132,
+      "showdown": 132,
+      "status": "supported"
+    },
+    {
+      "stat": "spe",
+      "base": 80,
+      "points": 32,
+      "nature": "Adamant",
+      "calc": 132,
+      "showdown": 132,
+      "status": "supported"
+    },
+    {
+      "stat": "spe",
+      "base": 80,
+      "points": 32,
+      "nature": "Modest",
+      "calc": 132,
+      "showdown": 132,
+      "status": "supported"
+    },
+    {
+      "stat": "spe",
+      "base": 100,
+      "points": 0,
+      "nature": "Hardy",
+      "calc": 120,
+      "showdown": 120,
+      "status": "supported"
+    },
+    {
+      "stat": "spe",
+      "base": 100,
+      "points": 0,
+      "nature": "Adamant",
+      "calc": 120,
+      "showdown": 120,
+      "status": "supported"
+    },
+    {
+      "stat": "spe",
+      "base": 100,
+      "points": 0,
+      "nature": "Modest",
+      "calc": 120,
+      "showdown": 120,
+      "status": "supported"
+    },
+    {
+      "stat": "spe",
+      "base": 100,
+      "points": 1,
+      "nature": "Hardy",
+      "calc": 121,
+      "showdown": 121,
+      "status": "supported"
+    },
+    {
+      "stat": "spe",
+      "base": 100,
+      "points": 1,
+      "nature": "Adamant",
+      "calc": 121,
+      "showdown": 121,
+      "status": "supported"
+    },
+    {
+      "stat": "spe",
+      "base": 100,
+      "points": 1,
+      "nature": "Modest",
+      "calc": 121,
+      "showdown": 121,
+      "status": "supported"
+    },
+    {
+      "stat": "spe",
+      "base": 100,
+      "points": 31,
+      "nature": "Hardy",
+      "calc": 151,
+      "showdown": 151,
+      "status": "supported"
+    },
+    {
+      "stat": "spe",
+      "base": 100,
+      "points": 31,
+      "nature": "Adamant",
+      "calc": 151,
+      "showdown": 151,
+      "status": "supported"
+    },
+    {
+      "stat": "spe",
+      "base": 100,
+      "points": 31,
+      "nature": "Modest",
+      "calc": 151,
+      "showdown": 151,
+      "status": "supported"
+    },
+    {
+      "stat": "spe",
+      "base": 100,
+      "points": 32,
+      "nature": "Hardy",
+      "calc": 152,
+      "showdown": 152,
+      "status": "supported"
+    },
+    {
+      "stat": "spe",
+      "base": 100,
+      "points": 32,
+      "nature": "Adamant",
+      "calc": 152,
+      "showdown": 152,
+      "status": "supported"
+    },
+    {
+      "stat": "spe",
+      "base": 100,
+      "points": 32,
+      "nature": "Modest",
+      "calc": 152,
+      "showdown": 152,
+      "status": "supported"
+    }
+  ],
+  "damageRows": [
+    {
+      "id": "physical",
+      "move": "Body Slam",
+      "calc": [39, 40, 40, 41, 41, 42, 42, 43, 43, 44, 44, 45, 45, 46, 46, 47],
+      "showdown": [
+        39, 40, 40, 41, 41, 42, 42, 43, 43, 44, 44, 45, 45, 46, 46, 47
+      ],
+      "distribution": [
+        {
+          "damage": 39,
+          "probability": 0.0625
+        },
+        {
+          "damage": 40,
+          "probability": 0.125
+        },
+        {
+          "damage": 41,
+          "probability": 0.125
+        },
+        {
+          "damage": 42,
+          "probability": 0.125
+        },
+        {
+          "damage": 43,
+          "probability": 0.125
+        },
+        {
+          "damage": 44,
+          "probability": 0.125
+        },
+        {
+          "damage": 45,
+          "probability": 0.125
+        },
+        {
+          "damage": 46,
+          "probability": 0.125
+        },
+        {
+          "damage": 47,
+          "probability": 0.0625
+        }
+      ],
+      "status": "supported"
+    },
+    {
+      "id": "special-stab",
+      "move": "Flamethrower",
+      "calc": [51, 52, 52, 54, 54, 54, 55, 55, 57, 57, 57, 58, 58, 60, 60, 61],
+      "showdown": [
+        51, 52, 52, 54, 54, 54, 55, 55, 57, 57, 57, 58, 58, 60, 60, 61
+      ],
+      "distribution": [
+        {
+          "damage": 51,
+          "probability": 0.0625
+        },
+        {
+          "damage": 52,
+          "probability": 0.125
+        },
+        {
+          "damage": 54,
+          "probability": 0.1875
+        },
+        {
+          "damage": 55,
+          "probability": 0.125
+        },
+        {
+          "damage": 57,
+          "probability": 0.1875
+        },
+        {
+          "damage": 58,
+          "probability": 0.125
+        },
+        {
+          "damage": 60,
+          "probability": 0.125
+        },
+        {
+          "damage": 61,
+          "probability": 0.0625
+        }
+      ],
+      "status": "supported"
+    },
+    {
+      "id": "critical",
+      "move": "Flamethrower",
+      "critical": true,
+      "calc": [76, 78, 79, 79, 81, 81, 82, 84, 84, 85, 85, 87, 88, 88, 90, 91],
+      "showdown": [
+        76, 78, 79, 79, 81, 81, 82, 84, 84, 85, 85, 87, 88, 88, 90, 91
+      ],
+      "distribution": [
+        {
+          "damage": 76,
+          "probability": 0.0625
+        },
+        {
+          "damage": 78,
+          "probability": 0.0625
+        },
+        {
+          "damage": 79,
+          "probability": 0.125
+        },
+        {
+          "damage": 81,
+          "probability": 0.125
+        },
+        {
+          "damage": 82,
+          "probability": 0.0625
+        },
+        {
+          "damage": 84,
+          "probability": 0.125
+        },
+        {
+          "damage": 85,
+          "probability": 0.125
+        },
+        {
+          "damage": 87,
+          "probability": 0.0625
+        },
+        {
+          "damage": 88,
+          "probability": 0.125
+        },
+        {
+          "damage": 90,
+          "probability": 0.0625
+        },
+        {
+          "damage": 91,
+          "probability": 0.0625
+        }
+      ],
+      "status": "supported"
+    },
+    {
+      "id": "burn",
+      "move": "Body Slam",
+      "burn": true,
+      "calc": [19, 20, 20, 20, 20, 21, 21, 21, 21, 22, 22, 22, 22, 23, 23, 23],
+      "showdown": [
+        19, 20, 20, 20, 20, 21, 21, 21, 21, 22, 22, 22, 22, 23, 23, 23
+      ],
+      "distribution": [
+        {
+          "damage": 19,
+          "probability": 0.0625
+        },
+        {
+          "damage": 20,
+          "probability": 0.25
+        },
+        {
+          "damage": 21,
+          "probability": 0.25
+        },
+        {
+          "damage": 22,
+          "probability": 0.25
+        },
+        {
+          "damage": 23,
+          "probability": 0.1875
+        }
+      ],
+      "status": "supported"
+    },
+    {
+      "id": "points-max",
+      "move": "Flamethrower",
+      "points": 32,
+      "calc": [64, 64, 66, 66, 67, 67, 69, 69, 70, 70, 72, 72, 73, 73, 75, 76],
+      "showdown": [
+        64, 64, 66, 66, 67, 67, 69, 69, 70, 70, 72, 72, 73, 73, 75, 76
+      ],
+      "distribution": [
+        {
+          "damage": 64,
+          "probability": 0.125
+        },
+        {
+          "damage": 66,
+          "probability": 0.125
+        },
+        {
+          "damage": 67,
+          "probability": 0.125
+        },
+        {
+          "damage": 69,
+          "probability": 0.125
+        },
+        {
+          "damage": 70,
+          "probability": 0.125
+        },
+        {
+          "damage": 72,
+          "probability": 0.125
+        },
+        {
+          "damage": 73,
+          "probability": 0.125
+        },
+        {
+          "damage": 75,
+          "probability": 0.0625
+        },
+        {
+          "damage": 76,
+          "probability": 0.0625
+        }
+      ],
+      "status": "supported"
+    },
+    {
+      "id": "rain",
+      "move": "Flamethrower",
+      "weather": "Rain",
+      "calc": [25, 25, 25, 25, 25, 27, 27, 27, 27, 27, 28, 28, 28, 28, 28, 30],
+      "showdown": [
+        25, 25, 25, 25, 25, 27, 27, 27, 27, 27, 28, 28, 28, 28, 28, 30
+      ],
+      "distribution": [
+        {
+          "damage": 25,
+          "probability": 0.3125
+        },
+        {
+          "damage": 27,
+          "probability": 0.3125
+        },
+        {
+          "damage": 28,
+          "probability": 0.3125
+        },
+        {
+          "damage": 30,
+          "probability": 0.0625
+        }
+      ],
+      "status": "supported"
+    },
+    {
+      "id": "champions-slash",
+      "move": "Slash",
+      "calc": [38, 38, 39, 39, 40, 40, 40, 41, 41, 42, 42, 43, 43, 44, 44, 45],
+      "showdown": [
+        38, 38, 39, 39, 40, 40, 40, 41, 41, 42, 42, 43, 43, 44, 44, 45
+      ],
+      "distribution": [
+        {
+          "damage": 38,
+          "probability": 0.125
+        },
+        {
+          "damage": 39,
+          "probability": 0.125
+        },
+        {
+          "damage": 40,
+          "probability": 0.1875
+        },
+        {
+          "damage": 41,
+          "probability": 0.125
+        },
+        {
+          "damage": 42,
+          "probability": 0.125
+        },
+        {
+          "damage": 43,
+          "probability": 0.125
+        },
+        {
+          "damage": 44,
+          "probability": 0.125
+        },
+        {
+          "damage": 45,
+          "probability": 0.0625
+        }
+      ],
+      "status": "supported"
+    }
+  ]
+}

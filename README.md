@@ -16,4 +16,6 @@
 
 開発基盤の構成・起動・検証手順と未完了事項は[P00-03](docs/P00-03.md)を参照。Node 24.11.1、pnpm 10.24.0、Git、Make、POSIX shellを使用する。依存導入後、`pnpm dev` で起動する。
 
+calcとShowdown Champions Modの比較結果・対応範囲・再現手順は[P00-04](docs/P00-04.md)を参照。
+
 ブラウザを含む全検証は `make check-browser`。CI の必須ジョブもこれを実行する。Looper の公開前には TCP 待受けを必要としない `make check`（lint・型・単体・build）を実行する。
