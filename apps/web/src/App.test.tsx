@@ -1,0 +1,13 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import { App } from "./App";
+
+describe("準備画面", () => {
+  it("名称と利用できる範囲を表示する", () => {
+    const html = renderToStaticMarkup(createElement(App));
+    expect(html).toContain("<h1>PokéCiel</h1>");
+    expect(html).toContain("計算・推定機能はまだ利用できません。");
+    expect(html).toContain("<main>");
+  });
+});

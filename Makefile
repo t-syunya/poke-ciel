@@ -1,4 +1,4 @@
-.PHONY: check
+.PHONY: check check-browser
 
 check:
 	@for file in README.md AGENTS.md docs/overview.md docs/architecture.md docs/automation.md templates/spec.md templates/task.md docs/DECISIONS.md docs/REQUIREMENTS.md docs/PHASE00.md docs/P00-01.md docs/ROADMAP.md; do \
@@ -7,6 +7,11 @@ check:
 	git diff --check
 	git diff --cached --check
 	@if git rev-parse --verify -q HEAD >/dev/null; then git show --format= --check HEAD; fi
+	node --run check
+
+check-browser: check
+	node --run test:e2e
+
 BACKLOG_VERSION := 1.57.4
 
 .PHONY: install-backlog init-backlog

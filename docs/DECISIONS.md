@@ -36,3 +36,7 @@
 P00-13の[規約確認記録](game-tournament-terms.md)に基づき、PJCS 2026での対戦中支援は対象外とする。通常対戦中の手動計算・型推定の許否は明示されておらず、公式許諾を案内しない。ゲーム規約第15条・第17条のデータ外部利用・提供・複製等の制限もあり、手入力や個人利用だけで許諾済みとは判断しない。ゲーム由来データの保存・共有への適用確認をP00-05/06/14へ引き継ぎ、未確認の許諾を設計の前提にしない。
 
 リポジトリ名poke-ciel、Plane識別子PCIEL、公開ドメイン、補助ライブラリ/バージョン、DDL/APIの詳細、性能数値・カバレッジ閾値、バックアップ世代、匿名集計の最低数、放置セッションの期限、旧エンジン配信の実装方式、費用閾値。既存テンプレートとPhase 00結果により決定しADR化する。今回指定のrepoはt-syunya/poke-ciel。[P00-01調査](P00-01.md)で既存運用文書のagent:autopilot対応と同期の責務を確認した。Runner本体・Plane実データ・自動マージの実動作は未確認であり、外部初期化はP00-02、自動マージ検証はP00-12で扱う。
+
+## P00-03 開発基盤
+
+React/Viteをapps/webに置き、pnpm Workspacesと共通strict TS設定を採用する。Biome、Vitestをmake checkに統合し、Playwrightはmake check-browserで追加実行する。既存Checks / checkはmake check-browserを実行する。固定バージョン・lockfileによる再現性を要求する。lockfileを同梱。単体・lint・型・ビルドのnative検証は成功。親の標準検出対象はmake checkであり、その再検証は親validation sandboxで行う。ブラウザ検証は通常ホストの成功ログを確認済みで、GitHub CIの実行結果は公開前のため未確認。[実装・検証記録](P00-03.md)参照。
