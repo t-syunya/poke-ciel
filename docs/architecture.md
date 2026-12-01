@@ -44,6 +44,10 @@ infra/ ; docs/ ; tests/ ; .github/workflows/
 calculateStats, calculateDamage, calculateMoves, calculateMatchups, calculateSpeed, calculateKOChance, calculateBulk, validatePokemon。入力: attacker/defenderの個体＋状態スナップショット、moveId、field、context、rulesetId、dataVersion、engineVersion。出力: success/partial/unsupportedを判別可能なunion、実数ダメージ分布{damage,probability}、割合、KO確率、補正、警告、バージョン。unsupportedは数値なし。未知条件は仮定を明示。確率は正規化。命中/急所/連続等を条件付きと無条件で区別する詳細設計が必要。
 Workerプロトコル: requestId、対象状態revision、calculate/infer/cancel、result/progress/error。探索の処理を分割し取消を受け付ける。古い結果は破棄。探索範囲・打切りを記録。
 
+[P00-08](P00-08.md)の人工探索では上位→低採用率→未掲載を順に処理し、未探索件数と
+打切り理由を返す。未探索を除外と扱わない。Node 2 Worker測定はブラウザの目標達成を
+保証しない。製品では分割実行・取消・revision照合を統合して再測定する。
+
 ## 推定契約
 Observation: id, battleId, targetPokemonId, type, payload, context(観測時点), reliability, enabled, expiresAt。ターンなし。damageはexact HP / rounded-hp-percent(before,after,full,fainted) / lower-bound / approximate range。criticalはtrue/false/unknown。個体識別は対戦内ID。前後の整数HP候補と乱数分布を照合。観測が同じイベント由来なら独立とみなさず重複尤度を避ける。持ち物消費・特性変化等は観測時点を区別する。環境周辺統計の未掲載候補をゼロ確率にしない。
 InferenceResult: candidates, statRanges, fieldEstimates, observationIds/hash, contradictions, searchStatus/coverage, engine/data/ruleset/inference/meta versions, calculatedAt, expiresAt。範囲の各能力は同時成立とは限らない。近似重みを確率保証として扱わない。

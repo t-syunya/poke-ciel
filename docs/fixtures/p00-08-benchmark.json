@@ -1,0 +1,71 @@
+{
+  "environment": {
+    "node": "v24.22.1",
+    "platform": "darwin",
+    "arch": "arm64",
+    "cpu": "Apple M5",
+    "logicalCpus": 10
+  },
+  "workload": {
+    "size": 32768,
+    "samples": 40,
+    "synthetic": true,
+    "concurrentWorkers": 2
+  },
+  "startupMs": [142.447042, 143.534459],
+  "initialResponseMs": 321.78058400000003,
+  "inference": {
+    "cold": {
+      "requestId": 0,
+      "result": {
+        "survivors": 5681,
+        "visited": 32768,
+        "excluded": 27087,
+        "unexplored": 0,
+        "reason": "complete",
+        "complete": true,
+        "contradiction": false
+      },
+      "computeMs": 31.718208000000004,
+      "cpuMicros": {
+        "user": 29665,
+        "system": 1269
+      },
+      "heapUsed": 22839512,
+      "roundTripMs": 35.415584000000024
+    },
+    "warmP95Ms": 15.762125000000083,
+    "computeP95Ms": 15.286624999999958,
+    "cpuP95Micros": 15202,
+    "peakHeapBytes": 38522720
+  },
+  "calculation": {
+    "cold": {
+      "requestId": 0,
+      "result": {
+        "checksum": 39572368
+      },
+      "computeMs": 7.9793750000000045,
+      "cpuMicros": {
+        "user": 4985,
+        "system": 1101
+      },
+      "heapUsed": 22581280,
+      "roundTripMs": 10.92954199999997
+    },
+    "warmP95Ms": 3.316416000000004,
+    "computeP95Ms": 3.093915999999979,
+    "cpuP95Micros": 3078,
+    "peakHeapBytes": 22581280
+  },
+  "memory": {
+    "beforeRss": 107511808,
+    "peakRss": 150847488,
+    "note": "process-wide RSS includes both workers; sampled after replies"
+  },
+  "targets": {
+    "initial500ms": true,
+    "detail2000ms": true,
+    "otherModes": "not evaluated: checksum is not damage calculation or cache"
+  }
+}
