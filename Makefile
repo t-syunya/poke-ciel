@@ -1,0 +1,21 @@
+.PHONY: check
+
+check:
+	@for file in README.md AGENTS.md docs/overview.md docs/architecture.md docs/automation.md templates/spec.md templates/task.md docs/DECISIONS.md docs/REQUIREMENTS.md docs/PHASE00.md docs/ROADMAP.md; do \
+		test -s "$$file" || { echo "Missing or empty document: $$file" >&2; exit 1; }; \
+	done
+	git diff --check
+	git diff --cached --check
+	@if git rev-parse --verify -q HEAD >/dev/null; then git show --format= --check HEAD; fi
+BACKLOG_VERSION := 1.57.4
+
+.PHONY: install-backlog init-backlog
+install-backlog:
+	npm install --global backlog.md@$(BACKLOG_VERSION)
+
+init-backlog:
+	@test "$$(backlog --version)" = "$(BACKLOG_VERSION)" || { echo "Run make install-backlog" >&2; exit 1; }
+	@name=$$(backlog config get projectName) || exit 1; \
+	if [ "$$name" = "__PROJECT_TEMPLATE__" ]; then \
+		backlog config set projectName "$$(basename "$$(pwd)")"; \
+	fi

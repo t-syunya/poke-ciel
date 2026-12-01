@@ -1,0 +1,24 @@
+project_name: "PokeCiel"
+default_status: "To Do"
+statuses: ["To Do", "In Progress", "Done"]
+labels: []
+date_format: "yyyy-mm-dd"
+max_column_width: 20
+auto_open_browser: true
+default_port: 6420
+browser_hostname: "127.0.0.1"
+remote_operations: false
+auto_commit: false
+filesystem_only: false
+bypass_git_hooks: false
+check_active_branches: false
+active_branch_days: 30
+task_prefix: "task"
+definition_of_done:
+  - すべての受入条件を満たした
+  - 必要なテストを追加・更新した
+  - テストが成功した
+  - 適用可能なLint・型チェックが成功した
+  - セルフレビューを完了した
+  - 関連する仕様書を更新した
+  - スコープ外の変更が含まれていない
