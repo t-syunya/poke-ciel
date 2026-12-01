@@ -18,4 +18,6 @@
 
 calcとShowdown Champions Modの比較結果・対応範囲・再現手順は[P00-04](docs/P00-04.md)を参照。
 
+Champions Battle Dataの実応答照合・統計の限界・利用条件・更新失敗試作は[P00-06](docs/P00-06.md)を参照。
+
 ブラウザを含む全検証は `make check-browser`。CI の必須ジョブもこれを実行する。Looper の公開前には TCP 待受けを必要としない `make check`（lint・型・単体・build）を実行する。

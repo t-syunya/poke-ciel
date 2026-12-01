@@ -1,0 +1,39 @@
+{
+  "sources": {
+    "api-guide.html": "b1d88e71f0814846fb8bd71a37c49753a5525d8bc3dffc4821a5a36b23af7fcf",
+    "singles-garchomp.json": "0af0c32d34240cc70f786280f0b2ca085231f2a005ddbcd1dc6905a9503b748b",
+    "usage-rules.html": "fb7af05e40d26457b30355969f13f5502876e4899ad13ff137c82ad7a11f4d63"
+  },
+  "statistics": {
+    "move": {
+      "count": 10,
+      "missingPercentage": 0,
+      "percentageSum": 293.4
+    },
+    "held_item": {
+      "count": 10,
+      "missingPercentage": 0,
+      "percentageSum": 97.9
+    },
+    "teammate": {
+      "count": 10,
+      "missingPercentage": 10,
+      "percentageSum": 0
+    },
+    "stat_alignment": {
+      "count": 10,
+      "missingPercentage": 0,
+      "percentageSum": 98.7
+    },
+    "stat_points": {
+      "count": 10,
+      "missingPercentage": 0,
+      "percentageSum": 68.1
+    },
+    "ability": {
+      "count": 2,
+      "missingPercentage": 0,
+      "percentageSum": 100
+    }
+  }
+}

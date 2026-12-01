@@ -69,6 +69,13 @@ InferenceResult: candidates, statRanges, fieldEstimates, observationIds/hash, co
 UI即時→IndexedDBトランザクション→非同期送信→D1原子的更新。revision/If-Match、mutationId冪等性、編集リース/引継ぎの設計。古いrevision拒否、未同期データ保持、ユーザー解決。削除墓標や期限チェックで古い端末から期限切れデータを復活させない。Undo/Redoはローカルのみ。API候補 /api/auth, /users, /admin, /pokemon-builds, /teams, /battles, /sync, /meta, /analytics, /shares, /export, /import。認証と承認を別判定、所有権をサーバーで確認。
 
 ## R2と更新
+
+[P00-06](P00-06.md)の結果より、Champions Battle Dataは周辺統計候補であり、
+6能力配分以外の結合分布は未取得。欠損率を0にせず、未掲載候補を除外しない。
+以下のmeta保持・配信は利用条件上の合理的キャッシュ範囲の確認を製品化条件とする。
+帰属表示を行い、raw公開・bulk dump・恒久アーカイブは行わない。
+更新失敗は旧正常版をstaleとし、初回失敗はunavailable。取得日時と集計日時を分離し、
+利用不可・保持期限超過時には統計を無効化する。
 master/versions/{version}/manifest.json等、master/latest.json、meta/versions/{version}/、meta/latest.json、archive/pokemon-meta/{hash}.json、engines/{version}/、regulations/。旧実行コードは信頼済みビルド・ハッシュ検証・互換性管理。R2原則非公開、認証API配信、バージョン付きキャッシュ、latest短期/再検証。更新は取得→正規化→検証→回帰→新キーへ配置→ハッシュ確認→ポインタ切替。旧正常版を保護。マスター全版保持、meta最新＋前正常版、参照分のみ別キーで7日。現行対戦参照は終了まで保護し、終了しないセッションの整理方針をPhase 00で決定。参照が残るデータを先に削除しない。
 
 ## 保持・削除
