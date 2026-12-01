@@ -1,7 +1,7 @@
 .PHONY: check
 
 check:
-	@for file in README.md AGENTS.md docs/overview.md docs/architecture.md docs/automation.md templates/spec.md templates/task.md docs/DECISIONS.md docs/REQUIREMENTS.md docs/PHASE00.md docs/ROADMAP.md; do \
+	@for file in README.md AGENTS.md docs/overview.md docs/architecture.md docs/automation.md templates/spec.md templates/task.md docs/DECISIONS.md docs/REQUIREMENTS.md docs/PHASE00.md docs/P00-01.md docs/ROADMAP.md; do \
 		test -s "$$file" || { echo "Missing or empty document: $$file" >&2; exit 1; }; \
 	done
 	git diff --check
