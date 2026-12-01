@@ -1,6 +1,13 @@
 # アーキテクチャ・データ設計
 
 ## 論理構成
+
+認証互換性のローカル試作は[P00-09](P00-09.md)を参照。Better Authの
+DBセッションとアプリ承認状態を分離し、停止を各リクエストで判定する。
+所有者条件をSQLへ含める。D1ではinteractive transactionを前提にせず、
+複数更新の原子性はbatchで検証する。試作のテスト用password登録は製品へ接続しない。
+実D1統合テストの実行結果と実OAuthの確認は文書中の未確認事項を参照。
+
 React/Vite SPA(PWA) → Zustand(操作) / TanStack Query(サーバー取得) / Dexie(永続・未同期) → 計算Worker・推定Worker → 独立TSエンジン。Hono APIは認証・保存・同期・共有・統計配信のみ。Cloudflare Workers Static AssetsとAPIは同一オリジンを第一案、D1/R2へバインディング。計算をサーバーへ移さない。
 
 ```mermaid

@@ -10,7 +10,8 @@
     "dev": "pnpm --filter @poke-ciel/web dev",
     "lint": "biome check .",
     "typecheck": "tsc --noEmit -p tsconfig.json && cd apps/web && node --run typecheck",
-    "test": "vitest run",
+    "test": "vitest run --exclude tests/auth-d1.test.ts",
+    "test:d1": "vitest run tests/auth-d1.test.ts",
     "build": "cd apps/web && node --run build",
     "test:e2e": "playwright test",
     "check:master": "node --test scripts/master/audit.test.mjs",
@@ -21,7 +22,11 @@
     "@biomejs/biome": "2.3.8",
     "@playwright/test": "1.57.0",
     "@types/node": "24.10.1",
+    "better-auth": "1.7.29",
+    "hono": "4.13.23",
+    "miniflare": "4.20260730.0",
     "typescript": "5.9.3",
-    "vitest": "4.0.14"
+    "vitest": "4.0.14",
+    "wrangler": "4.170.0"
   }
 }
