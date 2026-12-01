@@ -9,6 +9,7 @@
 - [要件と受入条件](docs/REQUIREMENTS.md)
 - [構成とデータ設計](docs/architecture.md)
 - [開発ロードマップ](docs/ROADMAP.md)
+- [ゲーム・大会利用規約の確認記録](docs/game-tournament-terms.md)
 - [Backlog.mdとPlaneの連携手順](docs/backlog.md)
 - [Runnerの運用手順](docs/automation.md)
 
