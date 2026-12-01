@@ -11,6 +11,7 @@
 - [開発ロードマップ](docs/ROADMAP.md)
 - [ゲーム・大会利用規約の確認記録](docs/game-tournament-terms.md)
 - [Backlog.mdとPlaneの連携手順](docs/backlog.md)
+- [初期化確認・Notion掲載先とID対応](docs/P00-02.md)
 - [Runnerの運用手順](docs/automation.md)
 
 現段階で実行できるローカル検証は `make check`。Git、Make、POSIX shellを使用する。アプリの起動、型検査、ブラウザテストの整備はP00-03で扱う。
