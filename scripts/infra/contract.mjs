@@ -38,8 +38,10 @@ export function validateContract(contract) {
       names.add(value);
     }
     if (
-      JSON.stringify(entry.bindings) !==
-        JSON.stringify({ database: "DB", bucket: "DATA" }) ||
+      !entry.bindings ||
+      Object.keys(entry.bindings).sort().join() !== "bucket,database" ||
+      entry.bindings.database !== "DB" ||
+      entry.bindings.bucket !== "DATA" ||
       !Array.isArray(entry.secrets) ||
       entry.secrets.length !== secretNames.length ||
       !entry.secrets.every((name) => typeof name === "string") ||

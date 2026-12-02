@@ -8,6 +8,32 @@ import {
 } from "./contract.mjs";
 
 const fixture = loadContract();
+test("binding keys may be supplied in any order", () => {
+  const contract = structuredClone(fixture);
+  contract.staging.bindings = { bucket: "DATA", database: "DB" };
+  assert.equal(validateContract(contract), contract);
+});
+
+test("missing, extra and incorrect bindings are rejected", () => {
+  for (const bindings of [
+    undefined,
+    null,
+    {},
+    { database: "DB" },
+    { bucket: "DATA" },
+    { database: "DB", bucket: "DATA", extra: "EXTRA" },
+    { database: "OTHER_DB", bucket: "DATA" },
+    { database: "DB", bucket: "OTHER_DATA" },
+  ]) {
+    const contract = structuredClone(fixture);
+    contract.staging.bindings = bindings;
+    assert.throws(
+      () => validateContract(contract),
+      /Bindings and secret names/,
+    );
+  }
+});
+
 test("secret names may be supplied in any order", () => {
   const contract = structuredClone(fixture);
   contract.staging.secrets.reverse();
