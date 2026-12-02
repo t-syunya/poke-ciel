@@ -12,3 +12,8 @@ dist/
 playwright-report/
 test-results/
 .cache/
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
