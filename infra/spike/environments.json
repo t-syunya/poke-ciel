@@ -1,0 +1,38 @@
+{
+  "development": {
+    "worker": "poke-ciel-development",
+    "database": "poke-ciel-development-db",
+    "bucket": "poke-ciel-development-data",
+    "state": ".cache/terraform/development/terraform.tfstate",
+    "bindings": { "database": "DB", "bucket": "DATA" },
+    "secrets": [
+      "BETTER_AUTH_SECRET",
+      "DISCORD_CLIENT_SECRET",
+      "GOOGLE_CLIENT_SECRET"
+    ]
+  },
+  "staging": {
+    "worker": "poke-ciel-staging",
+    "database": "poke-ciel-staging-db",
+    "bucket": "poke-ciel-staging-data",
+    "state": ".cache/terraform/staging/terraform.tfstate",
+    "bindings": { "database": "DB", "bucket": "DATA" },
+    "secrets": [
+      "BETTER_AUTH_SECRET",
+      "DISCORD_CLIENT_SECRET",
+      "GOOGLE_CLIENT_SECRET"
+    ]
+  },
+  "production": {
+    "worker": "poke-ciel-production",
+    "database": "poke-ciel-production-db",
+    "bucket": "poke-ciel-production-data",
+    "state": ".cache/terraform/production/terraform.tfstate",
+    "bindings": { "database": "DB", "bucket": "DATA" },
+    "secrets": [
+      "BETTER_AUTH_SECRET",
+      "DISCORD_CLIENT_SECRET",
+      "GOOGLE_CLIENT_SECRET"
+    ]
+  }
+}
