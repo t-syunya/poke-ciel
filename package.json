@@ -16,7 +16,8 @@
     "test:e2e": "playwright test",
     "check:master": "node --test scripts/master/audit.test.mjs",
     "check:hp": "node --test scripts/hp/rounding.test.mjs",
-    "check": "node --run lint && node --run typecheck && node --run test && node --run check:master && node --run check:hp && node --run check:infra && node --run build",
+    "check:automation": "node --test scripts/automation/gate.test.mjs",
+    "check": "node --run lint && node --run typecheck && node --run test && node --run check:master && node --run check:hp && node --run check:infra && node --run check:automation && node --run build",
     "check:infra": "node --test scripts/infra/contract.test.mjs && node scripts/infra/contract.mjs"
   },
   "devDependencies": {
