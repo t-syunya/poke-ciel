@@ -1,6 +1,13 @@
 # アーキテクチャ・データ設計
 
 ## 論理構成
+
+認証互換性のローカル試作は[P00-09](P00-09.md)を参照。Better Authの
+DBセッションとアプリ承認状態を分離し、停止を各リクエストで判定する。
+所有者条件をSQLへ含める。D1ではinteractive transactionを前提にせず、
+複数更新の原子性はbatchで検証する。試作のテスト用password登録は製品へ接続しない。
+実D1統合テストの実行結果と実OAuthの確認は文書中の未確認事項を参照。
+
 React/Vite SPA(PWA) → Zustand(操作) / TanStack Query(サーバー取得) / Dexie(永続・未同期) → 計算Worker・推定Worker → 独立TSエンジン。Hono APIは認証・保存・同期・共有・統計配信のみ。Cloudflare Workers Static AssetsとAPIは同一オリジンを第一案、D1/R2へバインディング。計算をサーバーへ移さない。
 
 ```mermaid
@@ -43,6 +50,10 @@ infra/ ; docs/ ; tests/ ; .github/workflows/
 ## 計算契約（概要、実装時Zod/TSで固定）
 calculateStats, calculateDamage, calculateMoves, calculateMatchups, calculateSpeed, calculateKOChance, calculateBulk, validatePokemon。入力: attacker/defenderの個体＋状態スナップショット、moveId、field、context、rulesetId、dataVersion、engineVersion。出力: success/partial/unsupportedを判別可能なunion、実数ダメージ分布{damage,probability}、割合、KO確率、補正、警告、バージョン。unsupportedは数値なし。未知条件は仮定を明示。確率は正規化。命中/急所/連続等を条件付きと無条件で区別する詳細設計が必要。
 Workerプロトコル: requestId、対象状態revision、calculate/infer/cancel、result/progress/error。探索の処理を分割し取消を受け付ける。古い結果は破棄。探索範囲・打切りを記録。
+
+[P00-08](P00-08.md)の人工探索では上位→低採用率→未掲載を順に処理し、未探索件数と
+打切り理由を返す。未探索を除外と扱わない。Node 2 Worker測定はブラウザの目標達成を
+保証しない。製品では分割実行・取消・revision照合を統合して再測定する。
 
 ## 推定契約
 Observation: id, battleId, targetPokemonId, type, payload, context(観測時点), reliability, enabled, expiresAt。ターンなし。damageはexact HP / rounded-hp-percent(before,after,full,fainted) / lower-bound / approximate range。criticalはtrue/false/unknown。個体識別は対戦内ID。前後の整数HP候補と乱数分布を照合。観測が同じイベント由来なら独立とみなさず重複尤度を避ける。持ち物消費・特性変化等は観測時点を区別する。環境周辺統計の未掲載候補をゼロ確率にしない。
