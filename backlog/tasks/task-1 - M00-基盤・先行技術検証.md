@@ -15,6 +15,10 @@ ordinal: 1000
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
 Plane PCIEL-1 / 934f18d9-c564-4ca1-a71b-7a0dc363f53b。状態と依存関係の正本はPlane。
+
+受入条件の展開先は docs/PHASE00.md のP00-01〜14（TASK-13〜26）。
+成果物・検証結果・制限の親照合は [M00受入照合](../../docs/M00.md)を参照。
+今回の照合はPlaneの進捗同期・子タスクの完了状態更新を伴わない。
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
