@@ -1,0 +1,51 @@
+{
+  "pin": {
+    "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "sha256": "7d03e5f1a2437f48291289ec77ba5e8e22070fb1ed74d8c2bc016ec1187896a0"
+  },
+  "regressions": [
+    {
+      "rulesetId": "synthetic",
+      "team": [
+        {
+          "schemaVersion": 1,
+          "revision": 0,
+          "id": "00000000-0000-4000-8000-000000000001",
+          "speciesId": "base",
+          "level": 50,
+          "stats": {
+            "hp": 1,
+            "atk": 0,
+            "def": 0,
+            "spa": 0,
+            "spd": 0,
+            "spe": 0
+          },
+          "natureId": null,
+          "statPoints": {
+            "hp": 0,
+            "atk": 0,
+            "def": 0,
+            "spa": 0,
+            "spd": 0,
+            "spe": 0
+          },
+          "abilityId": "ability",
+          "itemId": null,
+          "moves": ["first"]
+        }
+      ],
+      "expected": "legal"
+    },
+    {
+      "rulesetId": "synthetic",
+      "team": [],
+      "expected": "illegal"
+    },
+    {
+      "rulesetId": "unknown",
+      "team": [],
+      "expected": "unsupported"
+    }
+  ]
+}
