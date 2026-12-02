@@ -16,13 +16,13 @@ export function hpCandidates(maxHp, observation, policy = "half-up") {
   if (!Number.isInteger(percent) || percent < 0 || percent > 100)
     throw new RangeError("percent: integer 0..100");
   for (const flag of [full, fainted]) {
-    if (flag !== undefined && typeof flag !== "boolean")
-      throw new TypeError("flags: boolean or omitted (unknown)");
+    if (flag !== undefined && flag !== null && typeof flag !== "boolean")
+      throw new TypeError("flags: boolean, null or omitted (unknown)");
   }
   const result = [];
   for (let hp = 0; hp <= maxHp; hp++) {
-    if (full !== undefined && full !== (hp === maxHp)) continue;
-    if (fainted !== undefined && fainted !== (hp === 0)) continue;
+    if (typeof full === "boolean" && full !== (hp === maxHp)) continue;
+    if (typeof fainted === "boolean" && fainted !== (hp === 0)) continue;
     if (displayPercent(hp, maxHp, policy) === percent) result.push(hp);
   }
   return result;

@@ -71,7 +71,7 @@ test("reject invalid inputs without coercion or clamping", () => {
   for (const percent of [-1, 101, 0.5, NaN, "50"])
     assert.throws(() => hpCandidates(200, { percent }), RangeError);
   assert.throws(
-    () => hpCandidates(200, { percent: 50, full: null }),
+    () => hpCandidates(200, { percent: 50, full: "false" }),
     TypeError,
   );
   assert.throws(() => displayPercent(1, 200, "unknown"), RangeError);
