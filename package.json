@@ -16,10 +16,12 @@
     "test:e2e": "playwright test",
     "check:master": "node --test scripts/master/audit.test.mjs",
     "check:hp": "node --test scripts/hp/rounding.test.mjs",
-    "check": "node --run lint && node --run typecheck && node --run test && node --run check:master && node --run check:hp && node --run check:infra && node --run check:capacity && node --run check:automation && node --run build",
+    "check": "node --run lint && node --run typecheck && node --run test && node --run check:domain && node --run check:master && node --run check:hp && node --run check:infra && node --run check:capacity && node --run check:automation && node --run build",
     "check:capacity": "node --test scripts/capacity/model.test.mjs",
     "check:automation": "node --test scripts/automation/gate.test.mjs",
-    "check:infra": "node --test scripts/infra/contract.test.mjs && node scripts/infra/contract.mjs"
+    "check:infra": "node --test scripts/infra/contract.test.mjs && node scripts/infra/contract.mjs",
+    "check:domain": "node --experimental-strip-types --test --experimental-test-coverage --test-coverage-include=packages/domain/src/** --test-coverage-lines=90 scripts/domain/contracts.test.mjs",
+    "format:domain": "biome format --write packages/domain scripts/domain tests/fixtures/domain tsconfig.json tests/domain-types.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "2.3.8",
