@@ -1,0 +1,79 @@
+{
+  "reviewedOn": "2026-12-02",
+  "provenance": "Host-provided official snapshots reviewed locally; all eight HTTP receipts match saved response bytes and source URLs.",
+  "sources": [
+    {
+      "name": "d1-platform-limits",
+      "url": "https://raw.githubusercontent.com/cloudflare/cloudflare-docs/a4a0ae21bb7f23c1d2c4d28b334be0aadb5c60db/src/content/docs/d1/platform/limits.mdx",
+      "sha256": "17186d5a11136490d41cbeb7d19ec5fc1b6cc2d25ba12dcb5eb5b226846e8d83",
+      "httpStatus": 200,
+      "httpDate": "Wed, 02 Dec 2026 04:22:52 GMT",
+      "httpSha256": "17186d5a11136490d41cbeb7d19ec5fc1b6cc2d25ba12dcb5eb5b226846e8d83",
+      "httpHashMatchesSnapshot": true
+    },
+    {
+      "name": "d1-platform-pricing",
+      "url": "https://raw.githubusercontent.com/cloudflare/cloudflare-docs/a4a0ae21bb7f23c1d2c4d28b334be0aadb5c60db/src/content/docs/d1/platform/pricing.mdx",
+      "sha256": "bbf8d86456c42295dfda3b6dc0ef05557cdf25193291b0d99dffe4da6705259c",
+      "httpStatus": 200,
+      "httpDate": "Wed, 02 Dec 2026 04:22:52 GMT",
+      "httpSha256": "bbf8d86456c42295dfda3b6dc0ef05557cdf25193291b0d99dffe4da6705259c",
+      "httpHashMatchesSnapshot": true
+    },
+    {
+      "name": "d1-reference-time-travel",
+      "url": "https://raw.githubusercontent.com/cloudflare/cloudflare-docs/a4a0ae21bb7f23c1d2c4d28b334be0aadb5c60db/src/content/docs/d1/reference/time-travel.mdx",
+      "sha256": "7875196b1107559e02534607ba3afd93d29cc9fce93bf9895db2c6cced2eb79a",
+      "httpStatus": 200,
+      "httpDate": "Wed, 02 Dec 2026 04:22:51 GMT",
+      "httpSha256": "7875196b1107559e02534607ba3afd93d29cc9fce93bf9895db2c6cced2eb79a",
+      "httpHashMatchesSnapshot": true
+    },
+    {
+      "name": "workers-platform-limits",
+      "url": "https://raw.githubusercontent.com/cloudflare/cloudflare-docs/a4a0ae21bb7f23c1d2c4d28b334be0aadb5c60db/src/content/docs/workers/platform/limits.mdx",
+      "sha256": "595c57b9bd875ded79843fc1504a6d1b669a028e10cb1ac5e775c25581901aa4",
+      "httpStatus": 200,
+      "httpDate": "Wed, 02 Dec 2026 04:22:53 GMT",
+      "httpSha256": "595c57b9bd875ded79843fc1504a6d1b669a028e10cb1ac5e775c25581901aa4",
+      "httpHashMatchesSnapshot": true
+    },
+    {
+      "name": "workers-platform-pricing",
+      "url": "https://raw.githubusercontent.com/cloudflare/cloudflare-docs/a4a0ae21bb7f23c1d2c4d28b334be0aadb5c60db/src/content/docs/workers/platform/pricing.mdx",
+      "sha256": "5dbaf02efc08282334d7bd5f6e21e5a7a67fab0deacd741cd59215a9dc67da8d",
+      "httpStatus": 200,
+      "httpDate": "Wed, 02 Dec 2026 04:22:52 GMT",
+      "httpSha256": "5dbaf02efc08282334d7bd5f6e21e5a7a67fab0deacd741cd59215a9dc67da8d",
+      "httpHashMatchesSnapshot": true
+    },
+    {
+      "name": "r2-pricing",
+      "url": "https://raw.githubusercontent.com/cloudflare/cloudflare-docs/a4a0ae21bb7f23c1d2c4d28b334be0aadb5c60db/src/content/docs/r2/pricing.mdx",
+      "sha256": "6b4e4b98e64b6edb38e894ee699b63ebff51d87c68571eeb0d13d4c4899113aa",
+      "httpStatus": 200,
+      "httpDate": "Wed, 02 Dec 2026 04:22:53 GMT",
+      "httpSha256": "6b4e4b98e64b6edb38e894ee699b63ebff51d87c68571eeb0d13d4c4899113aa",
+      "httpHashMatchesSnapshot": true
+    },
+    {
+      "name": "gha",
+      "url": "https://docs.github.com/en/billing/concepts/product-billing/github-actions",
+      "sha256": "6a4c243c1922768f9c4e449e67cc73a6db35e567363be67f12c1cf6a432ce318",
+      "httpStatus": 200,
+      "httpDate": "Wed, 02 Dec 2026 04:27:59 GMT",
+      "httpSha256": "6a4c243c1922768f9c4e449e67cc73a6db35e567363be67f12c1cf6a432ce318",
+      "httpHashMatchesSnapshot": true,
+      "accept": "text/markdown"
+    },
+    {
+      "name": "d1-pricing-table",
+      "url": "https://raw.githubusercontent.com/cloudflare/cloudflare-docs/a4a0ae21bb7f23c1d2c4d28b334be0aadb5c60db/src/content/partials/workers/d1-pricing.mdx",
+      "sha256": "a77512fb7a4b4ed7ba37c9cf42008e8930c2e45049893c3d80d295fbb6142686",
+      "httpStatus": 200,
+      "httpDate": "Wed, 02 Dec 2026 04:31:02 GMT",
+      "httpSha256": "a77512fb7a4b4ed7ba37c9cf42008e8930c2e45049893c3d80d295fbb6142686",
+      "httpHashMatchesSnapshot": true
+    }
+  ]
+}
