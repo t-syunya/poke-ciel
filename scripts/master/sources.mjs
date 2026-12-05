@@ -195,6 +195,20 @@ export function extractSources(root, manifest) {
         pp: entry.pp > 20 ? 20 : entry.pp,
         priority: entry.priority,
         accuracy: entry.accuracy,
+        // Reviewed sim/dex-moves.ts:490 at this fixed upstream commit.
+        // Other snapshots retain unknown defaults; saved masters are untouched.
+        ...(manifest.sources.showdown.commit ===
+        "c06359d6f639525900f26cd90cefeb9761b74209"
+          ? {
+              critRatio:
+                entry.critRatio === undefined || entry.critRatio === 0
+                  ? 1
+                  : entry.critRatio,
+            }
+          : entry.critRatio === undefined
+            ? {}
+            : { critRatio: entry.critRatio }),
+        ...(entry.willCrit === undefined ? {} : { willCrit: entry.willCrit }),
       };
     }),
     abilities: [...abilityIds].map((id) => {

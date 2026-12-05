@@ -1,0 +1,122 @@
+{
+  "versions": {
+    "engineVersion": "m02-v1",
+    "dataVersion": "engine-fixture-1",
+    "rulesetId": "synthetic"
+  },
+  "context": {
+    "versions": {
+      "engineVersion": "m02-v1",
+      "dataVersion": "engine-fixture-1",
+      "rulesetId": "synthetic"
+    },
+    "attacker": {
+      "schemaVersion": 1,
+      "revision": 0,
+      "id": "00000000-0000-4000-8000-000000000001",
+      "speciesId": "base",
+      "level": 50,
+      "stats": {
+        "hp": 1,
+        "atk": 0,
+        "def": 0,
+        "spa": 0,
+        "spd": 0,
+        "spe": 0
+      },
+      "natureId": "hardy",
+      "statPoints": {
+        "hp": 0,
+        "atk": 0,
+        "def": 0,
+        "spa": 0,
+        "spd": 0,
+        "spe": 0
+      },
+      "abilityId": "pressure",
+      "itemId": null,
+      "moves": ["tackle", "sonicboom", "bulletseed"]
+    },
+    "defender": {
+      "schemaVersion": 1,
+      "revision": 0,
+      "id": "00000000-0000-4000-8000-000000000001",
+      "speciesId": "base",
+      "level": 50,
+      "stats": {
+        "hp": 1,
+        "atk": 0,
+        "def": 0,
+        "spa": 0,
+        "spd": 0,
+        "spe": 0
+      },
+      "natureId": "hardy",
+      "statPoints": {
+        "hp": 0,
+        "atk": 0,
+        "def": 0,
+        "spa": 0,
+        "spd": 0,
+        "spe": 0
+      },
+      "abilityId": "pressure",
+      "itemId": null,
+      "moves": ["tackle", "sonicboom", "bulletseed"]
+    },
+    "attackerState": {
+      "currentHp": {
+        "kind": "exact",
+        "value": 125,
+        "full": true,
+        "fainted": false
+      },
+      "ranks": {
+        "atk": 0,
+        "def": 0,
+        "spa": 0,
+        "spd": 0,
+        "spe": 0,
+        "accuracy": 0,
+        "evasion": 0
+      },
+      "status": "healthy",
+      "abilityId": "pressure",
+      "itemId": null
+    },
+    "defenderState": {
+      "currentHp": {
+        "kind": "exact",
+        "value": 125,
+        "full": true,
+        "fainted": false
+      },
+      "ranks": {
+        "atk": 0,
+        "def": 0,
+        "spa": 0,
+        "spd": 0,
+        "spe": 0,
+        "accuracy": 0,
+        "evasion": 0
+      },
+      "status": "healthy",
+      "abilityId": "pressure",
+      "itemId": null
+    },
+    "moveId": "tackle",
+    "weather": "none",
+    "terrain": "none",
+    "attackerScreens": {
+      "reflect": false,
+      "lightScreen": false,
+      "auroraVeil": false
+    },
+    "defenderScreens": {
+      "reflect": false,
+      "lightScreen": false,
+      "auroraVeil": false
+    },
+    "critical": false
+  }
+}

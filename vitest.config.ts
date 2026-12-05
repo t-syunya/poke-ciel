@@ -10,6 +10,12 @@ export default defineConfig({
       "packages/*/src/**/*.test.ts",
       "tests/**/*.test.ts",
     ],
+    coverage: {
+      provider: "v8",
+      include: ["packages/battle-engine/src/**/*.ts"],
+      reporter: ["text"],
+      thresholds: { lines: 95 },
+    },
     passWithNoTests: false,
   },
 });

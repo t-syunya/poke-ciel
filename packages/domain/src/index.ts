@@ -46,19 +46,22 @@ const array = <T>(s: Schema<T>) =>
   );
 const nullable = <T>(s: Schema<T>) =>
   schema((x) => (x === null ? null : s.parse(x)));
-const object = <S extends Record<string, Schema<unknown>>>(shape: S) =>
-  schema((x): { [K in keyof S]: Infer<S[K]> } => {
+const object = <S extends Record<string, Schema<unknown>>>(shape: S) => {
+  // A schema's shape is fixed. Reuse its entries across Worker round trips.
+  const entries = Object.entries(shape);
+  return schema((x): { [K in keyof S]: Infer<S[K]> } => {
     if (!x || typeof x !== "object" || Array.isArray(x)) return fail();
     const record = x as Record<string, unknown>;
     if (Object.keys(record).some((k) => !Object.hasOwn(shape, k)))
       return fail();
-    return Object.fromEntries(
-      Object.entries(shape).map(([k, s]) => [
-        k,
-        Object.hasOwn(record, k) ? s.parse(record[k]) : fail(),
-      ]),
-    ) as { [K in keyof S]: Infer<S[K]> };
+    const result: Record<string, unknown> = {};
+    for (const [k, s] of entries) {
+      if (!Object.hasOwn(record, k)) return fail();
+      result[k] = s.parse(record[k]);
+    }
+    return result as { [K in keyof S]: Infer<S[K]> };
   });
+};
 const union = <T extends readonly Schema<unknown>[]>(...schemas: T) =>
   schema((x): Infer<T[number]> => {
     for (const s of schemas) {
