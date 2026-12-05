@@ -6,7 +6,20 @@ export default defineConfig({
   retries: process.env.CI ? 2 : 0,
   reporter: process.env.CI ? "github" : "list",
   use: { baseURL: "http://127.0.0.1:45173", trace: "retain-on-failure" },
-  projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
+  projects: [
+    {
+      name: "chromium",
+      use: { ...devices["Desktop Chrome"] },
+      testIgnore: "calculation-performance.spec.ts",
+    },
+    {
+      name: "chromium-performance",
+      use: { ...devices["Desktop Chrome"] },
+      testMatch: "calculation-performance.spec.ts",
+      // Measure the latency budget after the functional browsers have exited.
+      dependencies: ["chromium"],
+    },
+  ],
   webServer: {
     command:
       "node apps/web/node_modules/vite/bin/vite.js preview apps/web --host 127.0.0.1 --port 45173 --strictPort",

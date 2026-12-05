@@ -1,0 +1,349 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`replays all eight initial APIs through M01 validation and exact version selection 1`] = `
+{
+  "bulk": {
+    "damagePercent": {
+      "max": 22.400000000000002,
+      "min": 19.2,
+    },
+    "maxHp": 125,
+    "oneHitKO": {
+      "assumptions": [
+        "Independent repetitions of an identical damage distribution",
+        "No healing, residual damage, or changes to battle state between hits",
+      ],
+      "condition": "on-hit",
+      "probability": 0,
+    },
+    "remainingHp": 125,
+    "result": {
+      "assumptions": [
+        "Single target in singles; no transformation or external effects",
+        "Conditioned on a landed non-critical hit",
+        "Secondary effects and subsequent battle-state changes are excluded",
+      ],
+      "distribution": {
+        "condition": "on-hit",
+        "outcomes": [
+          {
+            "damage": 24,
+            "probability": 0.3125,
+          },
+          {
+            "damage": 25,
+            "probability": 0.3125,
+          },
+          {
+            "damage": 27,
+            "probability": 0.3125,
+          },
+          {
+            "damage": 28,
+            "probability": 0.0625,
+          },
+        ],
+      },
+      "status": "partial",
+      "verified": false,
+      "versions": {
+        "dataVersion": "engine-fixture-1",
+        "engineVersion": "m02-v1",
+        "rulesetId": "synthetic",
+      },
+      "warnings": [
+        "Not hardware-verified; do not exclude candidates",
+      ],
+    },
+    "status": "partial",
+  },
+  "damage": {
+    "assumptions": [
+      "Single target in singles; no transformation or external effects",
+      "Conditioned on a landed non-critical hit",
+      "Secondary effects and subsequent battle-state changes are excluded",
+    ],
+    "distribution": {
+      "condition": "on-hit",
+      "outcomes": [
+        {
+          "damage": 24,
+          "probability": 0.3125,
+        },
+        {
+          "damage": 25,
+          "probability": 0.3125,
+        },
+        {
+          "damage": 27,
+          "probability": 0.3125,
+        },
+        {
+          "damage": 28,
+          "probability": 0.0625,
+        },
+      ],
+    },
+    "status": "partial",
+    "verified": false,
+    "versions": {
+      "dataVersion": "engine-fixture-1",
+      "engineVersion": "m02-v1",
+      "rulesetId": "synthetic",
+    },
+    "warnings": [
+      "Not hardware-verified; do not exclude candidates",
+    ],
+  },
+  "ko": {
+    "assumptions": [
+      "Independent repetitions of an identical damage distribution",
+      "No healing, residual damage, or changes to battle state between hits",
+    ],
+    "condition": "on-hit",
+    "probability": 0.0026092529296875,
+  },
+  "legality": {
+    "reasons": [],
+    "status": "legal",
+  },
+  "matchups": {
+    "results": [
+      {
+        "index": 0,
+        "result": {
+          "assumptions": [
+            "Single target in singles; no transformation or external effects",
+            "Conditioned on a landed non-critical hit",
+            "Secondary effects and subsequent battle-state changes are excluded",
+          ],
+          "distribution": {
+            "condition": "on-hit",
+            "outcomes": [
+              {
+                "damage": 24,
+                "probability": 0.3125,
+              },
+              {
+                "damage": 25,
+                "probability": 0.3125,
+              },
+              {
+                "damage": 27,
+                "probability": 0.3125,
+              },
+              {
+                "damage": 28,
+                "probability": 0.0625,
+              },
+            ],
+          },
+          "status": "partial",
+          "verified": false,
+          "versions": {
+            "dataVersion": "engine-fixture-1",
+            "engineVersion": "m02-v1",
+            "rulesetId": "synthetic",
+          },
+          "warnings": [
+            "Not hardware-verified; do not exclude candidates",
+          ],
+        },
+      },
+      {
+        "index": 1,
+        "result": {
+          "assumptions": [
+            "Single target in singles; no transformation or external effects",
+            "Conditioned on a landed non-critical hit",
+            "Secondary effects and subsequent battle-state changes are excluded",
+          ],
+          "distribution": {
+            "condition": "on-hit",
+            "outcomes": [
+              {
+                "damage": 20,
+                "probability": 1,
+              },
+            ],
+          },
+          "status": "partial",
+          "verified": false,
+          "versions": {
+            "dataVersion": "engine-fixture-1",
+            "engineVersion": "m02-v1",
+            "rulesetId": "synthetic",
+          },
+          "warnings": [
+            "Not hardware-verified; do not exclude candidates",
+          ],
+        },
+      },
+    ],
+    "status": "completed",
+    "total": 2,
+  },
+  "moves": [
+    {
+      "moveId": "tackle",
+      "result": {
+        "assumptions": [
+          "Single target in singles; no transformation or external effects",
+          "Conditioned on a landed non-critical hit",
+          "Secondary effects and subsequent battle-state changes are excluded",
+        ],
+        "distribution": {
+          "condition": "on-hit",
+          "outcomes": [
+            {
+              "damage": 24,
+              "probability": 0.3125,
+            },
+            {
+              "damage": 25,
+              "probability": 0.3125,
+            },
+            {
+              "damage": 27,
+              "probability": 0.3125,
+            },
+            {
+              "damage": 28,
+              "probability": 0.0625,
+            },
+          ],
+        },
+        "status": "partial",
+        "verified": false,
+        "versions": {
+          "dataVersion": "engine-fixture-1",
+          "engineVersion": "m02-v1",
+          "rulesetId": "synthetic",
+        },
+        "warnings": [
+          "Not hardware-verified; do not exclude candidates",
+        ],
+      },
+    },
+    {
+      "moveId": "sonicboom",
+      "result": {
+        "assumptions": [
+          "Single target in singles; no transformation or external effects",
+          "Conditioned on a landed non-critical hit",
+          "Secondary effects and subsequent battle-state changes are excluded",
+        ],
+        "distribution": {
+          "condition": "on-hit",
+          "outcomes": [
+            {
+              "damage": 20,
+              "probability": 1,
+            },
+          ],
+        },
+        "status": "partial",
+        "verified": false,
+        "versions": {
+          "dataVersion": "engine-fixture-1",
+          "engineVersion": "m02-v1",
+          "rulesetId": "synthetic",
+        },
+        "warnings": [
+          "Not hardware-verified; do not exclude candidates",
+        ],
+      },
+    },
+    {
+      "moveId": "bulletseed",
+      "result": {
+        "reason": "Unsupported move semantics or master parameters",
+        "status": "unsupported",
+        "versions": {
+          "dataVersion": "engine-fixture-1",
+          "engineVersion": "m02-v1",
+          "rulesetId": "synthetic",
+        },
+      },
+    },
+  ],
+  "speed": {
+    "modifiers": [
+      {
+        "denominator": 2,
+        "numerator": 2,
+        "source": "rank",
+      },
+    ],
+    "speed": 70,
+    "status": "success",
+    "verified": false,
+  },
+  "stats": {
+    "stats": {
+      "atk": 70,
+      "def": 70,
+      "hp": 125,
+      "spa": 70,
+      "spd": 70,
+      "spe": 70,
+    },
+    "status": "success",
+    "verified": false,
+  },
+  "versions": {
+    "dataVersion": "engine-fixture-1",
+    "engineVersion": "m02-v1",
+    "rulesetId": "synthetic",
+  },
+}
+`;
+
+exports[`replays all eight initial APIs through M01 validation and exact version selection 2`] = `
+{
+  "assumptions": [
+    "Single target in singles; no transformation or external effects",
+    "Conditioned on a landed critical hit",
+    "Secondary effects and subsequent battle-state changes are excluded",
+  ],
+  "distribution": {
+    "condition": "on-critical-hit",
+    "outcomes": [
+      {
+        "damage": 34,
+        "probability": 0.0625,
+      },
+      {
+        "damage": 36,
+        "probability": 0.25,
+      },
+      {
+        "damage": 37,
+        "probability": 0.1875,
+      },
+      {
+        "damage": 39,
+        "probability": 0.25,
+      },
+      {
+        "damage": 40,
+        "probability": 0.1875,
+      },
+      {
+        "damage": 42,
+        "probability": 0.0625,
+      },
+    ],
+  },
+  "status": "partial",
+  "verified": false,
+  "versions": {
+    "dataVersion": "engine-fixture-1",
+    "engineVersion": "m02-v1",
+    "rulesetId": "synthetic",
+  },
+  "warnings": [
+    "Not hardware-verified; do not exclude candidates",
+  ],
+}
+`;

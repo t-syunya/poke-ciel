@@ -153,6 +153,19 @@ export function generate(bytes, pin) {
       "Invalid move accuracy",
     );
   }
+  for (const move of master.moves) {
+    requireValue(
+      move.critRatio === undefined ||
+        (Number.isInteger(move.critRatio) &&
+          move.critRatio >= 0 &&
+          move.critRatio <= 4),
+      "Invalid move critical ratio",
+    );
+    requireValue(
+      move.willCrit === undefined || typeof move.willCrit === "boolean",
+      "Invalid move guaranteed critical flag",
+    );
+  }
   const learn = (id, seen = new Set()) => {
     requireValue(!seen.has(id), "Learnset cycle");
     seen.add(id);

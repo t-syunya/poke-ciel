@@ -850,3 +850,24 @@ test("failed CAS returns the published pointer even on a first update", async ()
     assert.deepEqual(result.pointer, winner.pointer);
   }
 });
+
+test("validates optional pinned critical metadata without rewriting legacy masters", () => {
+  assert.equal(make().moves[0].critRatio, undefined);
+  for (const critRatio of [0, 1, 2, 3, 4]) {
+    const input = fixture();
+    Object.assign(input.moves[0], { critRatio, willCrit: false });
+    assert.equal(make(input).moves[0].critRatio, critRatio);
+  }
+  for (const attrs of [
+    { critRatio: -1 },
+    { critRatio: 5 },
+    { critRatio: 1.5 },
+    { critRatio: null },
+    { willCrit: 1 },
+    { willCrit: null },
+  ]) {
+    const input = fixture();
+    Object.assign(input.moves[0], attrs);
+    assert.throws(() => make(input), /critical/);
+  }
+});

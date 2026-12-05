@@ -81,7 +81,7 @@ async function snapshot() {
     ),
   );
   await table("data/mods/champions/moves", "Moves", {
-    first: { inherit: true, basePower: 60 },
+    first: { inherit: true, basePower: 60, critRatio: 2, willCrit: true },
   });
   await table("data/abilities", "Abilities", {
     ability: { desc: "synthetic ability" },
@@ -125,6 +125,30 @@ async function snapshot() {
   }
   return { root, manifest, put };
 }
+test("only the reviewed upstream revision resolves missing critical rank defaults", async () => {
+  const { root, manifest, put } = await snapshot();
+  const commit = "c06359d6f639525900f26cd90cefeb9761b74209";
+  manifest.sources.showdown.commit = commit;
+  await put("showdown", "UPSTREAM_COMMIT.txt", commit);
+  const output = JSON.parse(extractSources(root, manifest));
+  const ordinary = output.moves.find((move) => move.id === "second");
+  assert.equal(ordinary.critRatio, 1);
+  assert.equal(Object.hasOwn(ordinary, "willCrit"), false);
+  const overridden = output.moves.find((move) => move.id === "first");
+  assert.equal(overridden.critRatio, 2);
+  assert.equal(overridden.willCrit, true);
+  await put(
+    "showdown",
+    "data/mods/champions/moves.ts",
+    "export const Moves = {first: {inherit: true, willCrit: false, critRatio: 0}};",
+  );
+  const prevented = JSON.parse(extractSources(root, manifest)).moves.find(
+    (move) => move.id === "first",
+  );
+  assert.equal(prevented.willCrit, false);
+  assert.equal(prevented.critRatio, 1);
+});
+
 test("fixed local upstream CSV/TS snapshots normalize names, inheritance, moves and type chart", async () => {
   const { root, manifest } = await snapshot();
   const bytes = extractSources(root, manifest);
@@ -136,6 +160,12 @@ test("fixed local upstream CSV/TS snapshots normalize names, inheritance, moves 
   assert.equal(
     master.species.find((entry) => entry.id === "form").nameJa,
     "テスト（フォルム）",
+  );
+  assert.equal(master.moves.find((move) => move.id === "first").critRatio, 2);
+  assert.equal(master.moves.find((move) => move.id === "first").willCrit, true);
+  assert.equal(
+    master.moves.find((move) => move.id === "second").critRatio,
+    undefined,
   );
   assert.equal(master.types[0].effectiveness.normal, 1);
   assert.equal(master.items[0].nameJa, "道具");
