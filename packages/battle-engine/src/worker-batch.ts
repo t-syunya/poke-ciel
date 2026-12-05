@@ -52,7 +52,9 @@ export function createWorkerBatch(
       if (active) throw new Error("Batch already running");
       if (!Array.isArray(inputs) || inputs.length > 144)
         throw new RangeError("At most 144 matchup requests");
-      const requests = inputs.map((input) => workerRequestSchema.parse(input));
+      const requests = Array.from(inputs, (input) =>
+        workerRequestSchema.parse(input),
+      );
       if (
         requests.some((r) => r.kind !== "calculate") ||
         new Set(requests.map((r) => r.requestId)).size !== requests.length

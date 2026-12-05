@@ -343,6 +343,22 @@ it("batch preserves indexed partial completion, ignores stale results and cancel
   expect(batch.cancel()).toBe(false);
 });
 
+it.each([
+  0, 1, 2,
+])("batch rejects a sparse input with a hole at index %i", (hole) => {
+  const post = vi.fn(() => true);
+  const progress = vi.fn();
+  const batch = createWorkerBatch(post, progress);
+  const inputs = Array.from({ length: 3 }, (_, i) =>
+    request(`00000000-0000-4000-8000-${String(i).padStart(12, "0")}`),
+  );
+  delete inputs[hole];
+
+  expect(() => batch.run(inputs)).toThrow();
+  expect(post).not.toHaveBeenCalled();
+  expect(progress).not.toHaveBeenCalled();
+});
+
 it("batch validates bounds, unique IDs and kinds; resolves empty, transport errors and crashes", async () => {
   const post = vi.fn(() => true);
   const batch = createWorkerBatch(post, vi.fn());
