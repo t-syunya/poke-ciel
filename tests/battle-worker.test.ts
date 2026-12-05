@@ -152,7 +152,43 @@ const bootstrapMaster: DamageMaster = {
   types: [],
 };
 
-it("boots a dedicated module worker, binds once and routes a serial batch through domain messages", async () => {
+it("reuses a script URL per engine while creating isolated Workers", () => {
+  const workers: { terminate: ReturnType<typeof vi.fn> }[] = [];
+  const urls: (string | URL)[] = [];
+  vi.stubGlobal(
+    "Worker",
+    class {
+      terminate = vi.fn();
+      postMessage = vi.fn();
+      addEventListener = vi.fn();
+      removeEventListener = vi.fn();
+      constructor(url: string | URL) {
+        urls.push(url);
+        workers.push(this);
+      }
+    },
+  );
+  try {
+    for (const engineVersion of ["m02-v1", "m02-v1", "m02-v2"]) {
+      const host = startCalculationWorker(
+        bootstrapMaster,
+        { ...calculationVersions, engineVersion },
+        vi.fn(),
+        vi.fn(),
+      );
+      host.dispose();
+    }
+    expect(urls[0]).toBe(urls[1]);
+    expect(urls[0]).not.toBe(urls[2]);
+    expect(new Set(workers).size).toBe(3);
+    for (const worker of workers)
+      expect(worker.terminate).toHaveBeenCalledOnce();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("boots a dedicated worker, binds once and routes a serial batch through domain messages", async () => {
   vi.useFakeTimers();
   try {
     const events = new EventTarget();

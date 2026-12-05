@@ -1,6 +1,5 @@
-// Vite embeds the trusted, version-specific script in the host bundle.
-// Each constructor still creates a new Worker.
-declare module "*?worker&inline" {
+// Vite emits trusted, version-specific classic Worker bundles at fixed URLs.
+declare module "*?worker" {
   const createWorker: new (options?: WorkerOptions) => Worker;
   export default createWorker;
 }
