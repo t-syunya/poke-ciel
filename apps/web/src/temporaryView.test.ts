@@ -921,16 +921,19 @@ it("不正編集の修正後に保存でき、期限到達後は不正入力で�
   expect(f.state()).toEqual({ status: "hidden", envelope: null });
 });
 
-it("編集失敗は下書き用表示を保持し、閉じた後の遅延成功で再表示しない", async () => {
+it("編集失敗は旧表示を失効し、閉じた後の遅延成功で再表示しない", async () => {
   const f = fixture(async () => ({ ...envelope(), finishedAt: null }));
   await f.view.open(id);
   await f.view.edit(id, envelope().payload, async () => {
     throw new Error("lost");
   });
   expect(f.state()).toEqual({
-    status: "ready",
-    envelope: { ...envelope(), finishedAt: null },
+    status: "unavailable",
+    envelope: null,
   });
+  await f.view.verify();
+  f.view.check();
+  expect(f.state()).toEqual({ status: "unavailable", envelope: null });
   await f.view.open(id);
   let done: () => void = () => {};
   const pending = f.view.edit(id, envelope().payload, async () => {

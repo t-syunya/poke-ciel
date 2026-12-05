@@ -179,7 +179,6 @@ export class TemporaryView {
   ) {
     if (this.writing) return;
     const generation = ++this.generation;
-    let started = false;
     try {
       uuidSchema.parse(battleId);
       const now = this.now();
@@ -192,7 +191,6 @@ export class TemporaryView {
           throw new Error("abandoned battle");
       }
       this.writing = true;
-      started = true;
       if (!retainDraft) {
         this.value = null;
         this.comparison = null;
@@ -203,19 +201,9 @@ export class TemporaryView {
       });
       await action();
     } catch {
-      if (
-        generation === this.generation &&
-        retainDraft &&
-        started &&
-        this.value
-      ) {
-        this.check();
-        if (this.value)
-          this.notify({
-            status: "ready",
-            envelope: temporaryEnvelopeSchema.parse(this.value),
-          });
-      } else if (generation === this.generation) {
+      // A failed save may already be queued or accepted remotely. Revoke
+      // the old editor until an explicit retry or authority check completes.
+      if (generation === this.generation) {
         this.revokeComparison();
         this.value = null;
         this.comparison = null;

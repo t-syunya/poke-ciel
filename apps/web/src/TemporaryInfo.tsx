@@ -170,12 +170,10 @@ export function TemporaryInfo({
             );
             setInvalidNewPayload(false);
             selectBattle(battleId);
+            changeNewPayload("");
             void view.write(
               battleId,
-              async () => {
-                await session.saveTemporary(battleId, "create", payload);
-                changeNewPayload("");
-              },
+              () => session.saveTemporary(battleId, "create", payload),
               false,
             );
           } catch {

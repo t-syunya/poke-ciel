@@ -281,8 +281,13 @@ test("一時競合を実IDBから比較し明示的な新要求だけで再保�
   expect(current.revision).toBe(2);
 });
 
-for (const kind of ["observation", "inference"] as const) {
-  test(`${kind}の新規保存は不正下書きを保持し実outboxで確定する`, async ({
+for (const [kind, outcome] of (["observation", "inference"] as const).flatMap(
+  (kind) =>
+    ["success", "503", "disconnect", "invalid-ack"].map(
+      (outcome) => [kind, outcome] as const,
+    ),
+)) {
+  test(`${kind}の新規保存は不正下書きを保持し実outboxで確定する: ${outcome}`, async ({
     page,
   }) => {
     const battleId = "11111111-1111-4111-8111-111111111111";
@@ -388,6 +393,10 @@ for (const kind of ["observation", "inference"] as const) {
         payload,
       });
       created = true;
+      if (outcome === "503") return route.fulfill({ status: 503, json: {} });
+      if (outcome === "disconnect") return route.abort();
+      if (outcome === "invalid-ack")
+        return route.fulfill({ json: { id: battleId, revision: -1 } });
       if (!connected) await route.abort();
       else await route.fulfill({ json: { id: battleId, revision: 0 } });
     });
@@ -408,6 +417,35 @@ for (const kind of ["observation", "inference"] as const) {
       .getByRole("button", { name: "観測・推定結果を新規保存して同期" })
       .click();
     await expect.poll(() => requests.length).toBeGreaterThan(0);
+    await expect(draft).toHaveValue("");
+    if (outcome !== "success") {
+      await expect(page.getByRole("alert")).toContainText("確認できません");
+      await expect(
+        page.getByText("未同期 1 件", { exact: true }),
+      ).toBeVisible();
+      await expect(page.getByLabel("確認済み一時情報")).toHaveCount(0);
+      const pending = await page.evaluate(async (owner) => {
+        const db = await new Promise<IDBDatabase>((resolve, reject) => {
+          const opening = indexedDB.open(`poke-ciel-temporary-v1:${owner}`, 2);
+          opening.onsuccess = () => resolve(opening.result);
+          opening.onerror = () => reject(opening.error);
+        });
+        try {
+          return await new Promise<unknown[]>((resolve, reject) => {
+            const tx = db.transaction("outbox", "readonly");
+            const request = tx.objectStore("outbox").getAll();
+            tx.oncomplete = () => resolve(request.result);
+            tx.onabort = tx.onerror = () => reject(tx.error);
+          });
+        } finally {
+          db.close();
+        }
+      }, ownerId);
+      expect(pending).toHaveLength(1);
+      expect(pending[0]).toMatchObject({ mutation: { payload } });
+      await expect(draft).toHaveValue("");
+      return;
+    }
     await expect(page.getByText("未同期 0 件", { exact: true })).toBeVisible();
     connected = true;
     await page.reload();
