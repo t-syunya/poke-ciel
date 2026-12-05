@@ -3,8 +3,8 @@ import { versionsSchema, type WorkerResponse } from "../../domain/src/index";
 import type { DamageOptions } from "./calculation";
 import type { DamageMaster } from "./damage";
 import { createWorkerBatch } from "./worker-batch";
-import CalculationWorker from "./worker-entry?worker&inline";
-import CalculationWorkerV1 from "./worker-entry-v1?worker&inline";
+import CalculationWorker from "./worker-entry?worker";
+import CalculationWorkerV1 from "./worker-entry-v1?worker";
 import { connectCalculationWorker } from "./worker-transport";
 
 /** Internal browser launcher. A dedicated Worker receives a pinned snapshot;
@@ -31,8 +31,9 @@ export function startCalculationWorker(
     distribution !== "unconditional"
   )
     throw new RangeError("Unknown damage distribution mode");
-  // Inline the trusted, version-specific bundle to avoid a script fetch on
-  // every cold start. No Worker or calculation state is shared between hosts.
+  // Reuse the trusted bundle's stable URL so the browser can cache its script
+  // across cold starts. Inline Workers create a new blob URL on every launch.
+  // Each host still owns a fresh Worker and an isolated master snapshot.
   const worker = create
     ? create()
     : versions.engineVersion === "m02-v1"
