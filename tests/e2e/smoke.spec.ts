@@ -227,7 +227,9 @@ test("観測HP・採用・信頼度は実outboxで再送しofflineで下書き�
   await expect(page.getByLabel("変化後HPの値（概算は下限）")).toHaveValue("25");
   await page.getByLabel("観測した技ID").fill("protect");
   await page.getByRole("button", { name: "観測の設定を保存して同期" }).click();
-  await expect(page.getByRole("alert")).toContainText("保存済みの要求を再送");
+  await expect(page.getByRole("alert")).toContainText(
+    "保存済みの要求がある場合は再送してください。",
+  );
   await expect(page.getByLabel("観測の信頼度")).toHaveCount(0);
   await page.getByRole("button", { name: "保存済みの要求を再送" }).click();
   await expect(page.getByLabel("観測の信頼度")).toHaveValue("verified");
@@ -372,7 +374,9 @@ test("判明情報編集は実outboxを経由し応答消失後も同じ要求�
     .fill("protect\n tackle");
   await page.getByLabel("持ち物の判明状態").selectOption("unknown");
   await page.getByRole("button", { name: "判明情報を保存して同期" }).click();
-  await expect(page.getByRole("alert")).toContainText("保存済みの要求を再送");
+  await expect(page.getByRole("alert")).toContainText(
+    "保存済みの要求がある場合は再送してください。",
+  );
   await expect(page.getByLabel("特性ID", { exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "保存済みの要求を再送" }).click();
   await expect(page.getByLabel("特性ID", { exact: true })).toHaveValue(
@@ -445,7 +449,9 @@ test("一時対戦の終了応答消失後に画面から同一要求を再送�
     .click();
   await expect(page.getByLabel("確認済み一時情報")).toBeVisible();
   await finish.click();
-  await expect(page.getByRole("alert")).toContainText("保存済みの要求を再送");
+  await expect(page.getByRole("alert")).toContainText(
+    "保存済みの要求がある場合は再送してください。",
+  );
   await expect(finish).toBeDisabled();
   await expect(page.getByLabel("確認済み一時情報")).toHaveCount(0);
   await page.getByRole("button", { name: "保存済みの要求を再送" }).click();
@@ -521,7 +527,9 @@ test("再接続後の起動は一時outboxを自動再送し同じ要求で終�
     .click();
   await expect(page.getByLabel("確認済み一時情報")).toBeVisible();
   await page.getByRole("button", { name: "対戦を終了する" }).click();
-  await expect(page.getByRole("alert")).toContainText("保存済みの要求を再送");
+  await expect(page.getByRole("alert")).toContainText(
+    "保存済みの要求がある場合は再送してください。",
+  );
   await expect.poll(pendingCount).toBe(1);
   connected = true;
   await page.reload();

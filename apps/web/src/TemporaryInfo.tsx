@@ -21,10 +21,12 @@ import {
 
 export function TemporaryInfo({
   session,
+  available = true,
   onEditing,
   onBattleState,
 }: {
   session: SyncSession;
+  available?: boolean;
   onEditing: (editing: boolean) => void;
   onBattleState: (id: string, active: boolean) => void;
 }) {
@@ -37,9 +39,11 @@ export function TemporaryInfo({
   const [invalidNewPayload, setInvalidNewPayload] = useState(false);
   const creating = useRef(false);
   const editing = useRef(false);
+  const [isEditing, setIsEditing] = useState(false);
   const reportEditing = useCallback(
     (value: boolean) => {
       editing.current = value;
+      setIsEditing(value);
       onEditing(value || creating.current);
     },
     [onEditing],
@@ -75,6 +79,11 @@ export function TemporaryInfo({
       ),
     [session, onBattleState],
   );
+  const availableRef = useRef(available);
+  availableRef.current = available;
+  useEffect(() => {
+    if (!available) view.suspend();
+  }, [available, view]);
   useEffect(() => {
     reportEditing(Boolean(state.conflict));
   }, [state.conflict, reportEditing]);
@@ -92,7 +101,8 @@ export function TemporaryInfo({
     const refresh = () => {
       // Revalidate a live display without clearing a failed write's warning.
       // A successful GET does not acknowledge the outstanding mutation.
-      if (allowed()) void view.verify();
+      if (allowed() && availableRef.current) void view.verify();
+      else if (allowed()) view.suspend();
       else view.hide();
     };
     window.addEventListener("offline", hide);
@@ -113,8 +123,10 @@ export function TemporaryInfo({
     };
   }, [view, changeNewPayload]);
 
+  const editorEnvelope = state.envelope ?? state.draft;
+
   return (
-    <section aria-label="対戦の一時情報">
+    <section aria-label="対戦の一時情報" hidden={!available}>
       <label>
         対戦ID
         <input
@@ -136,7 +148,7 @@ export function TemporaryInfo({
       </label>
       <button
         type="button"
-        disabled={state.status === "saving" || editing.current}
+        disabled={state.status === "saving" || isEditing}
         onClick={() => {
           selectBattle(battleId);
           void view.write(
@@ -170,10 +182,19 @@ export function TemporaryInfo({
             );
             setInvalidNewPayload(false);
             selectBattle(battleId);
-            changeNewPayload("");
             void view.write(
               battleId,
-              () => session.saveTemporary(battleId, "create", payload),
+              (onPersisted) =>
+                session.saveTemporary(
+                  battleId,
+                  "create",
+                  payload,
+                  undefined,
+                  () => {
+                    onPersisted();
+                    changeNewPayload("");
+                  },
+                ),
               false,
             );
           } catch {
@@ -181,7 +202,7 @@ export function TemporaryInfo({
           }
         }}
       >
-        <fieldset disabled={state.status === "saving" || editing.current}>
+        <fieldset disabled={state.status === "saving" || isEditing}>
           <legend>観測・推定結果の新規保存</legend>
           <label>
             新規保存する情報の種類
@@ -284,7 +305,7 @@ export function TemporaryInfo({
       </button>
       <button
         type="button"
-        disabled={!selected || state.status === "saving" || editing.current}
+        disabled={!selected || state.status === "saving" || isEditing}
         onClick={() => {
           void view.compare(battleId, () =>
             session.compareTemporaryConflict(battleId),
@@ -296,18 +317,23 @@ export function TemporaryInfo({
       {state.status === "unavailable" && (
         <p role="alert">
           一時情報を確認できませんでした。期限や接続を確認してください。
-          編集・終了の送信に失敗した場合は、保存済みの要求を再送してください。
+          下書きが残っている場合は、一時情報を再確認して編集を再開してください。
+          保存済みの要求がある場合は再送してください。
           新規作成の応答が不明な原本は隔離して保持します。
           破棄する場合は「端末の一時情報の保留要求」で明示的に確認してください。
         </p>
       )}
-      {state.envelope &&
+      {editorEnvelope &&
         selected &&
         selected.battleId === battleId &&
-        state.envelope.battleId === selected.battleId && (
-          <fieldset disabled={state.status === "saving"}>
-            <output aria-label="確認済み一時情報">
-              {JSON.stringify(state.envelope.payload, null, 2)}
+        editorEnvelope.battleId === selected.battleId && (
+          <fieldset disabled={state.status !== "ready"}>
+            <output
+              aria-label={
+                state.draft ? "未保存の一時情報の編集元" : "確認済み一時情報"
+              }
+            >
+              {JSON.stringify(editorEnvelope.payload, null, 2)}
             </output>
             {state.conflict && (
               <TemporaryComparison
@@ -332,47 +358,74 @@ export function TemporaryInfo({
               />
             )}
             {!state.conflict &&
-              state.envelope.finishedAt === null &&
-              state.envelope.payload &&
-              "eventId" in state.envelope.payload && (
+              editorEnvelope.finishedAt === null &&
+              editorEnvelope.payload &&
+              "eventId" in editorEnvelope.payload && (
                 <ObservationEditor
-                  key={`${selected.battleId}:${state.envelope.revision}`}
-                  payload={state.envelope.payload}
+                  key={`${selected.battleId}:${editorEnvelope.revision}`}
+                  payload={editorEnvelope.payload}
                   onEditing={reportEditing}
                   save={(payload) =>
-                    view.edit(battleId, payload, (input, expected) =>
-                      session.saveTemporary(battleId, "edit", input, expected),
+                    view.edit(
+                      battleId,
+                      payload,
+                      (input, expected, onPersisted) =>
+                        session.saveTemporary(
+                          battleId,
+                          "edit",
+                          input,
+                          expected,
+                          onPersisted,
+                        ),
                     )
                   }
                 />
               )}
             {!state.conflict &&
-              state.envelope.finishedAt === null &&
-              state.envelope.payload &&
-              "candidates" in state.envelope.payload && (
+              editorEnvelope.finishedAt === null &&
+              editorEnvelope.payload &&
+              "candidates" in editorEnvelope.payload && (
                 <InferenceEditor
-                  key={`${selected.battleId}:${state.envelope.revision}`}
+                  key={`${selected.battleId}:${editorEnvelope.revision}`}
                   battleId={selected.battleId}
-                  payload={state.envelope.payload}
+                  payload={editorEnvelope.payload}
                   onEditing={reportEditing}
                   save={(payload) =>
-                    view.edit(battleId, payload, (input, expected) =>
-                      session.saveTemporary(battleId, "edit", input, expected),
+                    view.edit(
+                      battleId,
+                      payload,
+                      (input, expected, onPersisted) =>
+                        session.saveTemporary(
+                          battleId,
+                          "edit",
+                          input,
+                          expected,
+                          onPersisted,
+                        ),
                     )
                   }
                 />
               )}
             {!state.conflict &&
-              state.envelope.finishedAt === null &&
-              state.envelope.payload &&
-              "pokemonId" in state.envelope.payload && (
+              editorEnvelope.finishedAt === null &&
+              editorEnvelope.payload &&
+              "pokemonId" in editorEnvelope.payload && (
                 <RevealedEditor
-                  key={`${selected.battleId}:${state.envelope.revision}`}
-                  payload={state.envelope.payload}
+                  key={`${selected.battleId}:${editorEnvelope.revision}`}
+                  payload={editorEnvelope.payload}
                   onEditing={reportEditing}
                   save={(payload) =>
-                    view.edit(battleId, payload, (input, expected) =>
-                      session.saveTemporary(battleId, "edit", input, expected),
+                    view.edit(
+                      battleId,
+                      payload,
+                      (input, expected, onPersisted) =>
+                        session.saveTemporary(
+                          battleId,
+                          "edit",
+                          input,
+                          expected,
+                          onPersisted,
+                        ),
                     )
                   }
                 />

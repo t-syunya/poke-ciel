@@ -79,6 +79,7 @@ export type TemporaryViewState = {
   status: "hidden" | "loading" | "saving" | "ready" | "unavailable";
   envelope: TemporaryEnvelope | null;
   conflict?: TemporaryConflictComparison;
+  draft?: TemporaryEnvelope;
 };
 
 // This is a display capability, not an offline copy. Invalidation also revokes
@@ -86,6 +87,7 @@ export type TemporaryViewState = {
 export class TemporaryView {
   private generation = 0;
   private value: TemporaryEnvelope | null = null;
+  private draft: TemporaryEnvelope | undefined;
   private time = 0;
   private elapsed: number | null = null;
   private writing = false;
@@ -137,16 +139,23 @@ export class TemporaryView {
     this.generation++;
     this.value = null;
     this.comparison = null;
+    this.draft = undefined;
     this.notify({ status: "hidden", envelope: null });
   }
 
   async open(battleId: string) {
     if (this.writing) return;
+    this.check();
     this.revokeComparison();
     const generation = ++this.generation;
     this.value = null;
     this.comparison = null;
-    this.notify({ status: "loading", envelope: null });
+    if (this.draft?.battleId !== battleId) this.draft = undefined;
+    this.notify({
+      status: "loading",
+      envelope: null,
+      ...(this.draft && { draft: this.draft }),
+    });
     try {
       this.now();
       const loaded = await this.load(battleId);
@@ -158,6 +167,7 @@ export class TemporaryView {
       );
       if (value.battleId !== battleId) throw new Error("battle changed");
       this.value = value;
+      this.draft = undefined;
       this.reportBattle(value, this.now());
       // UI drafts must never mutate the authority used by verify/write/edit.
       this.notify({
@@ -167,18 +177,31 @@ export class TemporaryView {
     } catch {
       if (generation !== this.generation) return;
       this.value = null;
-      this.notify({ status: "unavailable", envelope: null });
+      this.check();
+      this.notify({
+        status: "unavailable",
+        envelope: null,
+        ...(this.draft && { draft: this.draft }),
+      });
     }
   }
 
   async write(
     battleId: string,
-    action: () => Promise<void>,
+    action: (onPersisted: () => void) => Promise<void>,
     requireLive = true,
     retainDraft = false,
   ) {
     if (this.writing) return;
     const generation = ++this.generation;
+    const draft =
+      retainDraft && this.value
+        ? temporaryEnvelopeSchema.parse(this.value)
+        : undefined;
+    let persisted = false;
+    const onPersisted = () => {
+      persisted = true;
+    };
     try {
       uuidSchema.parse(battleId);
       const now = this.now();
@@ -199,15 +222,21 @@ export class TemporaryView {
         status: "saving",
         envelope: this.value ? temporaryEnvelopeSchema.parse(this.value) : null,
       });
-      await action();
+      await action(onPersisted);
     } catch {
-      // A failed save may already be queued or accepted remotely. Revoke
-      // the old editor until an explicit retry or authority check completes.
+      // Revoke send authority independently of an unpersisted UI draft.
+      // Once queued, recovery uses the durable request instead.
       if (generation === this.generation) {
         this.revokeComparison();
         this.value = null;
         this.comparison = null;
-        this.notify({ status: "unavailable", envelope: null });
+        this.draft = persisted ? undefined : draft;
+        this.check();
+        this.notify({
+          status: "unavailable",
+          envelope: null,
+          ...(this.draft && { draft: this.draft }),
+        });
       }
       return;
     } finally {
@@ -286,6 +315,7 @@ export class TemporaryView {
     save: (
       payload: TemporaryEnvelope["payload"],
       expected: TemporaryEnvelope,
+      onPersisted: () => void,
     ) => Promise<void>,
   ) {
     // Capture the verified envelope before the write starts. Parsing
@@ -302,12 +332,39 @@ export class TemporaryView {
     }
     await this.write(
       battleId,
-      async () => {
-        await save(value.payload, temporaryEnvelopeSchema.parse(envelope));
+      async (onPersisted) => {
+        await save(
+          value.payload,
+          temporaryEnvelopeSchema.parse(envelope),
+          onPersisted,
+        );
       },
       true,
       true,
     );
+  }
+
+  suspend() {
+    this.revokeAuthority();
+  }
+
+  private revokeAuthority() {
+    this.check();
+    if (this.comparison) {
+      this.hide();
+      return;
+    }
+    const draft = this.value ?? this.draft;
+    this.revokeComparison();
+    this.generation++;
+    this.value = null;
+    this.comparison = null;
+    this.draft = draft;
+    this.notify({
+      status: "unavailable",
+      envelope: null,
+      ...(draft && { draft: temporaryEnvelopeSchema.parse(draft) }),
+    });
   }
 
   async verify() {
@@ -324,18 +381,20 @@ export class TemporaryView {
       );
       this.check();
       // Keep the editor only while the exact authority it was based on holds.
-      if (JSON.stringify(value) !== JSON.stringify(previous)) this.hide();
+      if (JSON.stringify(value) !== JSON.stringify(previous))
+        this.revokeAuthority();
     } catch {
-      if (generation === this.generation) this.hide();
+      if (generation === this.generation) this.revokeAuthority();
     }
   }
 
   check() {
-    if (!this.value) return;
+    const value = this.value ?? this.draft;
+    if (!value) return;
     try {
       const now = this.now();
-      this.reportBattle(this.value, now);
-      assertTemporaryEnvelopeLive(this.value, this.value.ownerId, now);
+      this.reportBattle(value, now);
+      assertTemporaryEnvelopeLive(value, value.ownerId, now);
       if (this.comparison) {
         if (
           this.comparison.operation === "create" &&
@@ -345,13 +404,13 @@ export class TemporaryView {
           throw new Error("temporary create expired");
         assertTemporaryEnvelopeLive(
           this.comparison.baseline,
-          this.value.ownerId,
+          value.ownerId,
           this.now(),
         );
         if (this.comparison.operation === "edit")
           assertTemporaryEnvelopeLive(
             { ...this.comparison.baseline, payload: this.comparison.payload },
-            this.value.ownerId,
+            value.ownerId,
             this.now(),
           );
       }

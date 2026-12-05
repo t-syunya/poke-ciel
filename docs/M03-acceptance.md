@@ -33,6 +33,104 @@ PCIEL-28へ、実環境の媒体保持・構築はP00-14 ADR-030とM10のゲー�
 
 ## 今回の再現・結果
 
+### 2026-12-06 Runner再開時の照合
+
+Runner取得済み `refs/remotes/origin/main` は
+`aef161fbb415a516983bce379c81d7f631975a6b`。README、AGENTS.md、M00、
+ROADMAPと上表を再照合し、staged/unstaged双方の既存実装を保持した。
+M01/M02の成果物は同refとの差分なし。追加fetch、依存追加、外部操作、公開はしていない。
+今回、新しい実装上の不足は特定されず、機能を重複実装していない。
+
+`TMPDIR="$PWD/node_modules/.cache/m03-tmp" make check` は終了0。
+lint179ファイル、型検査、Vitest229件、storage187件、sync211件、domain15件、
+master監査4件とcatalog/sources28件、HP5件、infra8件、capacity4件、
+automation60件、PWA buildが成功した。sync行99.10%、domain100%。
+ログは `node_modules/.cache/m03-resume-check.log`。
+同TMPDIRの `node --run test:e2e -- --list` は54件/12ファイルを検出したのみ。
+D1統合・Chromium本体はnative UDS制限により今回未実行。
+Terraform CLIは利用できず、既存のホストvalidate・3環境計33件の記録を保持する。
+これらを今回の実行成功とは報告しない。リモートCIも未実行。
+
+セルフレビューでは認証再確認前の非表示・送信拒否、下書き期限丁度の失効、
+POST前のunknown commitと所有者別隔離、配信用Workerの未確認一時媒体の拒否、
+必須CIのD1/browser接続を確認した。上表のローカル実装判定を維持し、
+実OAuth/実復旧はPCIEL-28、実媒体保持/構築はP00-14/M10のゲートに残す。
+共有Runner変更・既存利用者データ操作・commit/push/merge/deploy・課金は行っていない。
+
+### 2026-12-06 既存worktreeの再検証
+
+取得済み `refs/remotes/origin/main` は
+`aef161fbb415a516983bce379c81d7f631975a6b`。同refとの差分、README、
+AGENTS.md、M00/P00-14と承認済み変更境界を再照合した。
+`packages/battle-engine`、`scripts/master`、`docs/M01.md`、`docs/M02.md` は
+同refとの差分なし。既存のstaged/unstaged変更を保持し、再実装していない。
+外部fetchは行わず、Runnerが取得済みのrefを比較対象とした。
+
+`TMPDIR="$PWD/node_modules/.cache/m03-tmp" make check` は終了0。
+lint179ファイル、型検査、Vitest229件、storage187件、sync211件、domain15件、
+master監査4件とcatalog/sources28件、HP5件、infra8件、capacity4件、
+automation60件とPWA buildが成功した。sync行99.10%、domain100%。
+ログは `node_modules/.cache/m03-this-retry-check.log`（生成物）。
+Git/Makeのxcrun cache権限診断はあったが、検証は終了0。
+`node --run test:e2e -- --list` は54件/12ファイルを検出しただけで、
+Chromium実行の成功を示さない。
+
+セルフレビューでは未保存下書きと永続要求の分離、認証再確認までの非表示と
+送信拒否、遅延照合による権限復活拒否、期限丁度での下書き失効を確認した。
+正常・異常・境界の追加試験は既存の `temporaryView.test.ts` と
+`tests/e2e/temporary-auth.spec.ts` 等に含まれる。
+製品実装の変更は既存worktreeに保持し、今回の追記は検証記録のみ。
+D1統合・Chromiumはnative UDS制限により今回未実行で、親の固定標準検証待ち。
+Terraform CLI、リモートCI、実OAuth、実Cloudflare復旧は今回未実行。
+上表の過去ホスト記録とは区別する。実環境ゲートと公開保留を維持し、
+依存追加、外部操作、利用者データ変更、共有Runner変更、commit/push/PR、
+merge、deploy、課金は行っていない。
+
+### 2026-12-06 native最終再確認
+
+取得済み `refs/remotes/origin/main` は引き続き
+`aef161fbb415a516983bce379c81d7f631975a6b`。同refとの差分と既存の
+staged/unstaged変更を確認し、M01/M02を再実装せず保持した。外部fetchは行わない。
+承認済みAPI・DDL・認証・envelopeの境界を拡張していない。
+
+認証確認503時の非表示保持、再確認前の送信拒否、所有者変更時の破棄、
+遅延照合による権限復活拒否、下書きの期限丁度での失効をセルフレビューした。
+永続enqueue完了前の下書きと、commit後の保存済み要求の復旧を区別する。
+`tests/e2e/smoke.spec.ts` の警告文のassertion4箇所を手動で整形し、
+既存の試験内容は維持した。
+
+上記TMPDIRで `make check` は終了0。lint123ファイル、型検査、Vitest91件、
+storage187件、sync211件、domain15件、master4件、HP5件、infra8件、
+capacity4件、automation60件とPWA buildが成功。sync行99.10%、domain100%。
+ログは `node_modules/.cache/m03-current-native-check.log`。
+`node --run test:e2e -- --list` は52件/10ファイルを列挙したのみ。
+D1統合・Chromium実行はUDS制限により親の固定標準検証待ちで、今回成功とはしない。
+Terraform CLI・リモートCI・実OAuth・外部復旧も今回未実行。
+過去ホスト記録と今回の結果を区別し、PCIEL-28/M10の実環境ゲートと公開保留を維持する。
+
+### 2026-12-06 再試行の追加照合
+
+既存変更を保持し、取得済みorigin/main `aef161fbb415a516983bce379c81d7f631975a6b`
+との差分を再確認した。外部fetch・公開操作は行っていない。
+今回の既存差分は一時情報の未保存編集と永続要求の分離である。
+`SyncSession.saveTemporary` はenqueue commit後・flush前に保存通知を行い、
+`TemporaryView` と `TemporaryInfo` はcommit前の失敗なら下書きを保持する。
+commit後は永続要求の復旧経路を使う。認証確認503では非表示で保持し、
+再確認まで送信を無効にし、所有者変更では破棄する。
+`temporaryView.test.ts` に権限停止後の遅延照合成功/失敗が下書きから送信権限を
+復活させない回帰試験を追加した。設計記述も現在の保持動作へ更新した。
+
+`TMPDIR="$PWD/node_modules/.cache/m03-tmp" make check` は終了0。
+lint123ファイル、型検査、Vitest91件（表示controller50件）、storage187件、
+sync211件、domain15件、master4件、HP5件、infra8件、capacity4件、
+automation60件とPWA build成功。同期行99.10%、domain100%。
+ログは `node_modules/.cache/m03-retry-check.log`。
+`node --run test:e2e -- --list` は52件/10ファイルを検出しただけで実行成功ではない。
+新規 `temporary-auth.spec.ts` と既存 `temporary-create.spec.ts` の追加ケースを含む。
+D1統合・Chromiumの今回実行はnative UDS制限のため親の標準検証待ち。
+Terraform CLI・実OAuth・外部サービス検証は今回実行していない。
+上表の過去ホスト記録と今回の結果を区別し、公開保留と既存の実環境ゲートを保持する。
+
 取得済み `refs/remotes/origin/main` は
 `aef161fbb415a516983bce379c81d7f631975a6b`。
 `git status --short` と同refの差分を確認した。main側にのみ存在するM01/M02を
@@ -69,3 +167,6 @@ M03のローカル実装・試験成果物は上表で照合済みであり、�
 実OAuth/実復旧はPCIEL-28、媒体・構築はM10/P00-14を参照する。
 依存追加、外部操作、利用者データ変更、共有Runner変更、commit/push/PR、
 merge、deploy、課金は行っていない。公開保留を維持する。
+
+### PR #19 と main の統合照合
+12月6日、PR #19 の 480aeed と main の aef161f を統合した予行で、認証・同期修正と警告表示の期待値を含めて Chromium 54件、同期211件、Vitest 228件、D1統合6件が成功した。GitHubの公開ブランチのCI結果は別途照合する。

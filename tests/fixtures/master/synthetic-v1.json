@@ -1,0 +1,125 @@
+{
+  "schemaVersion": 1,
+  "dataVersion": "synthetic-1",
+  "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "sources": [
+    {
+      "url": "fixture:synthetic",
+      "license": "synthetic test only",
+      "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "rightsConfirmed": true
+    }
+  ],
+  "species": [
+    {
+      "id": "base",
+      "nameJa": "テスト",
+      "nameEvidence": "synthetic fixture",
+      "aliases": [],
+      "baseStats": {
+        "hp": 50,
+        "atk": 50,
+        "def": 50,
+        "spa": 50,
+        "spd": 50,
+        "spe": 50
+      },
+      "types": ["normal"],
+      "abilities": ["ability"],
+      "baseSpeciesId": null,
+      "changesFrom": null,
+      "moves": ["first", "second"]
+    },
+    {
+      "id": "form",
+      "nameJa": "テスト（フォルム）",
+      "nameEvidence": "synthetic fixture",
+      "aliases": ["ばり", "試験"],
+      "baseStats": {
+        "hp": 50,
+        "atk": 50,
+        "def": 50,
+        "spa": 50,
+        "spd": 50,
+        "spe": 50
+      },
+      "types": ["normal"],
+      "abilities": ["ability"],
+      "baseSpeciesId": "base",
+      "changesFrom": "base",
+      "moves": null
+    }
+  ],
+  "moves": [
+    {
+      "id": "first",
+      "nameJa": "技一",
+      "nameEvidence": "synthetic fixture",
+      "aliases": [],
+      "type": "normal",
+      "category": "physical",
+      "basePower": 50,
+      "pp": 10,
+      "priority": 0,
+      "accuracy": 100
+    },
+    {
+      "id": "second",
+      "nameJa": "技二",
+      "nameEvidence": "synthetic fixture",
+      "aliases": [],
+      "type": "normal",
+      "category": "physical",
+      "basePower": 50,
+      "pp": 10,
+      "priority": 0,
+      "accuracy": 100
+    }
+  ],
+  "abilities": [
+    {
+      "id": "ability",
+      "nameJa": "特性",
+      "nameEvidence": "synthetic fixture",
+      "aliases": []
+    }
+  ],
+  "items": [
+    {
+      "id": "item",
+      "nameJa": "道具",
+      "nameEvidence": "synthetic fixture",
+      "aliases": []
+    }
+  ],
+  "types": [
+    {
+      "id": "normal",
+      "nameJa": "ノーマル",
+      "nameEvidence": "synthetic fixture",
+      "aliases": [],
+      "effectiveness": {
+        "normal": 1
+      }
+    }
+  ],
+  "rulesets": [
+    {
+      "id": "synthetic",
+      "verified": true,
+      "evidence": "synthetic rules only",
+      "unsupported": [],
+      "species": ["base", "form"],
+      "items": ["item"],
+      "minTeam": 1,
+      "maxTeam": 6,
+      "minLevel": 50,
+      "maxLevel": 50,
+      "maxMoves": 4,
+      "maxPoints": 66,
+      "speciesClause": true,
+      "itemClause": true,
+      "bannedCombinations": [["first", "second"]]
+    }
+  ]
+}

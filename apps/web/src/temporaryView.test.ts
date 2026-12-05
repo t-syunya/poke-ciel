@@ -763,7 +763,7 @@ it("不正な観測・別対戦・期限超過・未終了30日境界では観�
     expect(saves).toBe(0);
     expect(f.state()).toEqual(
       Object.keys(change).length === 0
-        ? { status: "unavailable", envelope: null }
+        ? { status: "unavailable", envelope: null, draft: value }
         : { status: "ready", envelope: value },
     );
   }
@@ -804,7 +804,7 @@ it("技と持ち物の三状態を固定して保存し、不正な技や空の�
   }
 });
 
-it("編集中の定期照合は同じ権威だけを保持し変更・失敗で隠す", async () => {
+it("編集中の定期照合は同じ権威だけを保持し変更・失敗で下書きと送信権限を分離する", async () => {
   let value = { ...envelope(), finishedAt: null };
   let fail = false;
   const f = fixture(async () => {
@@ -814,13 +814,60 @@ it("編集中の定期照合は同じ権威だけを保持し変更・失敗で�
   await f.view.open(id);
   await f.view.verify();
   expect(f.state().status).toBe("ready");
+  const original = value;
   value = { ...value, revision: 1 };
   await f.view.verify();
-  expect(f.state()).toEqual({ status: "hidden", envelope: null });
+  expect(f.state()).toEqual({
+    status: "unavailable",
+    envelope: null,
+    draft: original,
+  });
   await f.view.open(id);
   fail = true;
   await f.view.verify();
-  expect(f.state()).toEqual({ status: "hidden", envelope: null });
+  expect(f.state()).toEqual({
+    status: "unavailable",
+    envelope: null,
+    draft: value,
+  });
+});
+
+it("照合失敗で保持した下書きも単調時計の期限丁度で破棄する", async () => {
+  for (const payloadExpiry of [false, true]) {
+    const value = payloadExpiry ? observationEnvelope() : envelope();
+    const deadline = payloadExpiry ? 4000 : 2000 + 7 * DAY;
+    if (payloadExpiry && value.payload && "eventId" in value.payload)
+      value.payload.expiresAt = new Date(deadline).toISOString();
+    let fail = false;
+    const f = fixture(async () => {
+      if (fail) throw new Error("unavailable");
+      return value;
+    });
+    await f.view.open(id);
+    fail = true;
+    await f.view.verify();
+    expect(f.state().draft).toEqual(value);
+    f.clock(deadline - 1, 10);
+    f.view.check();
+    expect(f.state().draft).toBeDefined();
+    f.clock(3000, 11);
+    f.view.check();
+    expect(f.state()).toEqual({ status: "hidden", envelope: null });
+  }
+});
+
+it("権限停止は期限内の下書きだけ保持し、期限後には移さない", async () => {
+  const f = fixture();
+  await f.view.open(id);
+  f.view.suspend();
+  expect(f.state().envelope).toBeNull();
+  expect(f.state().draft).toEqual(envelope());
+  f.view.hide();
+  expect(f.state().draft).toBeUndefined();
+  await f.view.open(id);
+  f.clock(2000 + 7 * DAY);
+  f.view.suspend();
+  expect(f.state().draft).toBeUndefined();
 });
 
 it("閉じた後の照合応答は新しい画面へ作用しない", async () => {
@@ -841,6 +888,37 @@ it("閉じた後の照合応答は新しい画面へ作用しない", async () =
   resolve({ ...envelope(), revision: 1 });
   await pending;
   expect(f.state().status).toBe("ready");
+});
+
+it("権限停止後の遅延照合は下書きを送信可能な表示へ戻さない", async () => {
+  for (const rejected of [false, true]) {
+    let delayed = false;
+    let finish: () => void = () => {};
+    const f = fixture(async () => {
+      if (delayed) {
+        await new Promise<void>((resolve) => {
+          finish = resolve;
+        });
+        if (rejected) throw new Error("unavailable");
+      }
+      return envelope();
+    });
+    await f.view.open(id);
+    delayed = true;
+    const pending = f.view.verify();
+    f.view.suspend();
+    const suspended = structuredClone(f.state());
+    finish();
+    await pending;
+    expect(f.state()).toEqual(suspended);
+    expect(f.state().envelope).toBeNull();
+    expect(f.state().draft).toEqual(envelope());
+    let writes = 0;
+    await f.view.write(id, async () => {
+      writes++;
+    });
+    expect(writes).toBe(0);
+  }
 });
 
 it("編集入力を固定し、保存後だけ権威を再読取する", async () => {
@@ -930,10 +1008,15 @@ it("編集失敗は旧表示を失効し、閉じた後の遅延成功で再表�
   expect(f.state()).toEqual({
     status: "unavailable",
     envelope: null,
+    draft: { ...envelope(), finishedAt: null },
   });
   await f.view.verify();
   f.view.check();
-  expect(f.state()).toEqual({ status: "unavailable", envelope: null });
+  expect(f.state()).toMatchObject({
+    status: "unavailable",
+    envelope: null,
+    draft: { ...envelope(), finishedAt: null },
+  });
   await f.view.open(id);
   let done: () => void = () => {};
   const pending = f.view.edit(id, envelope().payload, async () => {
@@ -1413,5 +1496,30 @@ it("終了待機中に閉じた画面を成功・失敗の遅延応答で再表�
     done();
     await pending;
     expect(f.state()).toEqual({ status: "hidden", envelope: null });
+  }
+});
+
+it("outbox永続化前の失敗だけ下書きを残し、権威を失効する", async () => {
+  for (const persisted of [false, true]) {
+    const value = { ...envelope(), finishedAt: null };
+    const f = fixture(async () => value);
+    await f.view.open(id);
+    await f.view.edit(
+      id,
+      value.payload,
+      async (_input, _expected, onPersisted) => {
+        if (persisted) onPersisted();
+        throw new Error(persisted ? "network" : "storage");
+      },
+    );
+    expect(f.state().envelope).toBeNull();
+    expect(f.state().draft).toEqual(persisted ? undefined : value);
+    let writes = 0;
+    await f.view.edit(id, value.payload, async () => {
+      writes++;
+    });
+    expect(writes).toBe(0);
+    await f.view.open(id);
+    expect(f.state()).toEqual({ status: "ready", envelope: value });
   }
 });

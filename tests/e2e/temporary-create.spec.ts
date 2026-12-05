@@ -99,6 +99,9 @@ for (const scenario of [
         await page
           .getByLabel("判明した技ID（空白または改行区切り）")
           .fill("protect");
+        await expect(
+          page.getByRole("button", { name: "保存済み要求の競合を確認" }),
+        ).toBeDisabled();
         await page
           .getByRole("button", { name: "判明情報を保存して同期" })
           .click();
@@ -108,6 +111,9 @@ for (const scenario of [
     }
     await expect(page.getByRole("alert")).toBeVisible();
     await expect(page.getByText("未同期 1 件", { exact: true })).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "保存済み要求の競合を確認" }),
+    ).toBeEnabled();
     const original = await stored();
     expect(original.cache).toEqual(operation === "create" ? [] : [baseline]);
     expect(original.outbox).toHaveLength(1);
@@ -412,6 +418,22 @@ for (const [kind, outcome] of (["observation", "inference"] as const).flatMap(
     await expect(page.getByRole("alert")).toBeVisible();
     await expect(draft).toHaveValue("{");
     expect(requests).toHaveLength(0);
+    if (kind === "inference") {
+      const oversized = JSON.stringify({
+        ...payload,
+        observationHash: "x".repeat(300_000),
+      });
+      await draft.fill(oversized);
+      await page
+        .getByRole("button", { name: "観測・推定結果を新規保存して同期" })
+        .click();
+      await expect(page.getByRole("alert")).toContainText("確認できません");
+      await expect(draft).toHaveValue(oversized);
+      expect(requests).toHaveLength(0);
+      await expect(
+        page.getByText("未同期 0 件", { exact: true }),
+      ).toBeVisible();
+    }
     await draft.fill(JSON.stringify(payload));
     await page
       .getByRole("button", { name: "観測・推定結果を新規保存して同期" })
@@ -527,6 +549,9 @@ for (const [kind, outcome] of (["observation", "inference"] as const).flatMap(
         .click();
       await expect(page.getByRole("alert")).toContainText("確認できません");
       expect(edits).toHaveLength(sentBeforeConflict);
+      await expect(editor).toHaveValue(/stale-local-draft/);
+      await expect(editor).toBeDisabled();
+
       await expect(
         page.getByText("未同期 0 件", { exact: true }),
       ).toBeVisible();

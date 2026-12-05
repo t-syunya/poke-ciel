@@ -26,6 +26,14 @@ jobs:
         run: node --run test:d1
       - name: Repository checks
         run: make check-browser
+        env:
+          POKECIEL_PERFORMANCE_ENV: shared-ubuntu
+      - uses: actions/upload-artifact@v4
+        with:
+          name: worker-latency
+          path: test-results/**/worker-latency.json
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

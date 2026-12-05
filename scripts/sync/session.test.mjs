@@ -1847,3 +1847,37 @@ test("temporary save waits for periodic sync and keeps its input snapshot", asyn
     assert.equal(queued, signOut ? 0 : 1);
   }
 });
+
+test("temporary persistence notification follows enqueue commit and precedes flush", async () => {
+  for (const failEnqueue of [false, true]) {
+    const f = fixture();
+    await f.session.tick();
+    const events = [];
+    f.session.openTemporary = async () => ({
+      enqueueCreate: async () => {
+        if (failEnqueue) throw new Error("storage");
+        events.push("commit");
+      },
+      flush: async () => {
+        events.push("flush");
+        throw new Error("network");
+      },
+      close() {},
+    });
+    const value = temporaryEnvelope();
+    await assert.rejects(
+      f.session.saveTemporary(
+        value.battleId,
+        "create",
+        value.payload,
+        undefined,
+        () => events.push("persisted"),
+      ),
+      failEnqueue ? /storage/ : /network/,
+    );
+    assert.deepEqual(
+      events,
+      failEnqueue ? [] : ["commit", "persisted", "flush"],
+    );
+  }
+});

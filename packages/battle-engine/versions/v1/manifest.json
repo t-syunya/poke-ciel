@@ -1,0 +1,18 @@
+{
+  "versions": {
+    "engineVersion": "m02-v1",
+    "dataVersion": "engine-fixture-1",
+    "rulesetId": "synthetic"
+  },
+  "masterSha256": "562353661fd35b168a6e12f97af385e4182de795a2235d377b193f992b883cc8",
+  "sourceSha256": {
+    "battle-engine/src/index.ts": "f6178da73dfd6fcafaad0a98fececc89584b26dea4490a1f58cb81ab9e945e49",
+    "battle-engine/src/stats.ts": "f6b2429250c930d9ab492a1fb28435bc2ae6b21b4ba407b90acac2f08aaab228",
+    "battle-engine/src/damage.ts": "44c5cfda5ffd9a48b9d9f303cefa3a7d32d61acd1d16a7b80f065f686b0ef20f",
+    "battle-engine/src/speed.ts": "eb57724a4a4bab6e9aba3e6333b28a0ba15dfbab1a87f9ca0e32215e9e408224",
+    "battle-engine/src/ko.ts": "6fb886ef1977e373f832718056109339a23df142b698a7df7480aa6142204962",
+    "battle-engine/src/batch.ts": "c64e03928198d4d1436b1037b68635cb6528a7db266b3fb989ae7094d9265ffc",
+    "battle-engine/src/pinned-engine.ts": "1917c7308d2207b8a5a0d54474b0f626ad89a4e05f0225a07a1a6117ac4e90ea",
+    "domain/src/index.ts": "c15cc4a6b72acde80c727d06d53135557f01caa9a88aafba555f555ffd04fd11"
+  }
+}

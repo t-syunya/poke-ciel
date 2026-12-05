@@ -174,8 +174,9 @@ export function SyncStatus({
       {state.status !== "signed_out" && current.current && (
         <DiscardTemporaryPending session={current.current} />
       )}
-      {state.status === "ready" && current.current && (
+      {state.status !== "signed_out" && current.current && (
         <TemporaryInfo
+          available={state.status === "ready"}
           session={current.current}
           onEditing={onTemporaryEditing}
           onBattleState={onBattleState}

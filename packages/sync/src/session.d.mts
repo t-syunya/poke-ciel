@@ -36,12 +36,15 @@ export class SyncSession {
     battleId: string,
     operation: "create",
     payload: TemporaryEnvelope["payload"],
+    expected?: undefined,
+    onPersisted?: () => void,
   ): Promise<void>;
   saveTemporary(
     battleId: string,
     operation: "edit" | "finish",
     payload: TemporaryEnvelope["payload"] | undefined,
     expected: TemporaryEnvelope,
+    onPersisted?: () => void,
   ): Promise<void>;
   retryTemporary(battleId: string): Promise<void>;
   compareTemporaryConflict(

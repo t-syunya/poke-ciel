@@ -220,7 +220,13 @@ export class SyncSession {
       throw new Error("temporary identity mismatch");
     return snapshot(value);
   }
-  async saveTemporary(battleId, operation, payload, expected) {
+  async saveTemporary(
+    battleId,
+    operation,
+    payload,
+    expected,
+    onPersisted = () => {},
+  ) {
     uuidSchema.parse(battleId);
     // Snapshot before the first await, even while the database is opening.
     const input = structuredClone(payload);
@@ -233,6 +239,7 @@ export class SyncSession {
       const store = await this.#temporaryStore();
       if (operation === "create") await store.enqueueCreate(battleId, input);
       else await store.enqueue(battleId, operation, input, baseline);
+      onPersisted();
       if (generation !== this.generation) throw new Error("session changed");
       try {
         await store.flush(battleId);
