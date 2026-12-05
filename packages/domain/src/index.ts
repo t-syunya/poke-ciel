@@ -383,6 +383,76 @@ export type Mutation = Infer<typeof mutationSchema>;
 export type Versions = Infer<typeof inferenceVersionsSchema>;
 export const RETENTION_MS = 604800000;
 export const ABANDONMENT_MS = 2592000000;
+// Lifecycle metadata is assigned by the server. Parsing a client envelope is
+// validation, never proof that its owner, revision or timestamps are current.
+const temporaryEnvelopeShape = {
+  schemaVersion: literal(1),
+  battleId: uuidSchema,
+  ownerId: string,
+  revision: integer,
+  lastAcceptedEditAt: integer,
+  finishedAt: nullable(integer),
+  deletedAt: nullable(integer),
+};
+export const temporaryEnvelopeSchema = schema((input) => {
+  const value = object({
+    ...temporaryEnvelopeShape,
+    payload: nullable(
+      union(revealedInfoSchema, observationSchema, inferenceResultSchema),
+    ),
+  }).parse(input);
+  const abandonedAt = value.lastAcceptedEditAt + ABANDONMENT_MS;
+  const finish = value.finishedAt ?? abandonedAt;
+  const expiry = finish + RETENTION_MS;
+  if (
+    !Number.isSafeInteger(abandonedAt + RETENTION_MS) ||
+    !Number.isSafeInteger(expiry) ||
+    finish < value.lastAcceptedEditAt ||
+    finish > abandonedAt ||
+    (value.deletedAt === null
+      ? value.payload === null
+      : value.payload !== null || value.deletedAt < value.lastAcceptedEditAt)
+  )
+    return fail();
+  if (value.payload !== null) {
+    if (
+      "battleId" in value.payload &&
+      value.payload.battleId !== value.battleId
+    )
+      return fail();
+    // Nested observations/results cannot claim a lifetime beyond the envelope.
+    if (
+      "expiresAt" in value.payload &&
+      Date.parse(value.payload.expiresAt) > expiry
+    )
+      return fail();
+  }
+  return value;
+});
+export type TemporaryEnvelope = Infer<typeof temporaryEnvelopeSchema>;
+
+export function assertTemporaryEnvelopeLive(
+  input: unknown,
+  ownerId: string,
+  now: number,
+): TemporaryEnvelope {
+  const value = temporaryEnvelopeSchema.parse(input);
+  const finish = value.finishedAt ?? value.lastAcceptedEditAt + ABANDONMENT_MS;
+  if (
+    !Number.isSafeInteger(now) ||
+    now < 0 ||
+    value.ownerId !== string.parse(ownerId) ||
+    value.deletedAt !== null ||
+    value.lastAcceptedEditAt > now ||
+    (value.finishedAt !== null && value.finishedAt > now) ||
+    now >= finish + RETENTION_MS ||
+    (value.payload !== null &&
+      "expiresAt" in value.payload &&
+      now >= Date.parse(value.payload.expiresAt))
+  )
+    return fail();
+  return value;
+}
 export function expiresAt(finishedAt: unknown): string {
   return new Date(
     Date.parse(utcSchema.parse(finishedAt)) + RETENTION_MS,
@@ -410,15 +480,16 @@ export function acceptsResponse(
 export function canExclude(result: CalculationResult): boolean {
   return result.status === "success" && result.verified;
 }
+const legacyBuildSchema = object({
+  schemaVersion: literal(0),
+  id: uuidSchema,
+  speciesId: showdownIdSchema,
+  level: integer,
+  stats: statsSchema,
+  moves: array(showdownIdSchema),
+});
 export function migrateBuild(input: unknown): Build {
-  const legacy = object({
-    schemaVersion: literal(0),
-    id: uuidSchema,
-    speciesId: showdownIdSchema,
-    level: integer,
-    stats: statsSchema,
-    moves: array(showdownIdSchema),
-  }).parse(input);
+  const legacy = legacyBuildSchema.parse(input);
   return buildSchema.parse({
     ...legacy,
     schemaVersion: 1,
@@ -429,3 +500,28 @@ export function migrateBuild(input: unknown): Build {
     itemId: null,
   });
 }
+
+// A legacy payload has no revision. Only the explicit mutation envelope can
+// supply it. Preserve the wire request for idempotency; migration is a separate
+// projection used after validation, never a rewrite under an existing key.
+const legacyBuildMutationSchema = schema((input) => {
+  const wire = object({
+    schemaVersion: literal(1),
+    resourceId: uuidSchema,
+    baseRevision: integer,
+    mutationId: uuidSchema,
+    leaseToken: uuidSchema,
+    payload: legacyBuildSchema,
+  }).parse(input);
+  const payload = migrateBuild(wire.payload);
+  if (
+    payload.id !== wire.resourceId ||
+    wire.baseRevision === Number.MAX_SAFE_INTEGER
+  )
+    return fail();
+  return wire;
+});
+export const compatibleMutationSchema = union(
+  mutationSchema,
+  legacyBuildMutationSchema,
+);

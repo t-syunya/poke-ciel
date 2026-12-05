@@ -22,8 +22,10 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec playwright install --with-deps chromium
-      - run: node --run test:d1
-      - run: make check-browser
+      - name: D1 integration
+        run: node --run test:d1
+      - name: Repository checks
+        run: make check-browser
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
