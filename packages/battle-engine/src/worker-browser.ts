@@ -1,7 +1,10 @@
+/// <reference path="./worker-assets.d.ts" />
 import { versionsSchema, type WorkerResponse } from "../../domain/src/index";
 import type { DamageOptions } from "./calculation";
 import type { DamageMaster } from "./damage";
 import { createWorkerBatch } from "./worker-batch";
+import CalculationWorker from "./worker-entry?worker&inline";
+import CalculationWorkerV1 from "./worker-entry-v1?worker&inline";
 import { connectCalculationWorker } from "./worker-transport";
 
 /** Internal browser launcher. A dedicated Worker receives a pinned snapshot;
@@ -28,15 +31,13 @@ export function startCalculationWorker(
     distribution !== "unconditional"
   )
     throw new RangeError("Unknown damage distribution mode");
+  // Inline the trusted, version-specific bundle to avoid a script fetch on
+  // every cold start. No Worker or calculation state is shared between hosts.
   const worker = create
     ? create()
     : versions.engineVersion === "m02-v1"
-      ? new Worker(new URL("./worker-entry-v1.ts", import.meta.url), {
-          type: "module",
-        })
-      : new Worker(new URL("./worker-entry.ts", import.meta.url), {
-          type: "module",
-        });
+      ? new CalculationWorkerV1()
+      : new CalculationWorker();
   // Ordered Worker messages guarantee bootstrap runs before calculations.
   try {
     worker.postMessage({
