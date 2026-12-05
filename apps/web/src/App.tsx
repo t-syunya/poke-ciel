@@ -1,9 +1,39 @@
+import { useCallback, useState } from "react";
+import { ConnectionStatus } from "./ConnectionStatus";
+import { SyncStatus } from "./SyncStatus";
+
 export function App() {
+  const [updateSafe, setUpdateSafe] = useState(false);
+  const [activeBattles, setActiveBattles] = useState<Set<string>>(new Set());
+  const onBattleState = useCallback((id: string, active: boolean) => {
+    setActiveBattles((previous) => {
+      const next = new Set(previous);
+      if (active) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }, []);
+  const [updating, setUpdating] = useState(false);
+  const onUpdating = useCallback((value: boolean) => {
+    setUpdateSafe(false);
+    setUpdating(value);
+  }, []);
   return (
     <main>
       <h1>PokéCiel</h1>
       <p>すべての対戦に、智慧を</p>
       <p>開発準備中です。計算・推定機能はまだ利用できません。</p>
+      {!updating && (
+        <SyncStatus
+          onUpdateSafety={setUpdateSafe}
+          onBattleState={onBattleState}
+        />
+      )}
+      <ConnectionStatus
+        updateSafe={updateSafe}
+        battleActive={activeBattles.size > 0}
+        onUpdating={onUpdating}
+      />
     </main>
   );
 }

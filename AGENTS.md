@@ -39,3 +39,4 @@
 [設計決定](docs/DECISIONS.md)に従う。対戦状態の更新は手動とし、仮想比較と判明情報を分離する。計算と推定はブラウザの別々のWorkerで行う。未検証の計算には警告を表示し、未対応の計算結果で候補を除外しない。観測・推定と必要な環境参照は対戦終了後7日で削除する。Cloudflare本番リソースの初期作成と課金には管理者の事前承認が必要。
 
 Runner成果報告の任意フィールド verification は、親の標準検証に委ねる場合だけスキーマに従って指定する。自分で実行した検証結果は acceptanceCriteria の evidence に記録する。
+このリポジトリの親が検出するコマンドは `make check`。親への委託があるときの verification.checks は ["make check"] のみとする。D1・Chromiumなど個別試験は acceptanceCriteria の evidence に実行場所と結果を記載する。

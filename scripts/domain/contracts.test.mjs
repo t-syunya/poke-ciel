@@ -4,6 +4,166 @@ import { test } from "node:test";
 import * as d from "../../packages/domain/src/index.ts";
 import { hpCandidates } from "../hp/rounding.mjs";
 
+test("legacy mutation compatibility preserves the wire payload and requires explicit authority", () => {
+  const payload = JSON.parse(
+    readFileSync(
+      new URL("../../tests/fixtures/domain/build-v0.json", import.meta.url),
+    ),
+  );
+  const wire = {
+    schemaVersion: 1,
+    resourceId: payload.id,
+    baseRevision: 42,
+    mutationId: crypto.randomUUID(),
+    leaseToken: crypto.randomUUID(),
+    payload,
+  };
+  assert.deepEqual(d.compatibleMutationSchema.parse(wire), wire);
+  assert.throws(() => d.mutationSchema.parse(wire));
+  for (const change of [
+    { resourceId: crypto.randomUUID() },
+    { baseRevision: undefined },
+    { baseRevision: -1 },
+    { baseRevision: Number.MAX_SAFE_INTEGER },
+    { schemaVersion: 0 },
+    { leaseToken: null },
+    { extra: true },
+    { payload: { ...payload, level: 101 } },
+    { payload: { ...payload, revision: 42 } },
+    { payload: { ...payload, schemaVersion: 2 } },
+  ])
+    assert.throws(() =>
+      d.compatibleMutationSchema.parse({ ...wire, ...change }),
+    );
+});
+
+test("temporary envelope validates version, lifecycle, payload and payload-free tombstones", () => {
+  const edit = Date.parse("2026-12-02T00:00:00.000Z");
+  const envelope = {
+    schemaVersion: 1,
+    battleId: id,
+    ownerId: "auth-owner",
+    revision: 0,
+    lastAcceptedEditAt: edit,
+    finishedAt: edit,
+    deletedAt: null,
+    payload: revealedInfo,
+  };
+  for (const payload of [revealedInfo, observation, inference]) {
+    const value = { ...envelope, payload };
+    const parsed = d.temporaryEnvelopeSchema.parse(value);
+    assert.deepEqual(parsed, value);
+    assert.notEqual(parsed.payload, payload);
+  }
+  const tombstone = { ...envelope, deletedAt: edit + 1, payload: null };
+  assert.deepEqual(d.temporaryEnvelopeSchema.parse(tombstone), tombstone);
+  const maxEdit = Number.MAX_SAFE_INTEGER - d.ABANDONMENT_MS - d.RETENTION_MS;
+  assert.equal(
+    d.temporaryEnvelopeSchema.parse({
+      ...envelope,
+      lastAcceptedEditAt: maxEdit,
+      finishedAt: null,
+    }).lastAcceptedEditAt,
+    maxEdit,
+  );
+  const bad = [
+    revealedInfo,
+    { ...envelope, schemaVersion: 0 },
+    { ...envelope, schemaVersion: 2 },
+    { ...envelope, extra: true },
+    { ...envelope, battleId: "not-a-uuid" },
+    { ...envelope, ownerId: "" },
+    { ...envelope, revision: -1 },
+    { ...envelope, revision: Number.MAX_SAFE_INTEGER + 1 },
+    { ...envelope, lastAcceptedEditAt: -1 },
+    { ...envelope, lastAcceptedEditAt: 1.5 },
+    { ...envelope, lastAcceptedEditAt: maxEdit + 1, finishedAt: null },
+    { ...envelope, finishedAt: edit - 1 },
+    { ...envelope, finishedAt: edit + d.ABANDONMENT_MS + 1 },
+    { ...envelope, finishedAt: NaN },
+    { ...envelope, payload: null },
+    { ...envelope, payload: build },
+    { ...envelope, deletedAt: edit },
+    { ...tombstone, deletedAt: edit - 1 },
+    { ...tombstone, deletedAt: -1 },
+    {
+      ...envelope,
+      payload: {
+        ...observation,
+        battleId: "00000000-0000-4000-8000-000000000002",
+      },
+    },
+    ...[observation, inference].map((payload) => ({
+      ...envelope,
+      payload: { ...payload, expiresAt: "2026-12-09T00:00:00.001Z" },
+    })),
+    ...Object.keys(envelope).map((key) => {
+      const value = { ...envelope };
+      delete value[key];
+      return value;
+    }),
+  ];
+  for (const value of bad)
+    assert.throws(() => d.temporaryEnvelopeSchema.parse(value), TypeError);
+  assert.deepEqual(envelope.payload, revealedInfo);
+});
+
+test("temporary envelope live guard checks owner, future time, nested expiry and exact deadlines", () => {
+  const envelope = {
+    schemaVersion: 1,
+    battleId: id,
+    ownerId: "auth-owner",
+    revision: 0,
+    lastAcceptedEditAt: 1000,
+    finishedAt: 2000,
+    deletedAt: null,
+    payload: revealedInfo,
+  };
+  for (const finishedAt of [null, 2000]) {
+    const value = { ...envelope, finishedAt };
+    const expiry = (finishedAt ?? 1000 + d.ABANDONMENT_MS) + d.RETENTION_MS;
+    for (const now of [2000, expiry - 1])
+      assert.deepEqual(
+        d.assertTemporaryEnvelopeLive(value, "auth-owner", now),
+        value,
+      );
+    for (const now of [expiry, expiry + 1, 999, -1, 0.1, NaN, Infinity])
+      assert.throws(() =>
+        d.assertTemporaryEnvelopeLive(value, "auth-owner", now),
+      );
+  }
+  assert.throws(() => d.assertTemporaryEnvelopeLive(envelope, "other", 2000));
+  assert.throws(() => d.assertTemporaryEnvelopeLive(envelope, "", 2000));
+  assert.throws(() =>
+    d.assertTemporaryEnvelopeLive(envelope, "auth-owner", 1999),
+  );
+  assert.throws(() =>
+    d.assertTemporaryEnvelopeLive(
+      { ...envelope, deletedAt: 2000, payload: null },
+      "auth-owner",
+      2000,
+    ),
+  );
+  const edit = Date.parse("2026-12-02T00:00:00.000Z");
+  const nestedExpiry = Date.parse(observation.expiresAt);
+  const value = {
+    ...envelope,
+    lastAcceptedEditAt: edit,
+    finishedAt: null,
+    payload: observation,
+  };
+  assert.deepEqual(
+    d.assertTemporaryEnvelopeLive(value, "auth-owner", nestedExpiry - 1),
+    value,
+  );
+  assert.throws(() =>
+    d.assertTemporaryEnvelopeLive(value, "auth-owner", nestedExpiry),
+  );
+  // A fresh envelope is required after reconnect; validation alone does not
+  // authenticate locally stored metadata or authorize an offline display.
+  assert.deepEqual(value.payload, observation);
+});
+
 const fixture = (name) =>
   JSON.parse(
     readFileSync(
