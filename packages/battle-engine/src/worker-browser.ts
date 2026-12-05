@@ -3,8 +3,8 @@ import { versionsSchema, type WorkerResponse } from "../../domain/src/index";
 import type { DamageOptions } from "./calculation";
 import type { DamageMaster } from "./damage";
 import { createWorkerBatch } from "./worker-batch";
-import CalculationWorker from "./worker-entry?worker";
-import CalculationWorkerV1 from "./worker-entry-v1?worker";
+import CalculationWorker from "./worker-entry?worker&inline";
+import CalculationWorkerV1 from "./worker-entry-v1?worker&inline";
 import { connectCalculationWorker } from "./worker-transport";
 
 /** Internal browser launcher. A dedicated Worker receives a pinned snapshot;
@@ -31,8 +31,8 @@ export function startCalculationWorker(
     distribution !== "unconditional"
   )
     throw new RangeError("Unknown damage distribution mode");
-  // Reuse the trusted bundle's stable URL so the browser can cache its script
-  // across cold starts. Inline Workers create a new blob URL on every launch.
+  // Bundle the trusted scripts with the host: a cold Worker must not wait for
+  // an HTTP script request, even when the response is in the browser cache.
   // Each host still owns a fresh Worker and an isolated master snapshot.
   const worker = create
     ? create()
