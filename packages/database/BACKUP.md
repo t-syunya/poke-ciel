@@ -40,8 +40,9 @@ session、OAuth account/token、verification、招待、リース、独立一時
 payload/冪等応答のJSONを保存・読取・清掃前に共通検査する。
 不正な復旧用世代を残して他世代を削除しない。nullable列と
 revision 0と最大安全整数は有効で、SQLiteへの隔離復元も試験する。
-resources.payloadは現行build契約のみ、resource_mutations.requestは現行mutation契約の
-build payloadのみを許可する。応答もresourceIdとrevisionだけの成功応答に限定し、
+resources.payloadはlongTermResourceSchema（build・個体・ボックス・パーティ）、
+resource_mutations.requestは互換mutation契約の長期payload（旧buildは検証時に移行）と
+trash/restoreの厳密な記録形式のみを許可する。応答もresourceIdとrevisionだけの成功応答に限定し、
 要求との一致を検査する。未知版・未知属性・JSON scalar・旧revealedInfoは
 `backup_long_term_payload_required`で世代全体を拒否する。墓標のpayloadも検査する。
 テーブル分離だけでは旧データ内の一時情報を除外できないため、保存・隔離復元・

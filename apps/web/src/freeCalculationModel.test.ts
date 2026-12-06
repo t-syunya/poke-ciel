@@ -5,6 +5,10 @@ import {
   calculateMoveDistribution,
   ordinaryMoveRates,
 } from "../../../packages/battle-engine/src/move-distribution";
+import { createWorkerBatch } from "../../../packages/battle-engine/src/worker-batch";
+import { createCalculationClient } from "../../../packages/battle-engine/src/worker-client";
+import { withWorkerKO } from "../../../packages/battle-engine/src/worker-ko";
+import { createCalculationHandler } from "../../../packages/battle-engine/src/worker-runtime";
 import {
   type Build,
   buildSchema,
@@ -20,7 +24,7 @@ import {
   importCalculationIndividual,
   refreshCalculationHp,
   restoreCalculationDraft,
-  summarizeCalculation,
+  summarizeCalculation as summarizeDisplay,
   swapCalculation,
 } from "./freeCalculationModel";
 
@@ -503,4 +507,60 @@ describe("自由計算のWorker寿命", () => {
       expect(publish).toHaveBeenLastCalledWith(null, true);
     }
   });
+});
+
+function summarizeCalculation(
+  master: DamageMaster,
+  draft: FreeDraft,
+  result: CalculationResult,
+) {
+  return summarizeDisplay(
+    master,
+    draft,
+    withWorkerKO(master, calculationContext(draft, false), result),
+  );
+}
+
+it("Workerの撃破率集計を通信・バッチ経由で表示し、再計算しない", async () => {
+  const value = draft();
+  const context = calculationContext(value, false, master);
+  const tasks: (() => void)[] = [];
+  const handler = createCalculationHandler(
+    (ctx) =>
+      withWorkerKO(master, ctx, calculateDamage(master, ctx.versions, ctx)),
+    (response) => client.message(structuredClone(response)),
+    (task) => tasks.push(task),
+  );
+  const batch = createWorkerBatch(
+    (request) => client.submit(request),
+    () => {},
+  );
+  const client = createCalculationClient(
+    (request) => {
+      handler(request);
+    },
+    (response) => batch.message(response),
+    () => batch.crash(),
+  );
+  const pending = batch.run([
+    {
+      protocolVersion: 1,
+      requestId: crypto.randomUUID(),
+      revision: 0,
+      versions: {
+        ...context.versions,
+        inferenceVersion: "m04",
+        metaVersion: null,
+      },
+      kind: "calculate",
+      payload: context,
+    },
+  ]);
+  for (const task of tasks) task();
+  const report = await pending;
+  expect(report.status).toBe("completed");
+  const result = required(report.results[0]);
+  expect(summarizeDisplay(master, value, result)?.ko).toHaveLength(4);
+  const raw = calculate(value);
+  expect(summarizeDisplay(master, value, raw)?.ko).toEqual([]);
 });

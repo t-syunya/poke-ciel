@@ -3,6 +3,7 @@ import {
   buildSchema,
   collectionResourceSchema,
   contextSchema,
+  longTermResourceSchema,
   migrateBuild,
   mutationSchema,
   showdownIdSchema,
@@ -300,7 +301,7 @@ export class SyncSession {
             const saved = await existing.json();
             if (generation !== this.generation)
               throw new Error("session changed");
-            const payload = collectionResourceSchema.parse(saved.payload);
+            const payload = longTermResourceSchema.parse(saved.payload);
             if (
               saved.resourceId === mutation.resourceId &&
               saved.revision === 0 &&
@@ -1076,12 +1077,16 @@ export class SyncSession {
         const value = await response.json();
         deleted = value.deleted ?? false;
         if (generation !== this.generation) throw new Error("session changed");
-        const payload = collectionResourceSchema.parse(value.payload);
+        const payload = (
+          entry.operation === "create" && value.payload?.kind === undefined
+            ? buildSchema
+            : collectionResourceSchema
+        ).parse(value.payload);
         if (
           value.resourceId !== entry.resourceId ||
           payload.id !== entry.resourceId ||
           payload.revision !== value.revision ||
-          payload.kind !== entry.payload.kind
+          (entry.operation !== "create" && payload.kind !== entry.payload.kind)
         )
           throw new Error("stale comparison");
         server = {
@@ -1179,6 +1184,7 @@ export class SyncSession {
       const token = uuidSchema.parse((await response.json()).token);
       if (generation !== this.generation) throw new Error("session changed");
       this.conflictLeases.set(expected.mutationId, token);
+      this.lifecycleLeases.set(expected.resourceId, token);
       const base = report.server.payload;
       await store.replaceConflict(
         expected.mutationId,
@@ -1371,6 +1377,7 @@ export class SyncSession {
     // loaded comparison must also be able to retry the same persisted conflict.
     const leaseToken = uuidSchema.parse(lease.token);
     this.conflictLeases.set(expected.mutationId, leaseToken);
+    this.lifecycleLeases.set(expected.resourceId, leaseToken);
     await store.replaceConflict(
       expected.mutationId,
       checkedMutation({

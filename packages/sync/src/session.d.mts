@@ -31,7 +31,7 @@ export type CollectionOperationComparison = {
   mutationId: string;
   operation: "create" | "trash" | "restore";
   local: CollectionResource;
-  server: CollectionDraft | null;
+  server: CollectionDraft | BuildDraft | null;
   httpStatus: number;
   deleted: boolean | null;
 };

@@ -13,6 +13,7 @@ import {
 } from "../../packages/database/src/backup.mjs";
 import { runDatabaseBackup } from "../../packages/database/src/backup-job.mjs";
 import { cutoverRestoredDatabase } from "../../packages/database/src/cutover.mjs";
+import { Resources } from "../../packages/database/src/resources.mjs";
 
 function fixture(t) {
   const sql = new DatabaseSync(":memory:");
@@ -31,7 +32,13 @@ function fixture(t) {
         query,
         args: [],
         bind(...args) {
-          return { query, args };
+          return {
+            query,
+            args,
+            async first() {
+              return sql.prepare(query).get(...args) ?? null;
+            },
+          };
         },
       };
     },
@@ -94,6 +101,111 @@ function seed(sql) {
     INSERT INTO session VALUES ('s',999,'secret',1,1,NULL,NULL,'u');`);
 }
 
+test("collection saves and lifecycle replays survive backup and restore verbatim", async (t) => {
+  const source = fixture(t);
+  const target = fixture(t);
+  source.sql.exec(`INSERT INTO user VALUES ('u','name','email',1,NULL,1,1);
+    INSERT INTO resource_access VALUES ('u','approved','member');`);
+  const resources = new Resources(source.db, () => 10);
+  const box = {
+    schemaVersion: 1,
+    revision: 0,
+    id: crypto.randomUUID(),
+    kind: "box",
+    name: "育成中",
+  };
+  const individual = {
+    schemaVersion: 1,
+    revision: 0,
+    id: build.id,
+    kind: "individual",
+    build,
+    memo: "メモ",
+    boxId: box.id,
+  };
+  const party = {
+    schemaVersion: 1,
+    revision: 0,
+    id: crypto.randomUUID(),
+    kind: "party",
+    name: "構築",
+    rulesetId: "test",
+    dataVersion: "test",
+    engineVersion: "test",
+    slots: [individual.id, null, null, null, null, null],
+  };
+  const replays = [];
+  for (const payload of [box, individual, party]) {
+    await resources.create("u", payload);
+    const lease = await resources.lease("u", payload.id);
+    const input = {
+      schemaVersion: 1,
+      resourceId: payload.id,
+      baseRevision: 0,
+      mutationId: crypto.randomUUID(),
+      leaseToken: lease.token,
+      payload,
+    };
+    const response = await resources.mutate("u", input);
+    replays.push([input, response]);
+  }
+  const leaseToken = replays[2][0].leaseToken;
+  const trash = {
+    baseRevision: 1,
+    mutationId: crypto.randomUUID(),
+    leaseToken,
+  };
+  const restore = {
+    ...trash,
+    baseRevision: 2,
+    mutationId: crypto.randomUUID(),
+  };
+  const trashed = await resources.lifecycle("u", party.id, "trash", trash);
+  const restored = await resources.lifecycle("u", party.id, "restore", restore);
+  // Retain a tombstone as well as both lifecycle replay formats.
+  const deleted = { ...box, id: crypto.randomUUID() };
+  await resources.create("u", deleted);
+  const deletedLease = await resources.lease("u", deleted.id);
+  await resources.lifecycle("u", deleted.id, "trash", {
+    baseRevision: 0,
+    mutationId: crypto.randomUUID(),
+    leaseToken: deletedLease.token,
+  });
+  const store = retentionBucket(bucket());
+  await backupDatabase(source.db, store, "collection", 10, 30);
+  await restoreDatabaseAgainstAuthority(
+    store,
+    "collection",
+    target.db,
+    11,
+    source.db,
+  );
+  for (const table of ["resources", "resource_mutations"])
+    assert.deepEqual(
+      target.sql.prepare(`SELECT * FROM ${table} ORDER BY 1,2`).all(),
+      source.sql.prepare(`SELECT * FROM ${table} ORDER BY 1,2`).all(),
+    );
+  assert.equal(
+    target.sql.prepare("SELECT count(*) AS n FROM resource_leases").get().n,
+    0,
+  );
+  const recovered = new Resources(target.db, () => 11);
+  for (const [input, response] of replays)
+    assert.deepEqual(await recovered.mutate("u", input), response);
+  assert.deepEqual(
+    await recovered.lifecycle("u", party.id, "trash", trash),
+    trashed,
+  );
+  assert.deepEqual(
+    await recovered.lifecycle("u", party.id, "restore", restore),
+    restored,
+  );
+  assert.deepEqual(await pruneExpiredDatabaseBackups(store, "collection", 11), {
+    deleted: 0,
+    retained: 1,
+  });
+});
+
 test("legacy build replay requests survive backup and restore verbatim", async (t) => {
   const source = fixture(t);
   const target = fixture(t);
@@ -136,6 +248,13 @@ test("temporary and unknown payloads cannot enter long-term backups, restores or
   };
   const request = JSON.parse(requestJson);
   const response = JSON.parse(responseJson);
+  const lifecycle = {
+    resourceId: request.resourceId,
+    baseRevision: 0,
+    mutationId: request.mutationId,
+    leaseToken: request.leaseToken,
+    operation: "trash",
+  };
   const cases = [
     ["resources", "payload", temporary],
     ["resources", "payload", null],
@@ -145,6 +264,29 @@ test("temporary and unknown payloads cannot enter long-term backups, restores or
     ["resource_mutations", "request", { ...request, payload: temporary }],
     ["resource_mutations", "request", { ...request, observations: temporary }],
     ["resource_mutations", "request", {}],
+    ...["trash", "restore"].flatMap((operation) => [
+      [
+        "resource_mutations",
+        "request",
+        { ...lifecycle, operation, payload: temporary },
+      ],
+      [
+        "resource_mutations",
+        "request",
+        { ...lifecycle, operation, baseRevision: -1 },
+      ],
+      [
+        "resource_mutations",
+        "request",
+        { ...lifecycle, operation, baseRevision: Number.MAX_SAFE_INTEGER },
+      ],
+      [
+        "resource_mutations",
+        "request",
+        { ...lifecycle, operation, leaseToken: "invalid" },
+      ],
+    ]),
+    ["resource_mutations", "request", { ...lifecycle, operation: "unknown" }],
     ["resource_mutations", "response", { ...response, payload: temporary }],
     ["resource_mutations", "response", false],
   ];

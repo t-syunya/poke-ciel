@@ -320,6 +320,10 @@ export class LocalStore {
           assertCompatibleOutbox(request.result);
           assertLocalCorrespondence(states, request.result);
           if (
+            request.result.some((row) => row.resourceId === mutation.resourceId)
+          )
+            throw new Error("local resource has unsynced request");
+          if (
             mutation.schemaVersion === 2 &&
             mutation.operation === "create" &&
             states.some((row) => row.resourceId === mutation.resourceId)

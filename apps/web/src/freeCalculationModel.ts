@@ -1,6 +1,6 @@
 import type { DamageMaster } from "../../../packages/battle-engine/src/damage";
-import { calculateKOChance } from "../../../packages/battle-engine/src/ko";
 import { calculateStats } from "../../../packages/battle-engine/src/stats";
+import { readWorkerKO } from "../../../packages/battle-engine/src/worker-ko";
 import {
   type Build,
   type CalculationResult,
@@ -201,10 +201,7 @@ export function summarizeCalculation(
       remainingHp === 0 ? 0 : max > 0 ? Math.ceil(remainingHp / max) : null,
     guaranteedHits:
       remainingHp === 0 ? 0 : min > 0 ? Math.ceil(remainingHp / min) : null,
-    ko: [1, 2, 3, 4].map((hits) => ({
-      hits,
-      ...calculateKOChance(result.distribution, remainingHp, hits),
-    })),
+    ko: readWorkerKO(result, remainingHp),
   };
 }
 

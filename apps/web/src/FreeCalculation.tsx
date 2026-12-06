@@ -579,6 +579,8 @@ function Calculator({
           structuredClone(master),
           value.versions,
           () => {},
+          undefined,
+          { summarizeKO: true },
         );
         let unconditional: ReturnType<typeof startMatchupWorker>;
         try {
@@ -587,7 +589,7 @@ function Calculator({
             value.versions,
             () => {},
             undefined,
-            { distribution: "unconditional" },
+            { distribution: "unconditional", summarizeKO: true },
           );
         } catch (error) {
           conditional.dispose();

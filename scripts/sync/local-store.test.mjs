@@ -1379,6 +1379,8 @@ test("enqueue accepts current queue states and propagates queue read failure", a
       { resourceId: existing.resourceId, payload: existing.payload, status },
     ]);
     const input = mutation();
+    input.resourceId = crypto.randomUUID();
+    input.payload.id = input.resourceId;
     const pending = f.store.enqueue(input);
     f.requests[0].result = [
       { ...existing, status, attempts: 0, nextAttemptAt: 0 },
@@ -2462,4 +2464,25 @@ test("local collection reads validate all kinds, retain sync state and never wri
   const read = f.store.collectionEntries("box");
   f.tx.oncomplete();
   assert.deepEqual(await read, []);
+});
+
+test("enqueue rejects a second tab edit of the same resource before either write", async () => {
+  for (const status of ["pending", "conflict", "blocked"]) {
+    const old = { ...mutation(), status, attempts: 0, nextAttemptAt: 0 };
+    const state = { resourceId: old.resourceId, payload: old.payload, status };
+    const f = transactionHarness([state]);
+    const input = {
+      ...mutation(),
+      payload: { ...old.payload, level: 49 },
+    };
+    const pending = f.store.enqueue(input);
+    f.requests[0].result = [old];
+    f.requests[0].onsuccess();
+    await assert.rejects(pending, /transaction aborted/);
+    assert.deepEqual(f.calls, [
+      ["transaction", "readwrite"],
+      ["outbox", "getAll", undefined],
+      ["abort"],
+    ]);
+  }
 });

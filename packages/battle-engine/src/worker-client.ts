@@ -1,10 +1,12 @@
 import {
-  acceptsResponse,
   type WorkerRequest,
   type WorkerResponse,
   workerRequestSchema,
-  workerResponseSchema,
 } from "../../domain/src/index";
+import {
+  acceptsCalculationResponse,
+  parseCalculationResponse,
+} from "./worker-ko";
 
 /** Internal host adapter. The UI owns Worker construction and replacement. */
 export function createCalculationClient(
@@ -51,8 +53,8 @@ export function createCalculationClient(
       if (closed || !current) return false;
       let response: WorkerResponse;
       try {
-        response = workerResponseSchema.parse(input);
-        if (!acceptsResponse(current, response)) return false;
+        response = parseCalculationResponse(input);
+        if (!acceptsCalculationResponse(current, response)) return false;
       } catch {
         return false;
       }

@@ -1,6 +1,7 @@
 import { versionsSchema } from "../../domain/src/index";
 import type { DamageMaster } from "./damage";
 import type { workerEngineFactory } from "./worker-engine";
+import { withWorkerKO } from "./worker-ko";
 import { createCalculationHandler } from "./worker-runtime";
 
 /** Private bootstrap channel. The host must supply an M01-validated master.
@@ -48,7 +49,12 @@ export function installCalculationWorker(
       )
         throw new RangeError("Damage distribution mode unavailable for engine");
       handle = createCalculationHandler(
-        (context) => engine.calculateDamage(context, { distribution }),
+        (context) => {
+          const result = engine.calculateDamage(context, { distribution });
+          return data.summarizeKO === true
+            ? withWorkerKO(data.master as DamageMaster, context, result)
+            : result;
+        },
         (response) => scope.postMessage(response),
       );
       scope.postMessage({

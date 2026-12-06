@@ -695,6 +695,86 @@ test("lost create responses reconcile only identical owner-scoped revision-zero 
   }
 });
 
+test("create collisions with existing Builds persist conflicts and allow repair or withdrawal", async () => {
+  for (const discard of [false, true]) {
+    const f = fixture();
+    await f.session.tick();
+    const store = f.stores[0];
+    const local = {
+      schemaVersion: 1,
+      revision: 0,
+      id: payload.id,
+      kind: "box",
+      name: "New box",
+    };
+    store.items = [
+      {
+        ...f.entry,
+        schemaVersion: 2,
+        operation: "create",
+        leaseToken: null,
+        payload: local,
+      },
+    ];
+    const server = { ...payload, revision: 0 };
+    let posts = 0;
+    f.session.request = async (url, options) => {
+      if (url === "/api/me") return Response.json({ id: "alice" });
+      if (url === "/api/resources") {
+        assert.equal(options.method, "POST");
+        assert.deepEqual(JSON.parse(options.body), local);
+        posts++;
+        return new Response(null, { status: 409 });
+      }
+      assert.equal(url, `/api/resources/${local.id}`);
+      return Response.json({
+        resourceId: local.id,
+        revision: 0,
+        payload: server,
+      });
+    };
+    await f.session.tick();
+    assert.equal(store.items[0].status, "conflict");
+    assert.equal(store.items[0].httpStatus, 409);
+    assert.deepEqual(store.items[0].payload, local);
+    assert.equal(f.notifications.at(-1).pending, 0);
+    assert.equal(f.notifications.at(-1).conflicts, 1);
+    await f.session.tick();
+    assert.equal(posts, 1);
+    const [report] = await f.session.collectionOperationConflicts();
+    assert.deepEqual(report.local, local);
+    assert.deepEqual(report.server.payload, server);
+    const expected = structuredClone(store.items[0]);
+    store.discardCreateConflict = async (entry) => {
+      assert.deepEqual(entry, expected);
+      store.items = [];
+    };
+    store.replaceConflict = async (id, replacement, entry) => {
+      assert.equal(id, expected.mutationId);
+      assert.deepEqual(entry, expected);
+      store.items = [{ ...replacement, status: "pending" }];
+    };
+    const repaired = { ...local, id: crypto.randomUUID() };
+    f.session.request = async (url) => {
+      assert.equal(url, "/api/me");
+      return new Response(null, { status: 503 });
+    };
+    await f.session.resolveCreateConflict(report, discard ? null : repaired);
+    await f.session.syncing;
+    assert.equal(
+      f.notifications.filter((value) => value.status === "ready").at(-1)
+        .conflicts,
+      0,
+    );
+    assert.equal(store.items.length, discard ? 0 : 1);
+    if (!discard) {
+      assert.deepEqual(store.items[0].payload, repaired);
+      assert.equal(store.items[0].operation, "create");
+      assert.notEqual(store.items[0].mutationId, expected.mutationId);
+    }
+  }
+});
+
 test("failed local creation and session change retain input and never send a creation", async () => {
   for (const mode of ["failure", "logout"]) {
     const f = fixture();
@@ -1743,6 +1823,7 @@ test("failed conflict commit retains renewed lease across refreshed comparisons"
   await f.session.retryConflict(refreshed);
   assert.equal(renewals, 3);
   assert.equal(replacement.leaseToken, token);
+  assert.equal(f.session.lifecycleLeases.get(payload.id), token);
   assert.equal(replacement.baseRevision, 4);
   assert.equal(replacement.payload.revision, 4);
   await assert.rejects(
@@ -2372,6 +2453,7 @@ test("collection operation conflicts are reviewed separately and retry the origi
       assert.equal(replacement.operation, operation);
       assert.equal(replacement.baseRevision, 3);
       assert.equal(replacement.leaseToken, token);
+      assert.equal(f.session.lifecycleLeases.get(payload.id), token);
       assert.notEqual(replacement.mutationId, entry.mutationId);
       replacements++;
       store.items = [
@@ -2418,6 +2500,7 @@ test("collection operation conflicts are reviewed separately and retry the origi
     } else {
       await f.session.retryCollectionOperation(report);
       assert.equal(replacements, 1);
+      assert.equal(f.session.lifecycleLeases.get(resource.id), token);
       assert.equal(store.items.length, 0);
     }
   }
@@ -2482,8 +2565,21 @@ test("creation conflict repair and confirmed withdrawal use only the reviewed du
       status: mode.startsWith("blocked") ? "blocked" : "conflict",
     };
     store.items = [entry];
-    f.session.request = async () => new Response(null, { status: 404 });
+    const server = mode.startsWith("blocked")
+      ? { ...payload, id: local.id, revision: 3 }
+      : {
+          ...local,
+          kind: "party",
+          revision: 3,
+          rulesetId: "test",
+          dataVersion: "test",
+          engineVersion: "test",
+          slots: Array(6).fill(null),
+        };
+    f.session.request = async () =>
+      Response.json({ resourceId: local.id, revision: 3, payload: server });
     const [report] = await f.session.collectionOperationConflicts();
+    assert.deepEqual(report.server.payload, server);
     let changed = false;
     store.discardCreateConflict = async (expected) => {
       assert.deepEqual(expected, entry);
@@ -2503,7 +2599,7 @@ test("creation conflict repair and confirmed withdrawal use only the reviewed du
     );
     await f.session.resolveCreateConflict(
       report,
-      discard ? null : { ...local, name: "Repaired" },
+      discard ? null : { ...local, id: crypto.randomUUID(), name: "Repaired" },
     );
     assert.equal(changed, true);
     await assert.rejects(
@@ -3229,6 +3325,7 @@ test("explicit conflict retry uses reviewed revision, fresh ID and renewed lease
   assert.equal(replacement.baseRevision, 4);
   assert.equal(replacement.payload.revision, 4);
   assert.equal(replacement.leaseToken, token);
+  assert.equal(f.session.lifecycleLeases.get(payload.id), token);
   assert.notEqual(replacement.mutationId, f.entry.mutationId);
   assert.equal(replacement.payload.speciesId, payload.speciesId);
 });
