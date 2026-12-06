@@ -86,6 +86,13 @@ export function calculateMultistrikeDistribution(
         .map(([damage, probability]) => ({ damage, probability })),
     }),
     assumptions: [
+      ...new Set(
+        [normal, critical].flatMap((result) =>
+          result.status === "partial"
+            ? result.assumptions.filter((line) => line.startsWith("補正内訳（"))
+            : [],
+        ),
+      ),
       "One accuracy check for the whole move; a miss deals zero direct damage",
       `Independent master critical probability ${criticalProbability} and damage roll for every strike`,
       "Hit count is independent of per-strike criticals and damage rolls",

@@ -1,0 +1,141 @@
+{
+  "schemaVersion": 1,
+  "dataVersion": "m04-synthetic",
+  "sha256": "d7060830214aa277893d1c7bdb1a11a6364466ddca3e72c8f0c4a5fca1313392",
+  "master": {
+    "abilities": [
+      {
+        "aliases": [],
+        "id": "pressure",
+        "nameEvidence": "synthetic M04 fixture",
+        "nameJa": "試験特性"
+      }
+    ],
+    "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "dataVersion": "m04-synthetic",
+    "imagePolicy": {
+      "fallback": "text",
+      "permitted": false
+    },
+    "inputSha256": "0c0226a9fc030abee9bc465a1e591faa8c89ab2d0c1910ce7ed2b2660098a770",
+    "items": [
+      {
+        "aliases": [],
+        "id": "choiceband",
+        "nameEvidence": "synthetic M04 fixture",
+        "nameJa": "試験道具"
+      }
+    ],
+    "moves": [
+      {
+        "accuracy": 100,
+        "aliases": [],
+        "basePower": 85,
+        "category": "physical",
+        "critRatio": 1,
+        "id": "bodyslam",
+        "nameEvidence": "synthetic M04 fixture",
+        "nameJa": "試験技二",
+        "pp": 10,
+        "priority": 0,
+        "type": "normal"
+      },
+      {
+        "accuracy": 100,
+        "aliases": [],
+        "basePower": 40,
+        "category": "physical",
+        "critRatio": 1,
+        "id": "tackle",
+        "nameEvidence": "synthetic M04 fixture",
+        "nameJa": "試験技一",
+        "pp": 10,
+        "priority": 0,
+        "type": "normal"
+      }
+    ],
+    "rulesets": [
+      {
+        "bannedCombinations": [],
+        "evidence": "synthetic test only",
+        "id": "synthetic",
+        "itemClause": true,
+        "items": ["choiceband"],
+        "maxLevel": 50,
+        "maxMoves": 4,
+        "maxPoints": 66,
+        "maxTeam": 6,
+        "minLevel": 50,
+        "minTeam": 1,
+        "species": ["alpha", "beta"],
+        "speciesClause": true,
+        "unsupported": [],
+        "verified": true
+      }
+    ],
+    "schemaVersion": 1,
+    "sources": [
+      {
+        "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "license": "synthetic test only",
+        "rightsConfirmed": true,
+        "url": "fixture:m04"
+      }
+    ],
+    "species": [
+      {
+        "abilities": ["pressure"],
+        "aliases": [],
+        "baseSpeciesId": null,
+        "baseStats": {
+          "atk": 80,
+          "def": 80,
+          "hp": 80,
+          "spa": 80,
+          "spd": 80,
+          "spe": 80
+        },
+        "changesFrom": null,
+        "id": "alpha",
+        "learnset": ["bodyslam", "tackle"],
+        "moves": ["tackle", "bodyslam"],
+        "nameEvidence": "synthetic M04 fixture",
+        "nameJa": "試験甲",
+        "requiredItems": [],
+        "types": ["normal"]
+      },
+      {
+        "abilities": ["pressure"],
+        "aliases": [],
+        "baseSpeciesId": null,
+        "baseStats": {
+          "atk": 80,
+          "def": 80,
+          "hp": 80,
+          "spa": 80,
+          "spd": 80,
+          "spe": 80
+        },
+        "changesFrom": null,
+        "id": "beta",
+        "learnset": ["bodyslam", "tackle"],
+        "moves": ["tackle", "bodyslam"],
+        "nameEvidence": "synthetic M04 fixture",
+        "nameJa": "試験乙",
+        "requiredItems": [],
+        "types": ["normal"]
+      }
+    ],
+    "types": [
+      {
+        "aliases": [],
+        "effectiveness": {
+          "normal": 1
+        },
+        "id": "normal",
+        "nameEvidence": "synthetic M04 fixture",
+        "nameJa": "試験タイプ"
+      }
+    ]
+  }
+}

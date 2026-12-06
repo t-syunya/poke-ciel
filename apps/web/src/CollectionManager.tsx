@@ -1,0 +1,833 @@
+import { useEffect, useRef, useState } from "react";
+import { duplicateIndividual } from "../../../packages/domain/src/collection";
+import {
+  type CollectionResource,
+  collectionResourceSchema,
+} from "../../../packages/domain/src/index";
+import type {
+  CollectionDraft,
+  SyncSession,
+} from "../../../packages/sync/src/session.mjs";
+import { CatalogChoice, type NamedEntry } from "./CatalogChoice";
+import { CollectionReview } from "./CollectionReview";
+import { NatureChoice } from "./NatureChoice";
+
+export function newCollection(
+  kind: CollectionResource["kind"],
+  id: string,
+): CollectionResource {
+  const header = { schemaVersion: 1, revision: 0, id, kind };
+  if (kind === "box")
+    return collectionResourceSchema.parse({
+      ...header,
+      name: "新しいボックス",
+    });
+  if (kind === "party")
+    return collectionResourceSchema.parse({
+      ...header,
+      name: "新しいパーティ",
+      rulesetId: "未選択",
+      dataVersion: "未選択",
+      engineVersion: "未選択",
+      slots: Array(6).fill(null),
+    });
+  const value = collectionResourceSchema.parse({
+    ...header,
+    memo: "",
+    boxId: null,
+    build: {
+      schemaVersion: 1,
+      revision: 0,
+      id,
+      speciesId: "unknown",
+      level: 50,
+      stats: { hp: 1, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
+      statPoints: null,
+      natureId: null,
+      abilityId: null,
+      itemId: null,
+      moves: [],
+    },
+  });
+  if (value.kind !== "individual") throw new Error("individual required");
+  // Empty species is an editing value; saving still requires a valid ID.
+  value.build.speciesId = "" as typeof value.build.speciesId;
+  return value;
+}
+
+export function copyCollection(
+  input: CollectionResource,
+  id: string,
+): CollectionResource {
+  if (input.kind === "individual") return duplicateIndividual(input, id);
+  if (input.id.toLowerCase() === id.toLowerCase())
+    throw new Error("new identity required");
+  return collectionResourceSchema.parse({ ...input, id, revision: 0 });
+}
+
+export function movePartySlot(
+  value: Extract<CollectionResource, { kind: "party" }>,
+  from: number,
+  to: number,
+) {
+  if (![from, to].every((n) => Number.isInteger(n) && n >= 0 && n < 6))
+    throw new RangeError("Invalid slot");
+  const slots = [...value.slots];
+  const [slot] = slots.splice(from, 1);
+  slots.splice(to, 0, slot ?? null);
+  return { ...value, slots };
+}
+
+/** Persist the independent individual before changing the party reference.
+ * A failed read/write leaves the editor's party and registered source intact. */
+export async function copyPartyMember(
+  session: Pick<SyncSession, "loadCollection" | "createCollection">,
+  party: Extract<CollectionResource, { kind: "party" }>,
+  slot: number,
+  newId: string,
+) {
+  if (!Number.isInteger(slot) || slot < 0 || slot >= 6)
+    throw new RangeError("Invalid slot");
+  const sourceId = party.slots[slot];
+  if (!sourceId) throw new TypeError("Empty slot");
+  if (
+    [party.id, ...party.slots].some(
+      (id) => id?.toLowerCase() === newId.toLowerCase(),
+    )
+  )
+    throw new TypeError("Identity collision");
+  const source = await session.loadCollection(sourceId);
+  if (source.payload.kind !== "individual" || source.payload.id !== sourceId)
+    throw new TypeError("Individual required");
+  const copy = duplicateIndividual(source.payload, newId);
+  const slots = [...party.slots];
+  slots[slot] = copy.id;
+  await session.createCollection(copy);
+  return { ...party, slots };
+}
+
+export type CollectionCatalog = {
+  species: NamedEntry[];
+  abilities: NamedEntry[];
+  items: NamedEntry[];
+  moves: NamedEntry[];
+  rulesets: NamedEntry[];
+};
+
+export function CollectionFields({
+  value,
+  change,
+  catalog,
+  copyMember,
+}: {
+  value: CollectionResource;
+  change: (value: CollectionResource) => void;
+  catalog?: CollectionCatalog | undefined;
+  copyMember?: ((slot: number) => void) | undefined;
+}) {
+  if (value.kind === "individual")
+    return (
+      <>
+        <p>
+          カタログのIDで入力してください。形式検査は合法性の保証ではありません。
+        </p>
+        {(["speciesId", "natureId", "abilityId", "itemId"] as const).map(
+          (key) =>
+            key === "natureId" ? (
+              <NatureChoice
+                key={key}
+                value={value.build.natureId}
+                onChange={(natureId) =>
+                  change({
+                    ...value,
+                    build: {
+                      ...value.build,
+                      natureId: natureId as typeof value.build.natureId,
+                    },
+                  })
+                }
+              />
+            ) : catalog ? (
+              <CatalogChoice
+                key={key}
+                label={
+                  {
+                    speciesId: "種族・フォルム",
+                    abilityId: "特性",
+                    itemId: "持ち物",
+                  }[key]
+                }
+                entries={
+                  catalog[
+                    {
+                      speciesId: "species",
+                      abilityId: "abilities",
+                      itemId: "items",
+                    }[key] as "species" | "abilities" | "items"
+                  ]
+                }
+                value={value.build[key] ?? ""}
+                empty="未選択"
+                onChange={(selected) =>
+                  change({
+                    ...value,
+                    build: {
+                      ...value.build,
+                      [key]: selected || (key === "speciesId" ? "" : null),
+                    },
+                  })
+                }
+              />
+            ) : (
+              <label key={key}>
+                {
+                  {
+                    speciesId: "種族・フォルム",
+                    natureId: "性格",
+                    abilityId: "特性",
+                    itemId: "持ち物",
+                  }[key]
+                }
+                <input
+                  value={value.build[key] ?? ""}
+                  onChange={(event) =>
+                    change({
+                      ...value,
+                      build: {
+                        ...value.build,
+                        [key]:
+                          event.target.value ||
+                          (key === "speciesId" ? "" : null),
+                      },
+                    })
+                  }
+                />
+              </label>
+            ),
+        )}
+        <label>
+          レベル
+          <input
+            type="number"
+            min={1}
+            max={100}
+            value={value.build.level}
+            onChange={(event) =>
+              change({
+                ...value,
+                build: { ...value.build, level: Number(event.target.value) },
+              })
+            }
+          />
+        </label>
+        <label>
+          配分不明
+          <input
+            type="checkbox"
+            checked={value.build.statPoints === null}
+            onChange={(event) =>
+              change({
+                ...value,
+                build: {
+                  ...value.build,
+                  statPoints: event.target.checked
+                    ? null
+                    : { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
+                },
+              })
+            }
+          />
+        </label>
+        {value.build.statPoints &&
+          (["hp", "atk", "def", "spa", "spd", "spe"] as const).map((key) => (
+            <label key={key}>
+              {key} 配分
+              <input
+                type="number"
+                min={0}
+                max={32}
+                value={value.build.statPoints?.[key]}
+                onChange={(event) =>
+                  change({
+                    ...value,
+                    build: {
+                      ...value.build,
+                      statPoints: {
+                        hp: 0,
+                        atk: 0,
+                        def: 0,
+                        spa: 0,
+                        spd: 0,
+                        spe: 0,
+                        ...value.build.statPoints,
+                        [key]: Number(event.target.value),
+                      },
+                    },
+                  })
+                }
+              />
+            </label>
+          ))}
+        {[0, 1, 2, 3].map((slot) =>
+          catalog ? (
+            <CatalogChoice
+              key={slot}
+              label={`技${slot + 1}`}
+              entries={catalog.moves}
+              value={value.build.moves[slot] ?? ""}
+              empty="空枠"
+              onChange={(selected) => {
+                const moves = [...value.build.moves];
+                moves[slot] = selected as (typeof moves)[number];
+                change({
+                  ...value,
+                  build: { ...value.build, moves: moves.filter(Boolean) },
+                });
+              }}
+            />
+          ) : (
+            <label key={slot}>
+              技{slot + 1}
+              <input
+                value={value.build.moves[slot] ?? ""}
+                onChange={(event) => {
+                  const moves = [...value.build.moves];
+                  moves[slot] = event.target.value as (typeof moves)[number];
+                  change({
+                    ...value,
+                    build: { ...value.build, moves: moves.filter(Boolean) },
+                  });
+                }}
+              />
+            </label>
+          ),
+        )}
+        <label>
+          メモ
+          <textarea
+            maxLength={2000}
+            value={value.memo}
+            onChange={(event) => change({ ...value, memo: event.target.value })}
+          />
+        </label>
+        <label>
+          所属ボックスID（空欄で所属解除）
+          <input
+            value={value.boxId ?? ""}
+            onChange={(event) =>
+              change({
+                ...value,
+                boxId: (event.target.value || null) as typeof value.boxId,
+              })
+            }
+          />
+        </label>
+      </>
+    );
+  return (
+    <>
+      <label>
+        名前
+        <input
+          maxLength={100}
+          value={value.name}
+          onChange={(event) => change({ ...value, name: event.target.value })}
+        />
+      </label>
+      {value.kind === "party" && (
+        <>
+          <p>
+            ルール: {value.rulesetId} / データ版: {value.dataVersion}
+          </p>
+          {copyMember && (
+            <p>
+              枠の個体を複製すると、新しい個体を先に端末保存します。パーティの差し替えは別途保存してください。保存せず閉じても複製個体は残ります。
+            </p>
+          )}
+          {(["rulesetId", "dataVersion", "engineVersion"] as const).map(
+            (key) =>
+              catalog && key === "rulesetId" ? (
+                <CatalogChoice
+                  key={key}
+                  label="ルール"
+                  entries={catalog.rulesets}
+                  value={value.rulesetId}
+                  empty="未選択"
+                  onChange={(rulesetId) => change({ ...value, rulesetId })}
+                />
+              ) : (
+                <label key={key}>
+                  {key}
+                  <input
+                    value={value[key]}
+                    onChange={(event) =>
+                      change({ ...value, [key]: event.target.value })
+                    }
+                  />
+                </label>
+              ),
+          )}
+          {value.slots.map((id, index) => (
+            // Slot position, including an empty slot, is its identity.
+            // biome-ignore lint/suspicious/noArrayIndexKey: fixed six positions
+            <div key={index}>
+              {copyMember && (
+                <button
+                  type="button"
+                  disabled={!id}
+                  onClick={() => copyMember(index)}
+                >
+                  枠{index + 1}の個体を複製して差し替える
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={index === 0}
+                onClick={() => change(movePartySlot(value, index, index - 1))}
+              >
+                枠{index + 1}を前へ
+              </button>
+              <button
+                type="button"
+                disabled={index === 5}
+                onClick={() => change(movePartySlot(value, index, index + 1))}
+              >
+                枠{index + 1}を後へ
+              </button>
+              <label>
+                枠{index + 1} 個体ID（空欄で空枠）
+                <input
+                  value={id ?? ""}
+                  onChange={(event) =>
+                    change({
+                      ...value,
+                      slots: value.slots.map((slot, position) =>
+                        position === index
+                          ? ((event.target.value || null) as typeof slot)
+                          : slot,
+                      ),
+                    })
+                  }
+                />
+              </label>
+            </div>
+          ))}
+        </>
+      )}
+    </>
+  );
+}
+
+export function CollectionManager({
+  session,
+  onEditing,
+}: {
+  session: SyncSession;
+  onEditing: (editing: boolean) => void;
+}) {
+  const [kind, setKind] = useState<CollectionResource["kind"]>("individual");
+  const [items, setItems] = useState<CollectionDraft[]>([]);
+  const [localItems, setLocalItems] = useState<
+    Awaited<ReturnType<SyncSession["listLocalCollection"]>>
+  >([]);
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [draft, setDraft] = useState<CollectionDraft | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [value, setValue] = useState<CollectionResource | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const generation = useRef(0);
+  useEffect(
+    () => () => {
+      generation.current++;
+      onEditing(false);
+    },
+    [onEditing],
+  );
+
+  async function perform(action: (active: () => boolean) => Promise<void>) {
+    const token = generation.current;
+    const active = () => token === generation.current;
+    setBusy(true);
+    setMessage("");
+    try {
+      await action(active);
+    } catch (error) {
+      if (active())
+        setMessage(
+          error instanceof RangeError
+            ? error.message
+            : "操作できませんでした。編集中の内容は保持しています。接続・入力・編集権限を確認してください。",
+        );
+    } finally {
+      if (active()) setBusy(false);
+    }
+  }
+
+  return (
+    <section aria-label="個体・ボックス・パーティ管理">
+      <h2>個体・ボックス・パーティ</h2>
+      <p>
+        一覧はクラウドの保存済みデータです。未同期の作成・編集と、この端末から移したゴミ箱は端末の保存内容で確認できます。復元期限は30日で、サーバーが判定します。
+      </p>
+      <fieldset disabled={busy}>
+        <legend>保存済みデータ</legend>
+        <button
+          type="button"
+          disabled={!!draft}
+          onClick={() => {
+            const payload = newCollection(kind, crypto.randomUUID());
+            setDraft({ resourceId: payload.id, revision: 0, payload });
+            setValue(payload);
+            setCreating(true);
+            onEditing(true);
+          }}
+        >
+          新規作成
+        </button>
+        <label>
+          種類
+          <select
+            value={kind}
+            disabled={!!draft}
+            onChange={(event) => {
+              setKind(event.target.value as CollectionResource["kind"]);
+              setItems([]);
+              setLocalItems([]);
+              setCursor(null);
+              setMessage("");
+            }}
+          >
+            <option value="individual">個体</option>
+            <option value="box">ボックス</option>
+            <option value="party">パーティ</option>
+          </select>
+        </label>
+        <button
+          type="button"
+          disabled={!!draft}
+          onClick={() =>
+            void perform(async (active) => {
+              const page = await session.listCollection(kind);
+              if (!active()) return;
+              setItems(page.items);
+              setCursor(page.nextCursor);
+              if (!page.items.length)
+                setMessage("このページに保存済みデータはありません。");
+            })
+          }
+        >
+          一覧を取得
+        </button>
+        <button
+          type="button"
+          disabled={!!draft}
+          onClick={() =>
+            void perform(async (active) => {
+              const saved = await session.listLocalCollection(kind);
+              if (!active()) return;
+              setLocalItems(saved);
+              setMessage(
+                saved.length
+                  ? "この端末で保存した内容です。クラウドの最新状態は未確認です。"
+                  : "この端末に保存したデータはありません。",
+              );
+            })
+          }
+        >
+          端末の保存内容を表示（オフライン可）
+        </button>
+        {localItems.map((item) => (
+          <details key={item.resourceId}>
+            <summary>
+              {item.payload.kind === "individual"
+                ? item.payload.build.speciesId
+                : item.payload.name}
+              （{item.resourceId} / 同期状態: {item.status}）
+            </summary>
+            <p>
+              端末の保存版です。同期済みの内容はオフラインでも編集できます。クラウド反映時に編集権限と競合を確認します。
+            </p>
+            <fieldset disabled>
+              <legend>端末に保存した入力</legend>
+              <CollectionFields value={item.payload} change={() => {}} />
+            </fieldset>
+            {item.status === "synced" && (
+              <button
+                type="button"
+                disabled={!!draft}
+                onClick={() =>
+                  void perform(async (active) => {
+                    const loaded = await session.loadLocalCollection(
+                      item.resourceId,
+                      kind,
+                    );
+                    if (!active()) return;
+                    setDraft(loaded);
+                    setCreating(false);
+                    setValue(structuredClone(loaded.payload));
+                    onEditing(true);
+                  })
+                }
+              >
+                端末の保存版を編集（オフライン可）
+              </button>
+            )}
+            {item.status === "trashed" && (
+              <button
+                type="button"
+                disabled={!!draft}
+                onClick={() =>
+                  void perform(async (active) => {
+                    await session.restoreCollectionLocally(
+                      item.resourceId,
+                      kind,
+                    );
+                    if (!active()) return;
+                    setLocalItems([]);
+                    setItems([]);
+                    setMessage(
+                      "復元を端末に保存しました。クラウドへの反映は同期状態を確認してください。",
+                    );
+                  })
+                }
+              >
+                ゴミ箱から復元
+              </button>
+            )}
+          </details>
+        ))}
+        {items.map((item) => (
+          <div key={item.resourceId}>
+            <span>
+              {item.payload.kind === "individual"
+                ? item.payload.build.speciesId
+                : item.payload.name}
+              （{item.resourceId}）
+            </span>
+            <button
+              type="button"
+              disabled={!!draft}
+              onClick={() =>
+                void perform(async (active) => {
+                  const loaded = await session.loadCollection(item.resourceId);
+                  if (!active()) return;
+                  setDraft(loaded);
+                  setCreating(false);
+                  setValue(structuredClone(loaded.payload));
+                  onEditing(true);
+                })
+              }
+            >
+              編集
+            </button>
+            <button
+              type="button"
+              disabled={!!draft}
+              onClick={() =>
+                void perform(async (active) => {
+                  const loaded = await session.loadCollection(item.resourceId);
+                  if (!active()) return;
+                  const payload = copyCollection(
+                    loaded.payload,
+                    crypto.randomUUID(),
+                  );
+                  setDraft({ resourceId: payload.id, revision: 0, payload });
+                  setValue(payload);
+                  setCreating(true);
+                  onEditing(true);
+                })
+              }
+            >
+              複製{kind === "party" ? "（個体参照を維持）" : ""}
+            </button>
+          </div>
+        ))}
+        {cursor && (
+          <button
+            type="button"
+            disabled={!!draft}
+            onClick={() =>
+              void perform(async (active) => {
+                const page = await session.listCollection(kind, cursor);
+                if (!active()) return;
+                setItems(page.items);
+                setCursor(page.nextCursor);
+              })
+            }
+          >
+            次のページ
+          </button>
+        )}
+        {draft && value && (
+          <>
+            {!creating && (
+              <button
+                type="button"
+                onClick={() =>
+                  void perform(async (active) => {
+                    await session.trashCollectionLocally(draft);
+                    if (!active()) return;
+                    setDraft(null);
+                    setValue(null);
+                    setItems([]);
+                    setLocalItems([]);
+                    setCursor(null);
+                    onEditing(false);
+                    setMessage(
+                      "ゴミ箱への移動を端末に保存しました。編集中の変更は保存していません。クラウドの結果は同期状態を確認してください。",
+                    );
+                  })
+                }
+              >
+                保存済みの内容をゴミ箱へ移動（編集中の変更は破棄）
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setDraft(null);
+                setValue(null);
+                setCreating(false);
+                onEditing(false);
+                setMessage(
+                  "編集画面を閉じました。未保存の変更は登録されていません。",
+                );
+              }}
+            >
+              未保存の変更を破棄して閉じる
+            </button>
+            {creating && (
+              <p>
+                新規登録の下書きです。保存するまで端末・クラウドに登録されません。計算の実数値はカタログと配分から算出します。
+              </p>
+            )}
+            <CollectionCatalogEditor
+              session={session}
+              value={value}
+              change={setValue}
+              copyMember={(slot) => {
+                if (value.kind !== "party") return;
+                void perform(async (active) => {
+                  const copied = await copyPartyMember(
+                    session,
+                    value,
+                    slot,
+                    crypto.randomUUID(),
+                  );
+                  if (!active()) return;
+                  setValue(copied);
+                  setMessage(
+                    "複製した個体を端末に保存しました。パーティの差し替えは未保存です。パーティを保存せず閉じても複製個体は残ります。同期状態を確認してください。",
+                  );
+                });
+              }}
+            />
+            <CollectionReview session={session} value={value} />
+            <button
+              type="button"
+              onClick={() =>
+                void perform(async (active) => {
+                  if (creating) await session.createCollection(value);
+                  else await session.saveCollectionLocally(draft, value);
+                  if (!active()) return;
+                  setDraft(null);
+                  setValue(null);
+                  setCreating(false);
+                  setItems([]);
+                  setLocalItems([]);
+                  setCursor(null);
+                  onEditing(false);
+                  setMessage(
+                    "端末に保存しました。クラウドへの反映は同期状態を確認してください。",
+                  );
+                })
+              }
+            >
+              端末に保存して同期
+            </button>
+          </>
+        )}
+      </fieldset>
+      {message && <output>{message}</output>}
+    </section>
+  );
+}
+
+export function CollectionCatalogEditor({
+  session,
+  value,
+  change,
+  copyMember,
+}: {
+  session: Pick<SyncSession, "loadCatalog">;
+  value: CollectionResource;
+  change: (value: CollectionResource) => void;
+  copyMember?: ((slot: number) => void) | undefined;
+}) {
+  const [version, setVersion] = useState("");
+  const [request, setRequest] = useState<{ version: string } | null>(null);
+  const [catalog, setCatalog] = useState<CollectionCatalog>();
+  const [message, setMessage] = useState("");
+  const selectedVersion = value.kind === "party" ? value.dataVersion : version;
+  useEffect(() => {
+    setCatalog(undefined);
+    setMessage("");
+    if (!request || request.version !== selectedVersion) return;
+    let active = true;
+    setMessage("検索用カタログを読込中");
+    void session
+      .loadCatalog(request.version)
+      .then((result) => {
+        if (!active) return;
+        if (result.dataVersion !== request.version)
+          throw new TypeError("Version mismatch");
+        setCatalog(result.master as CollectionCatalog);
+        setMessage(
+          result.status === "stale"
+            ? "端末の保存版で検索しています。合法性は別途検査してください。"
+            : "検索できます。合法性は別途検査してください。",
+        );
+      })
+      .catch(() => {
+        if (active)
+          setMessage(
+            "検索用カタログを取得できません。入力内容は保持しています。",
+          );
+      });
+    return () => {
+      active = false;
+    };
+  }, [session, request, selectedVersion]);
+  return (
+    <>
+      {value.kind !== "box" && (
+        <>
+          {value.kind === "individual" && (
+            <label>
+              検索データ版
+              <input
+                value={version}
+                onChange={(event) => setVersion(event.target.value)}
+              />
+            </label>
+          )}
+          <button
+            type="button"
+            disabled={!selectedVersion}
+            onClick={() => setRequest({ version: selectedVersion })}
+          >
+            この版の日本語検索を有効にする
+          </button>
+          {message && <output>{message}</output>}
+        </>
+      )}
+      <CollectionFields
+        value={value}
+        change={change}
+        catalog={request?.version === selectedVersion ? catalog : undefined}
+        copyMember={copyMember}
+      />
+    </>
+  );
+}

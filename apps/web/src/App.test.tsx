@@ -7,7 +7,9 @@ describe("準備画面", () => {
   it("名称と利用できる範囲を表示する", () => {
     const html = renderToStaticMarkup(createElement(App));
     expect(html).toContain("<h1>PokéCiel</h1>");
-    expect(html).toContain("計算・推定機能はまだ利用できません。");
+    expect(html).toContain(
+      "承認済みアカウントでログインすると自由計算を利用できます。",
+    );
     expect(html).toContain("<main>");
   });
 });

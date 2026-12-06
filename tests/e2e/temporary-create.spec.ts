@@ -109,7 +109,9 @@ for (const scenario of [
         await page.getByRole("button", { name: "対戦を終了する" }).click();
       }
     }
-    await expect(page.getByRole("alert")).toBeVisible();
+    await expect(
+      page.getByLabel("対戦の一時情報", { exact: true }).getByRole("alert"),
+    ).toBeVisible();
     await expect(page.getByText("未同期 1 件", { exact: true })).toBeVisible();
     await expect(
       page.getByRole("button", { name: "保存済み要求の競合を確認" }),
@@ -160,7 +162,9 @@ for (const scenario of [
         name: "端末の要求を取り下げて比較したサーバー版を採用",
       })
       .click();
-    await expect(page.getByRole("alert")).toBeVisible();
+    await expect(
+      page.getByLabel("対戦の一時情報", { exact: true }).getByRole("alert"),
+    ).toBeVisible();
     expect(await stored()).toEqual(original);
     expect(bodies).toHaveLength(beforeAbort);
     await compare();
@@ -250,7 +254,9 @@ test("一時競合を実IDBから比較し明示的な新要求だけで再保�
     .click();
   await page.getByLabel("判明した技ID（空白または改行区切り）").fill("protect");
   await page.getByRole("button", { name: "判明情報を保存して同期" }).click();
-  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(
+    page.getByLabel("対戦の一時情報", { exact: true }).getByRole("alert"),
+  ).toBeVisible();
   await expect.poll(() => bodies.length).toBeGreaterThan(0);
   const rejected = JSON.parse(bodies[0] ?? "");
   await page.getByRole("button", { name: "保存済み要求の競合を確認" }).click();
@@ -268,11 +274,13 @@ test("一時競合を実IDBから比較し明示的な新要求だけで再保�
   await page
     .getByRole("button", { name: "比較した最新版へ端末の要求を再保存" })
     .click();
-  await expect(page.getByRole("alert")).toBeVisible();
-  const replacement = bodies.find(
-    (body) => JSON.parse(body).baseRevision === 1,
-  );
-  expect(replacement).toBeDefined();
+  await expect(
+    page.getByLabel("対戦の一時情報", { exact: true }).getByRole("alert"),
+  ).toBeVisible();
+  const findReplacement = () =>
+    bodies.find((body) => JSON.parse(body).baseRevision === 1);
+  await expect.poll(findReplacement).toBeDefined();
+  const replacement = findReplacement();
   expect(JSON.parse(replacement ?? "{}").mutationId).not.toBe(
     rejected.mutationId,
   );
@@ -415,7 +423,9 @@ for (const [kind, outcome] of (["observation", "inference"] as const).flatMap(
     await page
       .getByRole("button", { name: "観測・推定結果を新規保存して同期" })
       .click();
-    await expect(page.getByRole("alert")).toBeVisible();
+    await expect(
+      page.getByLabel("対戦の一時情報", { exact: true }).getByRole("alert"),
+    ).toBeVisible();
     await expect(draft).toHaveValue("{");
     expect(requests).toHaveLength(0);
     if (kind === "inference") {
@@ -427,7 +437,9 @@ for (const [kind, outcome] of (["observation", "inference"] as const).flatMap(
       await page
         .getByRole("button", { name: "観測・推定結果を新規保存して同期" })
         .click();
-      await expect(page.getByRole("alert")).toContainText("確認できません");
+      await expect(
+        page.getByLabel("対戦の一時情報", { exact: true }).getByRole("alert"),
+      ).toContainText("確認できません");
       await expect(draft).toHaveValue(oversized);
       expect(requests).toHaveLength(0);
       await expect(
@@ -441,7 +453,9 @@ for (const [kind, outcome] of (["observation", "inference"] as const).flatMap(
     await expect.poll(() => requests.length).toBeGreaterThan(0);
     await expect(draft).toHaveValue("");
     if (outcome !== "success") {
-      await expect(page.getByRole("alert")).toContainText("確認できません");
+      await expect(
+        page.getByLabel("対戦の一時情報", { exact: true }).getByRole("alert"),
+      ).toContainText("確認できません");
       await expect(
         page.getByText("未同期 1 件", { exact: true }),
       ).toBeVisible();
@@ -504,7 +518,9 @@ for (const [kind, outcome] of (["observation", "inference"] as const).flatMap(
       await page
         .getByRole("button", { name: "推定結果を保存して同期" })
         .click();
-      await expect(page.getByRole("alert")).toContainText("共通契約");
+      await expect(
+        page.getByLabel("対戦の一時情報", { exact: true }).getByRole("alert"),
+      ).toContainText("共通契約");
       await expect(editor).toHaveValue("{");
       await expect(page.getByLabel("確認済み一時情報")).toBeVisible();
       expect(edits).toHaveLength(0);
@@ -547,7 +563,9 @@ for (const [kind, outcome] of (["observation", "inference"] as const).flatMap(
       await page
         .getByRole("button", { name: "推定結果を保存して同期" })
         .click();
-      await expect(page.getByRole("alert")).toContainText("確認できません");
+      await expect(
+        page.getByLabel("対戦の一時情報", { exact: true }).getByRole("alert"),
+      ).toContainText("確認できません");
       expect(edits).toHaveLength(sentBeforeConflict);
       await expect(editor).toHaveValue(/stale-local-draft/);
       await expect(editor).toBeDisabled();

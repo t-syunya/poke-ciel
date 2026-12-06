@@ -1,0 +1,338 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { expect, it } from "vitest";
+import { collectionResourceSchema } from "../../../packages/domain/src/index";
+import build from "../../../tests/fixtures/domain/build-v1.json";
+import {
+  CollectionFields,
+  copyCollection,
+  copyPartyMember,
+  movePartySlot,
+  newCollection,
+} from "./CollectionManager";
+
+it("パーティの選択枠だけを独立した個体へ差し替え、端末保存完了前には参照を変更しない", async () => {
+  const party = newCollection("party", crypto.randomUUID());
+  if (party.kind !== "party") throw new Error("party required");
+  party.slots = [
+    build.id as typeof party.id,
+    null,
+    build.id as typeof party.id,
+    null,
+    null,
+    null,
+  ];
+  const original = structuredClone(party);
+  const source = collectionResourceSchema.parse({
+    kind: "individual",
+    schemaVersion: 1,
+    id: build.id,
+    revision: 4,
+    build: { ...build, revision: 4 },
+    memo: "原本",
+    boxId: null,
+  });
+  const sourceBefore = structuredClone(source);
+  const id = crypto.randomUUID();
+  let saved: unknown;
+  const session = {
+    loadCollection: async (sourceId: string) => {
+      expect(sourceId).toBe(build.id);
+      return { resourceId: source.id, revision: 4, payload: source };
+    },
+    createCollection: async (copy: unknown) => {
+      expect(party).toEqual(original);
+      saved = copy;
+    },
+  };
+  const result = await copyPartyMember(session, party, 2, id);
+  expect(result.slots).toEqual([build.id, null, id, null, null, null]);
+  expect(saved).toMatchObject({
+    id,
+    revision: 0,
+    memo: "原本",
+    build: { id, revision: 0 },
+  });
+  expect(party).toEqual(original);
+  expect(source).toEqual(sourceBefore);
+  result.slots[0] = null;
+  expect(party).toEqual(original);
+  for (const slot of [-1, 6, 1.5, NaN, 1])
+    await expect(copyPartyMember(session, party, slot, id)).rejects.toThrow();
+  for (const collision of [party.id, build.id, build.id.toUpperCase()])
+    await expect(
+      copyPartyMember(session, party, 0, collision),
+    ).rejects.toThrow();
+  await expect(
+    copyPartyMember(
+      {
+        ...session,
+        createCollection: async () => {
+          throw new Error("IDB failed");
+        },
+      },
+      party,
+      0,
+      id,
+    ),
+  ).rejects.toThrow("IDB failed");
+  await expect(
+    copyPartyMember(
+      {
+        ...session,
+        loadCollection: async () => {
+          throw new Error("offline");
+        },
+      },
+      party,
+      0,
+      id,
+    ),
+  ).rejects.toThrow("offline");
+  await expect(
+    copyPartyMember(
+      {
+        ...session,
+        loadCollection: async () => ({
+          resourceId: party.id,
+          revision: 0,
+          payload: party,
+        }),
+      },
+      party,
+      0,
+      id,
+    ),
+  ).rejects.toThrow();
+  expect(party).toEqual(original);
+  expect(source).toEqual(sourceBefore);
+});
+
+it("新規下書きは毎回独立し、個体は種族入力まで保存できず、パーティは6空枠を持つ", () => {
+  const id = crypto.randomUUID();
+  const individual = newCollection("individual", id);
+  expect(individual.kind).toBe("individual");
+  expect(individual.id).toBe(id);
+  expect(() => collectionResourceSchema.parse(individual)).toThrow();
+  if (individual.kind !== "individual") throw new Error("individual required");
+  expect(individual.build.id).toBe(id);
+  expect(individual.build.revision).toBe(0);
+  expect(individual.build.moves).toEqual([]);
+  individual.build.speciesId =
+    build.speciesId as typeof individual.build.speciesId;
+  expect(collectionResourceSchema.parse(individual)).toEqual(individual);
+  const other = newCollection("individual", crypto.randomUUID());
+  expect(other).not.toEqual(individual);
+  const box = newCollection("box", crypto.randomUUID());
+  expect(collectionResourceSchema.parse(box).revision).toBe(0);
+  const party = newCollection("party", crypto.randomUUID());
+  if (party.kind !== "party") throw new Error("party required");
+  expect(party.slots).toEqual(Array(6).fill(null));
+  expect(() => newCollection("box", "invalid")).toThrow();
+});
+
+it("複製はIDと内外revisionを更新し、個体・メモ・参照順序を独立して保持する", () => {
+  const individual = collectionResourceSchema.parse({
+    schemaVersion: 1,
+    revision: 4,
+    id: build.id,
+    kind: "individual",
+    build: { ...build, revision: 4 },
+    memo: "原本",
+    boxId: null,
+  });
+  const box = newCollection("box", crypto.randomUUID());
+  const party = newCollection("party", crypto.randomUUID());
+  if (party.kind !== "party") throw new Error("party required");
+  party.slots[1] = individual.id;
+  for (const resource of [individual, box, party]) {
+    const before = structuredClone(resource);
+    const id = crypto.randomUUID();
+    const copy = copyCollection(resource, id);
+    expect(copy.id).toBe(id);
+    expect(copy.revision).toBe(0);
+    expect(() => copyCollection(resource, resource.id.toUpperCase())).toThrow();
+    if (copy.kind === "individual") {
+      expect(copy.build.id).toBe(id);
+      expect(copy.build.revision).toBe(0);
+      copy.memo = "複製のみ変更";
+      copy.build.moves.length = 0;
+    } else if (copy.kind === "party") {
+      expect(copy.slots).toEqual(party.slots);
+      copy.slots[1] = null;
+    } else copy.name = "別ボックス";
+    expect(resource).toEqual(before);
+  }
+});
+
+it("個体の全計算項目と4技枠を原本を変更せず表示する", () => {
+  const value = collectionResourceSchema.parse({
+    schemaVersion: 1,
+    revision: 0,
+    id: build.id,
+    kind: "individual",
+    build: {
+      ...build,
+      statPoints: { hp: 32, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
+    },
+    memo: "メモ",
+    boxId: null,
+  });
+  const original = structuredClone(value);
+  const html = renderToStaticMarkup(
+    createElement(CollectionFields, { value, change: () => {} }),
+  );
+  for (const label of [
+    "種族・フォルム",
+    "性格",
+    "特性",
+    "持ち物",
+    "レベル",
+    "配分不明",
+    "技1",
+    "技4",
+    "メモ",
+    "所属ボックス",
+  ])
+    expect(html).toContain(label);
+  expect(html.match(/max="32"/g)).toHaveLength(6);
+  expect(html).toContain("合法性の保証ではありません");
+  expect(value).toEqual(original);
+});
+
+it("編集中の不完全なルールも保持して空枠込みで配置を移動し、範囲外を拒否する", () => {
+  const value = collectionResourceSchema.parse({
+    schemaVersion: 1,
+    revision: 0,
+    id: crypto.randomUUID(),
+    kind: "party",
+    name: "構築",
+    rulesetId: "single",
+    dataVersion: "v1",
+    engineVersion: "v1",
+    slots: [build.id, null, null, null, null, null],
+  });
+  if (value.kind !== "party") throw new Error("party required");
+  const draft = { ...value, rulesetId: "" };
+  const moved = movePartySlot(draft, 0, 5);
+  expect(moved.slots).toEqual([null, null, null, null, null, build.id]);
+  expect(moved.rulesetId).toBe("");
+  expect(value.slots[0]).toBe(build.id);
+  expect(movePartySlot(moved, 5, 0).slots).toEqual(value.slots);
+  for (const position of [-1, 6, 1.5, NaN])
+    expect(() => movePartySlot(draft, 0, position)).toThrow(RangeError);
+});
+
+it("ボックス名をエスケープし、元データを変更せず表示する", () => {
+  const value = collectionResourceSchema.parse({
+    schemaVersion: 1,
+    revision: 0,
+    id: crypto.randomUUID(),
+    kind: "box",
+    name: '<Box>"',
+  });
+  const original = structuredClone(value);
+  const html = renderToStaticMarkup(
+    createElement(CollectionFields, { value, change: () => {} }),
+  );
+  expect(html).toContain("名前");
+  expect(html).toContain("&lt;Box&gt;&quot;");
+  expect(html).toContain('maxLength="100"');
+  expect(value).toEqual(original);
+});
+
+it("パーティの空枠も含めた順序と版を表示する", () => {
+  const individualId = crypto.randomUUID();
+  const value = collectionResourceSchema.parse({
+    schemaVersion: 1,
+    revision: 0,
+    id: crypto.randomUUID(),
+    kind: "party",
+    name: "構築",
+    rulesetId: "synthetic-single",
+    dataVersion: "synthetic-v1",
+    engineVersion: "m02-v2",
+    slots: [null, individualId, null, null, null, null],
+  });
+  const html = renderToStaticMarkup(
+    createElement(CollectionFields, { value, change: () => {} }),
+  );
+  expect(html.match(/個体ID/g)).toHaveLength(6);
+  expect(html.indexOf('value=""')).toBeLessThan(html.indexOf(individualId));
+  expect(html).toContain("synthetic-single");
+  expect(html).toContain("synthetic-v1");
+});
+
+it("登録編集に日本語の種族・特性・道具・4技検索を表示し未知IDと原本を保持する", () => {
+  const value = collectionResourceSchema.parse({
+    schemaVersion: 1,
+    revision: 0,
+    id: build.id,
+    kind: "individual",
+    build,
+    memo: "",
+    boxId: null,
+  });
+  const original = structuredClone(value);
+  const catalog = {
+    species: [{ id: "alpha", nameJa: "試験種族" }],
+    abilities: [{ id: "pressure", nameJa: "試験特性" }],
+    items: [{ id: "choiceband", nameJa: "試験道具" }],
+    moves: [{ id: "tackle", nameJa: "試験技" }],
+    rulesets: [{ id: "synthetic", nameJa: "試験ルール" }],
+  };
+  const html = renderToStaticMarkup(
+    createElement(CollectionFields, {
+      value,
+      catalog,
+      change: () => {
+        throw new Error("Must not change on render");
+      },
+    }),
+  );
+  for (const label of [
+    "種族・フォルムを検索",
+    "特性を検索",
+    "持ち物を検索",
+    "技1を検索",
+    "技4を検索",
+    "試験種族",
+    "試験技",
+    "不明・選択対象外",
+  ])
+    expect(html).toContain(label);
+  expect(value).toEqual(original);
+});
+
+it("パーティのルール検索は版・空枠・未知の既存ルールを保持する", () => {
+  const value = collectionResourceSchema.parse({
+    schemaVersion: 1,
+    revision: 0,
+    id: crypto.randomUUID(),
+    kind: "party",
+    name: "構築",
+    rulesetId: "unknown",
+    dataVersion: "v1",
+    engineVersion: "m02-v2",
+    slots: [null, null, null, null, null, null],
+  });
+  const original = structuredClone(value);
+  const html = renderToStaticMarkup(
+    createElement(CollectionFields, {
+      value,
+      change: () => {},
+      catalog: {
+        species: [],
+        abilities: [],
+        items: [],
+        moves: [],
+        rulesets: [{ id: "synthetic", nameJa: "試験ルール" }],
+      },
+    }),
+  );
+  expect(html).toContain("ルールを検索");
+  expect(html).toContain("試験ルール");
+  expect(html).toContain("不明・選択対象外: unknown");
+  expect(html.match(/個体ID/g)).toHaveLength(6);
+  expect(value).toEqual(original);
+});
