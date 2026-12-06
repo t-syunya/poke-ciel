@@ -1,0 +1,871 @@
+import { useCallback, useEffect, useState } from "react";
+import type { DamageMaster } from "../../../packages/battle-engine/src/damage";
+import { ordinaryMoveRates } from "../../../packages/battle-engine/src/move-distribution";
+import {
+  calculateStats,
+  validatePokemon,
+} from "../../../packages/battle-engine/src/stats";
+import { startMatchupWorker } from "../../../packages/battle-engine/src/worker-browser";
+import {
+  type Build,
+  buildSchema,
+  type CalculationResult,
+  individualSchema,
+} from "../../../packages/domain/src/index";
+import type { SyncSession } from "../../../packages/sync/src/session.mjs";
+import { CalculationCorrections } from "./CalculationCorrections";
+import { CatalogChoice, type NamedEntry } from "./CatalogChoice";
+import {
+  type CalculationSide,
+  calculationContext,
+  calculationSide,
+  createFreeCalculationRunner,
+  type FreeDraft,
+  importCalculationIndividual,
+  refreshCalculationHp,
+  restoreCalculationDraft,
+  statKeys,
+  summarizeCalculation,
+  swapCalculation,
+} from "./freeCalculationModel";
+import { NatureChoice } from "./NatureChoice";
+
+type CatalogMaster = Omit<DamageMaster, "species" | "moves"> & {
+  species: (DamageMaster["species"][number] & NamedEntry)[];
+  moves: (DamageMaster["moves"][number] & NamedEntry)[];
+  abilities: NamedEntry[];
+  items: NamedEntry[];
+};
+
+const resultTitles = [
+  "通常（命中時）",
+  "急所（命中時）",
+  "命中・急所率を含む無条件分布",
+];
+
+function initialBuild(master: DamageMaster): Build {
+  const species = master.species[0];
+  if (!species) throw new Error("Empty catalog");
+  return buildSchema.parse({
+    schemaVersion: 1,
+    revision: 0,
+    id: crypto.randomUUID(),
+    speciesId: species.id,
+    level: 50,
+    stats: { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
+    statPoints: { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
+    natureId: "hardy",
+    abilityId: species.abilities[0] ?? null,
+    itemId: species.requiredItems?.[0] ?? null,
+    moves: species.learnset.slice(0, 4),
+  });
+}
+
+function SideEditor({
+  label,
+  value,
+  master,
+  rulesetId,
+  change,
+}: {
+  label: string;
+  value: CalculationSide;
+  master: CatalogMaster;
+  rulesetId: string;
+  change: (side: CalculationSide) => void;
+}) {
+  const species = master.species.find(
+    (row) => row.id === value.build.speciesId,
+  );
+  const rule = master.rulesets.find((row) => row.id === rulesetId);
+  const stats = calculateStats(master, rulesetId, value.build);
+  const legality = validatePokemon(master, rulesetId, value.build);
+  const buildChange = (patch: Partial<Build>) =>
+    change({ ...value, build: { ...value.build, ...patch } });
+  return (
+    <fieldset>
+      <legend>{label}</legend>
+      <CatalogChoice
+        label="種族・フォルム"
+        entries={master.species}
+        value={value.build.speciesId}
+        onChange={(id) => {
+          const next = master.species.find((row) => row.id === id);
+          if (!next) return;
+          change(
+            calculationSide(
+              buildSchema.parse({
+                ...value.build,
+                speciesId: next.id,
+                abilityId: next.abilities[0] ?? null,
+                itemId: next.requiredItems?.[0] ?? null,
+                moves: next.learnset.slice(0, 4),
+              }),
+            ),
+          );
+        }}
+      />
+      <label>
+        レベル
+        <input
+          type="number"
+          min={1}
+          max={100}
+          value={value.build.level}
+          onChange={(event) =>
+            buildChange({ level: Number(event.target.value) })
+          }
+        />
+      </label>
+      <NatureChoice
+        value={value.build.natureId}
+        onChange={(natureId) =>
+          buildChange({ natureId: natureId as Build["natureId"] })
+        }
+      />
+      <CatalogChoice
+        label="特性"
+        empty="不明"
+        entries={master.abilities.filter((row) =>
+          species?.abilities.includes(row.id),
+        )}
+        value={value.build.abilityId ?? ""}
+        onChange={(id) => {
+          const abilityId = (id || null) as Build["abilityId"];
+          change({
+            ...value,
+            build: { ...value.build, abilityId },
+            state: { ...value.state, abilityId },
+          });
+        }}
+      />
+      <CatalogChoice
+        label="持ち物"
+        entries={master.items.filter((row) => rule?.items.includes(row.id))}
+        empty="なし"
+        value={value.build.itemId ?? ""}
+        onChange={(id) => {
+          const itemId = (id || null) as Build["itemId"];
+          change({
+            ...value,
+            build: { ...value.build, itemId },
+            state: { ...value.state, itemId },
+          });
+        }}
+      />
+      {statKeys.map((key) => (
+        <label key={key}>
+          {key} 配分
+          <input
+            type="number"
+            min={0}
+            max={32}
+            value={value.build.statPoints?.[key] ?? 0}
+            onChange={(event) =>
+              buildChange({
+                statPoints: {
+                  hp: 0,
+                  atk: 0,
+                  def: 0,
+                  spa: 0,
+                  spd: 0,
+                  spe: 0,
+                  ...value.build.statPoints,
+                  [key]: Number(event.target.value),
+                },
+              })
+            }
+          />
+        </label>
+      ))}
+      <p>
+        合法性: {legality.status} {legality.reasons.join(" / ")}
+      </p>
+      {stats.status === "success" ? (
+        <p>
+          実数値（実機未検証）:{" "}
+          {statKeys.map((key) => `${key} ${stats.stats[key]}`).join(" / ")}
+        </p>
+      ) : (
+        <p>実数値未対応: {stats.reasons.join(" / ")}</p>
+      )}
+      {[0, 1, 2, 3].map((slot) => (
+        <CatalogChoice
+          key={slot}
+          label={`技${slot + 1}`}
+          entries={master.moves.filter((row) =>
+            species?.learnset.includes(row.id),
+          )}
+          empty="空枠"
+          value={value.build.moves[slot] ?? ""}
+          onChange={(id) => {
+            const moves = [...value.build.moves];
+            moves[slot] = id as Build["moves"][number];
+            const build = { ...value.build, moves: moves.filter(Boolean) };
+            change({
+              ...value,
+              build,
+              moveId: build.moves.includes(
+                value.moveId as Build["moves"][number],
+              )
+                ? value.moveId
+                : (build.moves[0] ?? ""),
+            });
+          }}
+        />
+      ))}
+      <label>
+        使用技
+        <select
+          value={value.moveId}
+          onChange={(event) => change({ ...value, moveId: event.target.value })}
+        >
+          <option value="">未指定</option>
+          {value.build.moves.map((id, i) => (
+            <option key={`${i}-${id}`} value={id}>
+              {master.moves.find((row) => row.id === id)?.nameJa ?? id}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        現在HP（空欄は満タン）
+        <input
+          type="number"
+          min={0}
+          max={stats.status === "success" ? stats.stats.hp : undefined}
+          value={
+            value.state.currentHp?.kind === "exact"
+              ? value.state.currentHp.value
+              : ""
+          }
+          onChange={(event) => {
+            const hp = Number(event.target.value);
+            change({
+              ...value,
+              state: {
+                ...value.state,
+                currentHp:
+                  event.target.value === ""
+                    ? null
+                    : {
+                        kind: "exact",
+                        value: hp,
+                        full:
+                          stats.status === "success" && hp === stats.stats.hp,
+                        fainted: hp === 0,
+                      },
+              },
+            });
+          }}
+        />
+      </label>
+      <label>
+        状態
+        <select
+          value={value.state.status ?? ""}
+          onChange={(event) =>
+            change({
+              ...value,
+              state: {
+                ...value.state,
+                status: (event.target.value ||
+                  null) as CalculationSide["state"]["status"],
+              },
+            })
+          }
+        >
+          {["healthy", "brn", "par", "slp", "psn", "tox", "frz"].map((id) => (
+            <option key={id}>{id}</option>
+          ))}
+          <option value="">不明</option>
+        </select>
+      </label>
+      {Object.keys(value.state.ranks).map((key) => {
+        const rank = key as keyof CalculationSide["state"]["ranks"];
+        return (
+          <label key={rank}>
+            {rank} ランク
+            <input
+              type="number"
+              min={-6}
+              max={6}
+              value={value.state.ranks[rank] ?? ""}
+              onChange={(event) =>
+                change({
+                  ...value,
+                  state: {
+                    ...value.state,
+                    ranks: {
+                      ...value.state.ranks,
+                      [rank]:
+                        event.target.value === ""
+                          ? null
+                          : Number(event.target.value),
+                    },
+                  },
+                })
+              }
+            />
+          </label>
+        );
+      })}
+      {(["reflect", "lightScreen", "auroraVeil"] as const).map((key) => (
+        <label key={key}>
+          {key}
+          <input
+            type="checkbox"
+            checked={value.screens[key] === true}
+            onChange={(event) =>
+              change({
+                ...value,
+                screens: { ...value.screens, [key]: event.target.checked },
+              })
+            }
+          />
+        </label>
+      ))}
+    </fieldset>
+  );
+}
+
+function Result({
+  title,
+  result,
+  draft,
+  master,
+}: {
+  title: string;
+  result: CalculationResult;
+  draft: FreeDraft;
+  master: DamageMaster;
+}) {
+  const summary = summarizeCalculation(master, draft, result);
+  if (!summary || result.status === "unsupported")
+    return (
+      <section aria-label={title}>
+        <h4>{title}</h4>
+        <output>
+          数値未対応:{" "}
+          {result.status === "unsupported"
+            ? result.reason
+            : "入力・版・HPを確認してください"}
+        </output>
+      </section>
+    );
+  const rates =
+    result.distribution.condition === "unconditional"
+      ? ordinaryMoveRates(master, calculationContext(draft, false, master))
+      : null;
+  return (
+    <section aria-label={title}>
+      <h4>{title}</h4>
+      {!result.verified && (
+        <p role="alert">
+          実機未検証の計算です。候補除外の根拠には使用しないでください。
+        </p>
+      )}
+      {result.status === "partial" && (
+        <p>
+          {[
+            ...result.assumptions.filter(
+              (line) => !line.startsWith("補正内訳（"),
+            ),
+            ...result.warnings,
+          ].join(" / ")}
+        </p>
+      )}
+      <CalculationCorrections result={result} />
+      <p>
+        ダメージ {summary.min}〜{summary.max}（最大HPの{" "}
+        {summary.minPercent.toFixed(1)}〜{summary.maxPercent.toFixed(1)}%）
+      </p>
+      <meter
+        aria-label="現在HP"
+        min={0}
+        max={summary.maxHp}
+        value={summary.remainingHp}
+      />
+      <p>
+        HP {summary.remainingHp} / {summary.maxHp}
+      </p>
+      <p>
+        分布条件: {result.distribution.condition}
+        。同一条件の独立反復、回復・定数ダメージ・途中の状態変化なし。
+      </p>
+      <p>
+        最短撃破:{" "}
+        {summary.possibleHits === null
+          ? "撃破不可"
+          : `${summary.possibleHits}回`}{" "}
+        / 確定数:{" "}
+        {summary.guaranteedHits === null
+          ? "有限回では保証なし"
+          : `${summary.guaranteedHits}回`}
+      </p>
+      {rates && (
+        <p>
+          最終命中率（実機未検証）: {(100 * rates.hitProbability).toFixed(2)}% /
+          命中した各打の急所率: {(100 * rates.criticalGivenHit).toFixed(2)}%
+        </p>
+      )}
+      {summary.ko.map((row) => (
+        <p key={row.hits}>
+          {row.hits}回の撃破率 {(100 * row.probability).toFixed(2)}%
+          {summary.guaranteedHits !== null && row.hits >= summary.guaranteedHits
+            ? "（確定）"
+            : ""}
+        </p>
+      ))}
+      <p>
+        撃破率は小数第2位までの丸め表示です。確定の判定は分布の最小ダメージに基づきます。
+      </p>
+      <details>
+        <summary>ダメージ分布</summary>
+        <table>
+          <thead>
+            <tr>
+              <th>ダメージ</th>
+              <th>確率</th>
+            </tr>
+          </thead>
+          <tbody>
+            {result.distribution.outcomes.map((row) => (
+              <tr key={row.damage}>
+                <td>{row.damage}</td>
+                <td>{(100 * row.probability).toFixed(3)}%</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </details>
+      <p>
+        補正入力: 天候 {draft.weather ?? "不明"} / フィールド{" "}
+        {draft.terrain ?? "不明"} / 特性 {draft.attacker.state.abilityId} →{" "}
+        {draft.defender.state.abilityId} / 持ち物{" "}
+        {String(draft.attacker.state.itemId)} →{" "}
+        {String(draft.defender.state.itemId)} / 壁{" "}
+        {JSON.stringify(draft.defender.screens)}
+      </p>
+    </section>
+  );
+}
+
+function Calculator({
+  master,
+  stale,
+  session,
+  onUnsaved,
+}: {
+  master: CatalogMaster;
+  stale: boolean;
+  session: SyncSession;
+  onUnsaved?: (value: boolean) => void;
+}) {
+  const [initial] = useState(() => {
+    let message = "未保存の下書き";
+    try {
+      const saved = session.loadCalculationDraft(master.dataVersion);
+      if (saved) {
+        if (saved.context.versions.engineVersion !== "m02-v2")
+          throw new Error("Unknown engine");
+        return {
+          draft: restoreCalculationDraft(saved),
+          message: "この端末の下書きを復元しました",
+        };
+      }
+    } catch {
+      message = "下書きを復元できません。以前の保存値は保持しています";
+    }
+    return {
+      draft: {
+        versions: {
+          dataVersion: master.dataVersion,
+          rulesetId: master.rulesets[0]?.id ?? "",
+          engineVersion: "m02-v2",
+        },
+        attacker: calculationSide(initialBuild(master)),
+        defender: calculationSide(initialBuild(master)),
+        weather: "none",
+        terrain: "none",
+      } as FreeDraft,
+      message,
+    };
+  });
+  const [persistence, setPersistence] = useState(initial.message);
+  const [unsaved, setUnsaved] = useState(false);
+  const [persisted, setPersisted] = useState(initial.draft);
+  const [draft, setDraft] = useState<FreeDraft>(initial.draft);
+  const [report, setReport] = useState<{
+    draft: FreeDraft;
+    results: CalculationResult[];
+  } | null>(null);
+  const [error, setError] = useState("");
+  const [individualId, setIndividualId] = useState("");
+  const [importSide, setImportSide] = useState<"attacker" | "defender">(
+    "attacker",
+  );
+  const [importError, setImportError] = useState("");
+  const [importing, setImporting] = useState(false);
+  const change = useCallback(
+    (next: FreeDraft) => {
+      next = {
+        ...next,
+        attacker: refreshCalculationHp(
+          master,
+          next.versions.rulesetId,
+          next.attacker,
+        ),
+        defender: refreshCalculationHp(
+          master,
+          next.versions.rulesetId,
+          next.defender,
+        ),
+      };
+      setReport(null);
+      setError("");
+      setDraft(next);
+      onUnsaved?.(true);
+      setUnsaved(true);
+      try {
+        session.saveCalculationDraft({
+          schemaVersion: 1,
+          context: calculationContext(next, false),
+          defenderMoveId: next.defender.moveId,
+        });
+        setPersistence("下書きをこの端末に保存しました（所有者・データ版別）");
+        onUnsaved?.(false);
+        setUnsaved(false);
+        setPersisted(structuredClone(next));
+      } catch {
+        setPersistence(
+          "下書きを保存できません。入力・端末の保存領域を確認してください。以前の保存値は保持しています",
+        );
+      }
+    },
+    [session, onUnsaved, master],
+  );
+  useEffect(() => {
+    if (!importing) return;
+    let active = true;
+    void session
+      .loadCollection(individualId)
+      .then((loaded) => {
+        if (!active) return;
+        // Parse before the state updater so invalid resources follow the error path.
+        const individual = individualSchema.parse(loaded.payload);
+        setImporting(false);
+        setReport(null);
+        change(importCalculationIndividual(draft, importSide, individual));
+        setImportError("");
+      })
+      .catch(() => {
+        if (active)
+          setImportError(
+            "個体を読み込めません。個体ID・接続・ログインを確認してください。入力は保持しています。",
+          );
+      })
+      .finally(() => {
+        if (active) setImporting(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [importing, session, individualId, importSide, draft, change]);
+  useEffect(() => {
+    const runner = createFreeCalculationRunner(
+      (value) => {
+        const conditional = startMatchupWorker(
+          structuredClone(master),
+          value.versions,
+          () => {},
+          undefined,
+          { summarizeKO: true },
+        );
+        let unconditional: ReturnType<typeof startMatchupWorker>;
+        try {
+          unconditional = startMatchupWorker(
+            structuredClone(master),
+            value.versions,
+            () => {},
+            undefined,
+            { distribution: "unconditional", summarizeKO: true },
+          );
+        } catch (error) {
+          conditional.dispose();
+          throw error;
+        }
+        return {
+          async run(requests) {
+            const [comparison, combined] = await Promise.all([
+              conditional.run(requests.slice(0, 2)),
+              unconditional.run(requests.slice(2)),
+            ]);
+            return {
+              status:
+                comparison.status === "completed" &&
+                combined.status === "completed"
+                  ? "completed"
+                  : "failed",
+              results: [...comparison.results, ...combined.results],
+            };
+          },
+          dispose() {
+            conditional.dispose();
+            unconditional.dispose();
+          },
+        };
+      },
+      (results, failed) => {
+        setReport(results ? { draft, results } : null);
+        setError(failed ? "計算できません。入力・版を確認してください。" : "");
+      },
+      master,
+    );
+    void runner.run(draft);
+    return runner.cancel;
+  }, [draft, master]);
+  const move = master.moves.find((row) => row.id === draft.attacker.moveId);
+  const defender = master.species.find(
+    (row) => row.id === draft.defender.build.speciesId,
+  );
+  const chart = master.types.find((row) => row.id === move?.type);
+  const effectiveness = defender?.types.reduce(
+    (factor, type) => factor * (chart?.effectiveness[type] ?? Number.NaN),
+    1,
+  );
+  return (
+    <>
+      <p>
+        データ版 {master.dataVersion} / エンジン {draft.versions.engineVersion}
+        {stale ? "（端末の保存版・オフライン）" : ""}
+      </p>
+      <p>自由計算の変更は登録個体へ保存されません。</p>
+      <output>{persistence}。クラウド同期はしません。</output>
+      {unsaved && (
+        <>
+          <button type="button" onClick={() => change(draft)}>
+            下書きの保存を再試行
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (!window.confirm("未保存の自由計算の変更を破棄しますか？"))
+                return;
+              setDraft(structuredClone(persisted));
+              setReport(null);
+              setUnsaved(false);
+              onUnsaved?.(false);
+              setPersistence("未保存の変更を破棄しました");
+            }}
+          >
+            未保存の変更を破棄
+          </button>
+        </>
+      )}
+      <fieldset disabled={importing}>
+        <legend>登録個体から読み込む</legend>
+        <label>
+          個体ID
+          <input
+            value={individualId}
+            onChange={(event) => setIndividualId(event.target.value)}
+          />
+        </label>
+        <label>
+          読込先
+          <select
+            value={importSide}
+            onChange={(event) =>
+              setImportSide(event.target.value as "attacker" | "defender")
+            }
+          >
+            <option value="attacker">攻撃側</option>
+            <option value="defender">防御側</option>
+          </select>
+        </label>
+        <button type="button" onClick={() => setImporting(true)}>
+          個体を仮想下書きへ読み込む
+        </button>
+      </fieldset>
+      {importError && <p role="alert">{importError}</p>}
+      <label>
+        ルール
+        <select
+          value={draft.versions.rulesetId}
+          onChange={(event) =>
+            change({
+              ...draft,
+              versions: { ...draft.versions, rulesetId: event.target.value },
+            })
+          }
+        >
+          {master.rulesets.map((rule) => (
+            <option key={rule.id}>{rule.id}</option>
+          ))}
+        </select>
+      </label>
+      {(["attacker", "defender"] as const).map((key) => (
+        <SideEditor
+          key={key}
+          label={key === "attacker" ? "攻撃側" : "防御側"}
+          master={master}
+          rulesetId={draft.versions.rulesetId}
+          value={draft[key]}
+          change={(side) => change({ ...draft, [key]: side })}
+        />
+      ))}
+      <button type="button" onClick={() => change(swapCalculation(draft))}>
+        攻守を入れ替え
+      </button>
+      <label>
+        天候
+        <select
+          value={draft.weather ?? ""}
+          onChange={(event) =>
+            change({ ...draft, weather: event.target.value || null })
+          }
+        >
+          {["none", "sun", "rain", "sandstorm", "snow"].map((id) => (
+            <option key={id}>{id}</option>
+          ))}
+          <option value="">不明</option>
+        </select>
+      </label>
+      <label>
+        フィールド
+        <select
+          value={draft.terrain ?? ""}
+          onChange={(event) =>
+            change({ ...draft, terrain: event.target.value || null })
+          }
+        >
+          {[
+            "none",
+            "electricterrain",
+            "grassyterrain",
+            "psychicterrain",
+            "mistyterrain",
+          ].map((id) => (
+            <option key={id}>{id}</option>
+          ))}
+          <option value="">不明</option>
+        </select>
+      </label>
+      <p>
+        技の基礎命中:{" "}
+        {move?.accuracy === true
+          ? "必中"
+          : move?.accuracy === undefined
+            ? "不明"
+            : `${move.accuracy}%`}
+        （最終命中・急所率を含む無条件分布はWorkerが判定）
+      </p>
+      <p>
+        タイプ相性:{" "}
+        {effectiveness !== undefined && Number.isFinite(effectiveness)
+          ? `${effectiveness}倍`
+          : "不明"}
+      </p>
+      {error && <p role="alert">{error}</p>}
+      {report?.draft === draft &&
+        report.results.map((result, i) => (
+          <Result
+            key={resultTitles[i]}
+            title={resultTitles[i] ?? "計算結果"}
+            result={result}
+            draft={draft}
+            master={master}
+          />
+        ))}
+    </>
+  );
+}
+
+export function FreeCalculation({
+  session,
+  onUnsaved,
+}: {
+  session: SyncSession;
+  onUnsaved?: (value: boolean) => void;
+}) {
+  const [unsaved, setUnsaved] = useState(false);
+  const reportUnsaved = useCallback(
+    (value: boolean) => {
+      setUnsaved(value);
+      onUnsaved?.(value);
+    },
+    [onUnsaved],
+  );
+  const [catalog, setCatalog] = useState<{
+    master: CatalogMaster;
+    stale: boolean;
+  } | null>(null);
+  const [version, setVersion] = useState("");
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [selection, setSelection] = useState<{ version: string | null }>({
+    version: null,
+  });
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setCatalog(null);
+    void session
+      .loadCatalog(selection.version)
+      .then((value) => {
+        if (!active) return;
+        // loadCatalog verifies the complete M01 schema, version and SHA-256.
+        const master = value.master as CatalogMaster;
+        if (!master.species.length || !master.rulesets.length)
+          throw new Error("Empty catalog");
+        setCatalog({ master, stale: value.status === "stale" });
+        setError("");
+      })
+      .catch(() => {
+        if (active)
+          setError(
+            "検証済みのマスターを取得できません。版・接続・ログインを確認してください。",
+          );
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [session, selection]);
+  return (
+    <section aria-label="自由計算">
+      <h2>自由計算</h2>
+      <label>
+        データ版（空欄は最新）
+        <input
+          value={version}
+          onChange={(event) => setVersion(event.target.value)}
+        />
+      </label>
+      <button
+        type="button"
+        disabled={loading || unsaved}
+        onClick={() => {
+          setCatalog(null);
+          setSelection({ version: version || null });
+        }}
+      >
+        版を読み込む
+      </button>
+      {loading && <output>マスター検証中</output>}
+      {error && <p role="alert">{error}</p>}
+      {catalog && (
+        <Calculator
+          key={catalog.master.dataVersion}
+          master={catalog.master}
+          stale={catalog.stale}
+          session={session}
+          onUnsaved={reportUnsaved}
+        />
+      )}
+    </section>
+  );
+}

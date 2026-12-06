@@ -359,13 +359,68 @@ export const workerResponseSchema = schema((input) => {
   }
   return response;
 });
+// Long-lived collection resources wrap calculation builds rather than adding
+// management fields to the immutable calculation contract.
+const resourceHeader = { ...header, id: uuidSchema };
+const resourceName = schema((x) => {
+  const s = string.parse(x);
+  return s.trim().length > 0 && s.length <= 100 ? s : fail();
+});
+export const individualSchema = schema((input) => {
+  const value = object({
+    ...resourceHeader,
+    kind: literal("individual"),
+    build: buildSchema,
+    memo: schema((x) =>
+      typeof x === "string" && x.length <= 2000 ? x : fail(),
+    ),
+    boxId: nullable(uuidSchema),
+  }).parse(input);
+  return value.build.id === value.id &&
+    value.build.revision === value.revision &&
+    value.build.moves.length <= 4 &&
+    new Set(value.build.moves).size === value.build.moves.length
+    ? value
+    : fail();
+});
+export const boxSchema = object({
+  ...resourceHeader,
+  kind: literal("box"),
+  name: resourceName,
+});
+export const partySchema = object({
+  ...resourceHeader,
+  kind: literal("party"),
+  name: resourceName,
+  rulesetId: string,
+  dataVersion: string,
+  engineVersion: string,
+  slots: schema((x) => {
+    const slots = array(nullable(uuidSchema)).parse(x);
+    return slots.length === 6 ? slots : fail();
+  }),
+});
+export const collectionResourceSchema = union(
+  individualSchema,
+  boxSchema,
+  partySchema,
+);
+export const longTermResourceSchema = union(
+  buildSchema,
+  collectionResourceSchema,
+);
+export type Individual = Infer<typeof individualSchema>;
+export type Box = Infer<typeof boxSchema>;
+export type Party = Infer<typeof partySchema>;
+export type CollectionResource = Infer<typeof collectionResourceSchema>;
+
 export const mutationSchema = object({
   schemaVersion: literal(1),
   resourceId: uuidSchema,
   baseRevision: integer,
   mutationId: uuidSchema,
   leaseToken: uuidSchema,
-  payload: union(buildSchema, revealedInfoSchema),
+  payload: union(buildSchema, revealedInfoSchema, collectionResourceSchema),
 });
 export const errorSchema = object({
   code: string,

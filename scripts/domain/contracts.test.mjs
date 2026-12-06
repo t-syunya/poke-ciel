@@ -4,6 +4,97 @@ import { test } from "node:test";
 import * as d from "../../packages/domain/src/index.ts";
 import { hpCandidates } from "../hp/rounding.mjs";
 
+test("collection contracts are tagged, strict, bounded and preserve the calculation build contract", () => {
+  const build = JSON.parse(
+    readFileSync(
+      new URL("../../tests/fixtures/domain/build-v1.json", import.meta.url),
+    ),
+  );
+  const individual = {
+    schemaVersion: 1,
+    revision: 0,
+    id: build.id,
+    kind: "individual",
+    build,
+    memo: "",
+    boxId: null,
+  };
+  assert.deepEqual(d.individualSchema.parse(individual), individual);
+  assert.deepEqual(d.longTermResourceSchema.parse(build), build);
+  for (const change of [
+    { id: crypto.randomUUID() },
+    { revision: 1 },
+    { kind: "unknown" },
+    { memo: "m".repeat(2001) },
+    { boxId: "invalid" },
+    { extra: true },
+    { build: { ...build, moves: ["a", "b", "c", "d", "e"] } },
+    { build: { ...build, moves: ["a", "a"] } },
+    {
+      build: {
+        ...build,
+        statPoints: { hp: 33, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
+      },
+    },
+  ])
+    assert.throws(() => d.individualSchema.parse({ ...individual, ...change }));
+  assert.equal(
+    d.individualSchema.parse({
+      ...individual,
+      memo: "m".repeat(2000),
+      build: { ...build, moves: ["a", "b", "c", "d"] },
+    }).memo.length,
+    2000,
+  );
+  assert.equal(
+    d.individualSchema.parse({ ...individual, build: { ...build, moves: [] } })
+      .build.moves.length,
+    0,
+  );
+  const box = {
+    schemaVersion: 1,
+    revision: 0,
+    id: build.id,
+    kind: "box",
+    name: "b",
+  };
+  assert.deepEqual(d.boxSchema.parse(box), box);
+  for (const name of ["", " ", "n".repeat(101), null])
+    assert.throws(() => d.boxSchema.parse({ ...box, name }));
+  assert.equal(
+    d.boxSchema.parse({ ...box, name: "n".repeat(100) }).name.length,
+    100,
+  );
+  const party = {
+    ...box,
+    kind: "party",
+    rulesetId: "r",
+    dataVersion: "v",
+    engineVersion: "e",
+    slots: Array(6).fill(null),
+  };
+  assert.deepEqual(d.partySchema.parse(party), party);
+  for (const slots of [
+    Array(5).fill(null),
+    Array(7).fill(null),
+    ["bad", ...Array(5).fill(null)],
+    new Array(6),
+  ])
+    assert.throws(() => d.partySchema.parse({ ...party, slots }));
+  for (const payload of [individual, box, party]) {
+    assert.deepEqual(d.collectionResourceSchema.parse(payload), payload);
+    const mutation = {
+      schemaVersion: 1,
+      resourceId: build.id,
+      baseRevision: 0,
+      mutationId: crypto.randomUUID(),
+      leaseToken: crypto.randomUUID(),
+      payload,
+    };
+    assert.deepEqual(d.compatibleMutationSchema.parse(mutation), mutation);
+  }
+});
+
 test("legacy mutation compatibility preserves the wire payload and requires explicit authority", () => {
   const payload = JSON.parse(
     readFileSync(

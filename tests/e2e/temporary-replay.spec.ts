@@ -45,9 +45,13 @@ for (const status of [409, 410]) {
       .getByLabel("新規一時情報の個体ID", { exact: true })
       .fill(battleId);
     await page.getByRole("button", { name: "一時情報を新規作成" }).click();
-    await expect(page.getByRole("alert")).toBeVisible();
+    await expect(
+      page.getByLabel("対戦の一時情報", { exact: true }).getByRole("alert"),
+    ).toBeVisible();
     await page.clock.runFor(6000);
-    await expect(page.getByRole("alert")).toBeVisible();
+    await expect(
+      page.getByLabel("対戦の一時情報", { exact: true }).getByRole("alert"),
+    ).toBeVisible();
     expect(bodies).toHaveLength(1);
     await page.reload();
     await expect(page.getByText("未同期 1 件", { exact: true })).toBeVisible();
@@ -82,11 +86,15 @@ for (const status of [409, 410]) {
       .click();
     await expect(page.getByLabel("確認済み一時情報")).toBeVisible();
     await page.getByRole("button", { name: "保存済みの要求を再送" }).click();
-    await expect(page.getByRole("alert")).toBeVisible();
+    await expect(
+      page.getByLabel("対戦の一時情報", { exact: true }).getByRole("alert"),
+    ).toBeVisible();
     expect(bodies).toHaveLength(2);
     expect(bodies[1]).toBe(bodies[0]);
     await page.clock.runFor(15000);
-    await expect(page.getByRole("alert")).toBeVisible();
+    await expect(
+      page.getByLabel("対戦の一時情報", { exact: true }).getByRole("alert"),
+    ).toBeVisible();
     await expect(page.getByLabel("確認済み一時情報")).toHaveCount(0);
     expect(bodies).toHaveLength(2);
   });

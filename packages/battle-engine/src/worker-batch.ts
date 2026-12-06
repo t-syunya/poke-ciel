@@ -1,10 +1,11 @@
 import {
-  acceptsResponse,
   type CalculationResult,
-  calculationResultSchema,
   workerRequestSchema,
-  workerResponseSchema,
 } from "../../domain/src/index";
+import {
+  acceptsCalculationResponse,
+  parseCalculationResponse,
+} from "./worker-ko";
 
 /** Internal serial batch over the unchanged domain protocol. One outstanding
  * request at a time leaves a message-task boundary between every matchup.
@@ -85,8 +86,8 @@ export function createWorkerBatch(
       const request = job?.requests[job.results.length];
       if (!job || !request) return false;
       try {
-        const response = workerResponseSchema.parse(input);
-        if (!acceptsResponse(request, response)) return false;
+        const response = parseCalculationResponse(input);
+        if (!acceptsCalculationResponse(request, response)) return false;
         if (response.kind === "progress") return true;
         job.inFlight = false;
         if (job.cancelling || response.kind === "cancelled")
@@ -95,7 +96,9 @@ export function createWorkerBatch(
         else {
           let result: CalculationResult;
           try {
-            result = calculationResultSchema.parse(response.payload);
+            if (!("status" in response.payload))
+              throw new TypeError("Calculation result required");
+            result = response.payload;
           } catch {
             finish("failed");
             return true;

@@ -16,7 +16,7 @@ export function startCalculationWorker(
   receive: (response: WorkerResponse) => void,
   failed: (code: "WORKER_CRASHED" | "POST_FAILED") => void,
   create?: () => Worker,
-  options: DamageOptions = {},
+  options: DamageOptions & { summarizeKO?: boolean } = {},
 ) {
   const versions = versionsSchema.parse(inputVersions);
   if (
@@ -46,6 +46,7 @@ export function startCalculationWorker(
       master,
       versions,
       distribution,
+      ...(options.summarizeKO ? { summarizeKO: true } : {}),
     });
   } catch (error) {
     worker.terminate();
@@ -94,7 +95,7 @@ export function startMatchupWorker(
   versions: unknown,
   progress: (completed: number, total: number) => void,
   create?: () => Worker,
-  options: DamageOptions = {},
+  options: DamageOptions & { summarizeKO?: boolean } = {},
 ) {
   const batch = createWorkerBatch(
     (request) =>

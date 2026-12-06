@@ -135,6 +135,19 @@ test("一時cacheは実IDBで所有者を隔離し再照合失敗では原本を
   await page.route("**/__test/temporary-local.js", (route) =>
     route.fulfill({ contentType: "text/javascript", body: local }),
   );
+  for (const module of [
+    "master/src/browser.mjs",
+    "master/src/catalog.mjs",
+    "storage/src/snapshots.mjs",
+  ]) {
+    const body = readFileSync(`packages/${module}`, "utf8").replaceAll(
+      '"../../domain/src/index.ts"',
+      '"/__test/domain.js"',
+    );
+    await page.route(`**/${module}`, (route) =>
+      route.fulfill({ contentType: "text/javascript", body }),
+    );
+  }
   for (const name of ["index", "session"]) {
     const body = readFileSync(`packages/sync/src/${name}.mjs`, "utf8")
       .replaceAll('"../../domain/src/index.ts"', '"/__test/domain.js"')

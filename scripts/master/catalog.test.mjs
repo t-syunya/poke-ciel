@@ -12,6 +12,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
+  catalogResponse,
+  openCatalog,
+  verifyCatalog,
+} from "../../packages/master/src/browser.mjs";
+import {
+  CATALOG_MAX_BYTES,
+  CatalogError,
+  readCatalog,
+} from "../../packages/storage/src/catalog.mjs";
+import {
   checkTeam,
   encode,
   generate,
@@ -119,6 +129,268 @@ function build(speciesId = "base", index = 1) {
     statPoints: { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
   };
 }
+test("catalog read adapter verifies M01 generation, latest and pinned versions without writes", async () => {
+  const master = make();
+  const bytes = encode(master);
+  const digest = hash(bytes);
+  const key = `masters/${master.dataVersion}/${digest}.json`;
+  const objects = new Map([
+    [
+      "catalog/latest.json",
+      JSON.stringify({ key, dataVersion: master.dataVersion, sha256: digest }),
+    ],
+    [`catalog/versions/${master.dataVersion}.sha256`, digest],
+    [`catalog/${key}`, bytes],
+  ]);
+  const bucket = {
+    get: async (key) => {
+      const value = objects.get(key);
+      if (value === undefined) return null;
+      const body = new TextEncoder().encode(value);
+      return { size: body.length, body: new Response(body).body };
+    },
+  };
+  const expected = {
+    schemaVersion: 1,
+    dataVersion: master.dataVersion,
+    sha256: digest,
+    master,
+  };
+  assert.deepEqual(await readCatalog(bucket), expected);
+  assert.deepEqual(await readCatalog(bucket, master.dataVersion), expected);
+  const rejects = (version, status) =>
+    assert.rejects(
+      () => readCatalog(bucket, version),
+      (e) => e instanceof CatalogError && e.status === status,
+    );
+  for (const version of ["../escape", "A", "a".repeat(65), ""])
+    await rejects(version, 400);
+  await rejects("missing", 404);
+  objects.set(`catalog/${key}`, `${bytes} `);
+  await rejects(master.dataVersion, 503);
+  objects.set(`catalog/${key}`, bytes);
+  objects.set(`catalog/versions/${master.dataVersion}.sha256`, "0".repeat(64));
+  await rejects(null, 503);
+  objects.set(
+    "catalog/latest.json",
+    JSON.stringify({
+      key: "arbitrary",
+      dataVersion: master.dataVersion,
+      sha256: digest,
+    }),
+  );
+  await rejects(null, 503);
+  await assert.rejects(
+    () => readCatalog(null),
+    (e) => e.status === 503,
+  );
+  await assert.rejects(
+    () => readCatalog({ get: async () => ({ size: CATALOG_MAX_BYTES + 1 }) }),
+    (e) => e.status === 503,
+  );
+  await assert.rejects(
+    () =>
+      readCatalog({
+        get: async () => ({
+          size: 1,
+          body: new Response(new Uint8Array(CATALOG_MAX_BYTES + 1)).body,
+        }),
+      }),
+    (e) => e.status === 503,
+  );
+});
+
+test("catalog rejects hash-valid but invalid generated master and provenance", async () => {
+  for (const mutate of [
+    (x) => {
+      x.schemaVersion = 2;
+    },
+    (x) => {
+      x.sources[0].rightsConfirmed = false;
+    },
+    (x) => {
+      x.species[0].learnset = ["unknown"];
+    },
+    (x) => {
+      x.rulesets[0].unsupported = ["unknown"];
+    },
+    (x) => {
+      x.dataVersion = "different";
+    },
+  ]) {
+    const master = make();
+    mutate(master);
+    const bytes = encode(master);
+    const digest = hash(bytes);
+    const bucket = {
+      get: async (key) => {
+        const text = key.includes("/versions/") ? digest : bytes;
+        const data = new TextEncoder().encode(text);
+        return { size: data.length, body: new Response(data).body };
+      },
+    };
+    await assert.rejects(
+      () => readCatalog(bucket, "synthetic-1"),
+      (e) => e.status === 503,
+    );
+  }
+});
+
+test("browser catalog validates envelopes, versions, content hashes and bounded network data", async () => {
+  const master = make();
+  const input = {
+    schemaVersion: 1,
+    dataVersion: master.dataVersion,
+    sha256: hash(encode(master)),
+    master,
+  };
+  assert.deepEqual(await verifyCatalog(input), input);
+  const copy = await verifyCatalog(input);
+  copy.master.species[0].nameJa = "edited";
+  assert.notDeepEqual(copy, input);
+  assert.deepEqual(
+    await catalogResponse(Response.json(input), master.dataVersion),
+    input,
+  );
+  for (const bad of [
+    null,
+    { ...input, extra: true },
+    { ...input, schemaVersion: 2 },
+    { ...input, sha256: "0".repeat(64) },
+    { ...input, dataVersion: "missing" },
+  ])
+    await assert.rejects(() => verifyCatalog(bad));
+  await assert.rejects(() => verifyCatalog(input, "unknown"));
+  await assert.rejects(() =>
+    catalogResponse(new Response(null, { status: 404 })),
+  );
+  await assert.rejects(() => catalogResponse(new Response("invalid JSON")));
+  await assert.rejects(() =>
+    catalogResponse(new Response(new Uint8Array(CATALOG_MAX_BYTES + 1025))),
+  );
+});
+
+// Small transactional IDB double: commits only after the read callback and all
+// writes finish, and retains the old Map on abort. Chromium remains a separate gate.
+function catalogIdb() {
+  const owners = new Map();
+  const handles = [];
+  return {
+    owners,
+    handles,
+    open(name) {
+      const request = {};
+      const fresh = !owners.has(name);
+      if (fresh) owners.set(name, new Map());
+      const db = {
+        closed: false,
+        close() {
+          this.closed = true;
+        },
+        createObjectStore() {},
+        transaction() {
+          const pending = new Map(owners.get(name));
+          let aborted = false;
+          const tx = {
+            abort() {
+              aborted = true;
+              queueMicrotask(() => tx.onabort?.());
+            },
+            objectStore: () => ({
+              get(key) {
+                const req = {};
+                queueMicrotask(() => {
+                  if (aborted) return;
+                  req.result = structuredClone(pending.get(key));
+                  req.onsuccess();
+                  queueMicrotask(() => {
+                    if (aborted) return;
+                    owners.set(name, pending);
+                    tx.oncomplete();
+                  });
+                });
+                return req;
+              },
+              put(value, key) {
+                pending.set(key, structuredClone(value));
+              },
+            }),
+          };
+          return tx;
+        },
+      };
+      handles.push(db);
+      request.result = db;
+      queueMicrotask(() => {
+        if (fresh) request.onupgradeneeded();
+        request.onsuccess();
+      });
+      return request;
+    },
+  };
+}
+
+test("owner catalog IndexedDB adapter retains immutable versions across reloads and rejects conflicts", async () => {
+  const indexedDB = catalogIdb();
+  const master = make();
+  const first = {
+    schemaVersion: 1,
+    dataVersion: master.dataVersion,
+    sha256: hash(encode(master)),
+    master,
+  };
+  const alice = await openCatalog("alice", indexedDB);
+  assert.equal(await alice.read(), null);
+  await alice.save(first, true);
+  assert.deepEqual(await alice.read(first.dataVersion), first);
+  const altered = structuredClone(first);
+  altered.master.species[0].nameJa = "別の内容";
+  altered.sha256 = hash(encode(altered.master));
+  await assert.rejects(() => alice.save(altered), /aborted/);
+  assert.deepEqual(await alice.read(), first);
+  const next = structuredClone(first);
+  next.dataVersion = next.master.dataVersion = "latest";
+  next.sha256 = hash(encode(next.master));
+  await alice.save(next, true);
+  await alice.save(first, false);
+  assert.deepEqual(await alice.read(), next);
+  assert.deepEqual(await alice.read("latest"), next);
+  assert.deepEqual(await alice.read(first.dataVersion), first);
+  alice.close();
+  await assert.rejects(() => alice.read(), /closed/);
+  const reloaded = await openCatalog("alice", indexedDB);
+  assert.deepEqual(await reloaded.read(), next);
+  const bob = await openCatalog("bob", indexedDB);
+  assert.equal(await bob.read(), null);
+  indexedDB.owners.get("poke-ciel-catalog-v1:alice").get("latest").sha256 =
+    "0".repeat(64);
+  await assert.rejects(() => reloaded.read(), /mismatch/);
+  assert.deepEqual(await reloaded.read(first.dataVersion), first);
+  indexedDB.handles[1].onversionchange();
+  await assert.rejects(() => reloaded.save(first), /closed/);
+  bob.close();
+  for (const owner of ["", null, "a".repeat(257)])
+    assert.throws(() => openCatalog(owner));
+});
+
+test("catalog IndexedDB blocked/error opens reject and close late connections", async () => {
+  const request = {
+    result: {
+      close() {
+        request.closed = true;
+      },
+    },
+  };
+  const opening = openCatalog("owner", { open: () => request });
+  request.onblocked();
+  await assert.rejects(() => opening, /blocked/);
+  request.onsuccess();
+  assert.equal(request.closed, true);
+  const errorRequest = { error: new Error("open failed") };
+  const failing = openCatalog("owner", { open: () => errorRequest });
+  errorRequest.onerror();
+  await assert.rejects(() => failing, /open failed/);
+});
 test("pinned deterministic master retains attribution and distinct form identity", () => {
   const { bytes, pin } = pinned();
   assert.equal(encode(generate(bytes, pin)), encode(generate(bytes, pin)));

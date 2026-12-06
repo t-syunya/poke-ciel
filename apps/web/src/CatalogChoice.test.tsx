@@ -1,0 +1,51 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import { CatalogChoice, catalogChoices } from "./CatalogChoice";
+
+const entries = [
+  { id: "testone", nameJa: "テスト一", aliases: ["ためし"] },
+  { id: "testtwo", nameJa: "テスト二", aliases: [] },
+];
+
+describe("M01日本語辞書からの選択", () => {
+  it("かな・半角・別名・IDを検索し、不一致と空検索を扱う", () => {
+    expect(catalogChoices(entries, "てすと")).toHaveLength(2);
+    expect(catalogChoices(entries, "ﾃｽﾄ二").map((row) => row.id)).toEqual([
+      "testtwo",
+    ]);
+    expect(catalogChoices(entries, "ためし").map((row) => row.id)).toEqual([
+      "testone",
+    ]);
+    expect(catalogChoices(entries, "testtwo").map((row) => row.id)).toEqual([
+      "testtwo",
+    ]);
+    expect(catalogChoices(entries, "未知")).toEqual([]);
+    expect(catalogChoices(entries, " ")).toEqual(entries);
+    expect(catalogChoices([{ id: "synthetic" }], "synthetic")).toHaveLength(1);
+  });
+  it("日本語表示と保存IDを分離し、入力原本を変更しない", () => {
+    const original = structuredClone(entries);
+    const markup = renderToStaticMarkup(
+      <CatalogChoice
+        label="種族"
+        entries={entries}
+        value="testtwo"
+        onChange={() => {}}
+      />,
+    );
+    expect(markup).toContain('value="testtwo" selected=""');
+    expect(markup).toContain("テスト二");
+    expect(markup).toContain("種族を検索");
+    expect(entries).toEqual(original);
+    const unavailable = renderToStaticMarkup(
+      <CatalogChoice
+        label="持ち物"
+        entries={entries}
+        value="unknown"
+        onChange={() => {}}
+      />,
+    );
+    expect(unavailable).toContain('value="unknown" selected=""');
+    expect(unavailable).toContain("不明・選択対象外: unknown");
+  });
+});

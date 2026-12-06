@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import {
-  buildSchema,
   compatibleMutationSchema,
+  longTermResourceSchema,
   migrateBuild,
+  uuidSchema,
 } from "../../domain/src/index.ts";
 
 // Operator-only. OAuth credentials, sessions and temporary data are excluded.
@@ -284,14 +285,30 @@ function validateArchiveReferences({ data }) {
 function validateLongTermPayloads(data) {
   try {
     for (const row of data.resources)
-      buildSchema.parse(JSON.parse(row.payload));
+      longTermResourceSchema.parse(JSON.parse(row.payload));
     for (const row of data.resource_mutations) {
-      const request = compatibleMutationSchema.parse(JSON.parse(row.request));
-      buildSchema.parse(
-        request.payload.schemaVersion === 0
-          ? migrateBuild(request.payload)
-          : request.payload,
-      );
+      const raw = JSON.parse(row.request);
+      let request;
+      if (raw && ["trash", "restore"].includes(raw.operation)) {
+        if (
+          Object.keys(raw).sort().join(",") !==
+            "baseRevision,leaseToken,mutationId,operation,resourceId" ||
+          !Number.isSafeInteger(raw.baseRevision) ||
+          raw.baseRevision < 0 ||
+          raw.baseRevision >= Number.MAX_SAFE_INTEGER
+        )
+          throw new Error("invalid lifecycle request");
+        for (const field of ["resourceId", "mutationId", "leaseToken"])
+          uuidSchema.parse(raw[field]);
+        request = raw;
+      } else {
+        request = compatibleMutationSchema.parse(raw);
+        longTermResourceSchema.parse(
+          request.payload.schemaVersion === 0
+            ? migrateBuild(request.payload)
+            : request.payload,
+        );
+      }
       const response = JSON.parse(row.response);
       if (
         !response ||

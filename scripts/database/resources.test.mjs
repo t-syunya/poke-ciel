@@ -14,13 +14,119 @@ import {
   approveInitialAdmin,
   inviteInitialAdmin,
 } from "../../packages/database/src/bootstrap.mjs";
-import { LEASE_MS, Resources } from "../../packages/database/src/resources.mjs";
+import {
+  LEASE_MS,
+  Resources,
+  TRASH_MS,
+} from "../../packages/database/src/resources.mjs";
 import {
   Snapshots,
   sha256,
   validateSyntheticMaster,
 } from "../../packages/storage/src/snapshots.mjs";
 import { SyncSession } from "../../packages/sync/src/session.mjs";
+import { encode, generate, hash } from "../master/catalog.mjs";
+
+test("catalog API authenticates and verifies pinned generated data with private errors", async () => {
+  const f = fixture();
+  try {
+    const source = readFileSync(
+      new URL("../../tests/fixtures/master/synthetic-v1.json", import.meta.url),
+    );
+    const { pin } = JSON.parse(
+      readFileSync(
+        new URL(
+          "../../tests/fixtures/master/manifest-v1.json",
+          import.meta.url,
+        ),
+      ),
+    );
+    const master = generate(source, pin);
+    const bytes = encode(master);
+    const digest = hash(bytes);
+    const key = `masters/${master.dataVersion}/${digest}.json`;
+    const objects = new Map([
+      [
+        "catalog/latest.json",
+        JSON.stringify({
+          key,
+          dataVersion: master.dataVersion,
+          sha256: digest,
+        }),
+      ],
+      [`catalog/versions/${master.dataVersion}.sha256`, digest],
+      [`catalog/${key}`, bytes],
+    ]);
+    let reads = 0;
+    const bucket = {
+      get: async (key) => {
+        reads++;
+        const value = objects.get(key);
+        if (value === undefined) return null;
+        const body = new TextEncoder().encode(value);
+        return { size: body.length, body: new Response(body).body };
+      },
+    };
+    const app = createApi(
+      f.db,
+      { origin: "https://example.test" },
+      {
+        api: {
+          getSession: async ({ headers }) =>
+            headers.get("cookie") ? { user: { id: "owner" } } : null,
+        },
+      },
+    );
+    const request = (path = "", cookie = "owner", env = { DATA: bucket }) =>
+      app.request(
+        `https://example.test/api/catalog${path}`,
+        { headers: { cookie } },
+        env,
+      );
+    assert.equal((await request("", "")).status, 401);
+    assert.equal(reads, 0);
+    for (const path of ["", `/${master.dataVersion}`]) {
+      const response = await request(path);
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get("cache-control"), "no-store");
+      assert.deepEqual(await response.json(), {
+        schemaVersion: 1,
+        dataVersion: master.dataVersion,
+        sha256: digest,
+        master,
+      });
+    }
+    for (const [path, status] of [
+      ["/UPPER", 400],
+      ["/missing", 404],
+    ]) {
+      const response = await request(path);
+      assert.equal(response.status, status);
+      assert.equal((await response.json()).retryable, false);
+    }
+    assert.equal((await request("", "owner", {})).status, 503);
+    objects.set(`catalog/${key}`, "private corrupt bytes");
+    const corrupt = await request();
+    assert.equal(corrupt.status, 503);
+    const error = await corrupt.json();
+    assert.deepEqual(Object.keys(error).sort(), [
+      "code",
+      "requestId",
+      "retryable",
+    ]);
+    assert.equal(error.retryable, true);
+    const before = reads;
+    f.sqlite
+      .prepare(
+        "UPDATE resource_access SET status='suspended' WHERE user_id='owner'",
+      )
+      .run();
+    assert.equal((await request()).status, 403);
+    assert.equal(reads, before);
+  } finally {
+    f.sqlite.close();
+  }
+});
 
 test("deployment refuses temporary media before binding access regardless of supplied claims", async () => {
   const env = {
@@ -752,6 +858,7 @@ function fixture() {
           const statement = sqlite.prepare(sql);
           return {
             first: async () => statement.get(...args) ?? null,
+            all: async () => ({ results: statement.all(...args) }),
             run: async () => statement.run(...args),
           };
         },
@@ -792,6 +899,373 @@ const mutation = (token, overrides = {}) => ({
   leaseToken: token,
   payload: build,
   ...overrides,
+});
+
+test("collection resources enforce references, kinds, nested revisions and isolated listing", async (t) => {
+  const f = fixture();
+  t.after(() => f.sqlite.close());
+  const box = {
+    schemaVersion: 1,
+    revision: 0,
+    id: crypto.randomUUID(),
+    kind: "box",
+    name: "育成中",
+  };
+  const individual = {
+    schemaVersion: 1,
+    revision: 0,
+    id: build.id,
+    kind: "individual",
+    build,
+    memo: "メモ",
+    boxId: box.id,
+  };
+  await assert.rejects(f.resources.create("owner", individual), {
+    status: 409,
+  });
+  await f.resources.create("other", box);
+  await assert.rejects(f.resources.create("owner", individual), {
+    status: 409,
+  });
+  const ownedBox = { ...box, id: crypto.randomUUID() };
+  await f.resources.create("owner", ownedBox);
+  individual.boxId = ownedBox.id;
+  await f.resources.create("owner", individual);
+  const lease = await f.resources.lease("owner", individual.id);
+  const edit = mutation(lease.token, {
+    payload: { ...individual, memo: "編集" },
+  });
+  await f.resources.mutate("owner", edit);
+  assert.deepEqual(await f.resources.mutate("owner", edit), {
+    resourceId: individual.id,
+    revision: 1,
+  });
+  const saved = JSON.parse(
+    (await f.resources.read("owner", individual.id)).payload,
+  );
+  assert.equal(saved.build.revision, 1);
+  assert.equal(saved.memo, "編集");
+  await assert.rejects(
+    f.resources.mutate(
+      "owner",
+      mutation(lease.token, {
+        baseRevision: 1,
+        payload: { ...build, revision: 1 },
+      }),
+    ),
+    { code: "resource_type_mismatch" },
+  );
+  const party = {
+    schemaVersion: 1,
+    revision: 0,
+    id: crypto.randomUUID(),
+    kind: "party",
+    name: "構築",
+    rulesetId: "test",
+    dataVersion: "test",
+    engineVersion: "m02-v2",
+    slots: [individual.id, null, null, null, null, null],
+  };
+  await assert.rejects(f.resources.create("other", party), { status: 409 });
+  await f.resources.create("owner", party);
+  const listed = await f.resources.list("owner", "individual");
+  assert.equal(listed.items.length, 1);
+  assert.equal(listed.items[0].payload.memo, "編集");
+  assert.equal(listed.nextCursor, null);
+  assert.equal((await f.resources.list("other", "individual")).items.length, 0);
+  await assert.rejects(f.resources.list("owner", "invalid"), TypeError);
+});
+
+test("trash rejects a future base revision even when an edit commits after its payload read", async (t) => {
+  const f = fixture();
+  t.after(() => f.sqlite.close());
+  await f.resources.create("owner", build);
+  const lease = await f.resources.lease("owner", build.id);
+  const read = f.resources.read.bind(f.resources);
+  let edited = false;
+  f.resources.read = async (...args) => {
+    const row = await read(...args);
+    if (!edited) {
+      edited = true;
+      await f.resources.mutate("owner", {
+        ...mutation(lease.token),
+        payload: { ...build, level: 51 },
+      });
+    }
+    return row;
+  };
+  await assert.rejects(
+    f.resources.lifecycle("owner", build.id, "trash", {
+      baseRevision: 1,
+      mutationId: crypto.randomUUID(),
+      leaseToken: lease.token,
+    }),
+    { status: 409 },
+  );
+  const saved = await read("owner", build.id);
+  assert.equal(saved.revision, 1);
+  assert.equal(JSON.parse(saved.payload).level, 51);
+});
+
+test("trash blocks incoming references; restore uses a lease, exact 30-day boundary and stable replay", async (t) => {
+  const f = fixture();
+  t.after(() => f.sqlite.close());
+  const box = {
+    schemaVersion: 1,
+    revision: 0,
+    id: crypto.randomUUID(),
+    kind: "box",
+    name: "box",
+  };
+  const individual = {
+    schemaVersion: 1,
+    revision: 0,
+    id: build.id,
+    kind: "individual",
+    build,
+    memo: "",
+    boxId: box.id,
+  };
+  await f.resources.create("owner", box);
+  await f.resources.create("owner", individual);
+  const boxLease = await f.resources.lease("owner", box.id);
+  const input = (token, baseRevision = 0) => ({
+    mutationId: crypto.randomUUID(),
+    baseRevision,
+    leaseToken: token,
+  });
+  await assert.rejects(
+    f.resources.lifecycle("owner", box.id, "trash", input(boxLease.token)),
+    { status: 409 },
+  );
+  const party = {
+    ...box,
+    id: crypto.randomUUID(),
+    kind: "party",
+    rulesetId: "r",
+    dataVersion: "v",
+    engineVersion: "e",
+    slots: [individual.id, null, null, null, null, null],
+  };
+  await f.resources.create("owner", party);
+  const individualLease = await f.resources.lease("owner", individual.id);
+  await assert.rejects(
+    f.resources.lifecycle(
+      "owner",
+      individual.id,
+      "trash",
+      input(individualLease.token),
+    ),
+    { status: 409 },
+  );
+  const partyLease = await f.resources.lease("owner", party.id);
+  await f.resources.lifecycle(
+    "owner",
+    party.id,
+    "trash",
+    input(partyLease.token),
+  );
+  const trash = input(individualLease.token);
+  const result = await f.resources.lifecycle(
+    "owner",
+    individual.id,
+    "trash",
+    trash,
+  );
+  assert.equal(result.revision, 1);
+  assert.deepEqual(
+    await f.resources.lifecycle("owner", individual.id, "trash", trash),
+    result,
+  );
+  await assert.rejects(f.resources.read("owner", individual.id), {
+    status: 410,
+  });
+  assert.equal((await f.resources.list("owner", "individual")).items.length, 0);
+  await f.resources.lifecycle("owner", box.id, "trash", input(boxLease.token));
+  await assert.rejects(
+    f.resources.lifecycle(
+      "owner",
+      individual.id,
+      "restore",
+      input(individualLease.token, 1),
+    ),
+    { status: 409 },
+  );
+  await f.resources.lifecycle(
+    "owner",
+    box.id,
+    "restore",
+    input(boxLease.token, 1),
+  );
+  f.time(1000 + TRASH_MS - 1);
+  const restoreLease = await f.resources.lease("owner", individual.id);
+  const restore = input(restoreLease.token, 1);
+  assert.equal(
+    (await f.resources.lifecycle("owner", individual.id, "restore", restore))
+      .revision,
+    2,
+  );
+  assert.deepEqual(
+    await f.resources.lifecycle("owner", individual.id, "restore", restore),
+    { resourceId: individual.id, revision: 2 },
+  );
+  await f.resources.lifecycle(
+    "owner",
+    individual.id,
+    "trash",
+    input(restoreLease.token, 2),
+  );
+  f.time(1000 + TRASH_MS - 1 + TRASH_MS);
+  await assert.rejects(f.resources.lease("owner", individual.id), {
+    status: 410,
+  });
+  await assert.rejects(
+    f.resources.lifecycle(
+      "owner",
+      individual.id,
+      "restore",
+      input(restoreLease.token, 3),
+    ),
+    { status: 410 },
+  );
+  await assert.rejects(
+    f.resources.lifecycle(
+      "other",
+      individual.id,
+      "restore",
+      input(restoreLease.token, 3),
+    ),
+    { status: 404 },
+  );
+});
+
+test("resource pagination binds cursors to both owner and filter", async (t) => {
+  const f = fixture();
+  t.after(() => f.sqlite.close());
+  for (let n = 0; n < 51; n++)
+    await f.resources.create("owner", {
+      schemaVersion: 1,
+      revision: 0,
+      id: crypto.randomUUID(),
+      kind: "box",
+      name: `box ${n}`,
+    });
+  const first = await f.resources.list("owner", "box");
+  assert.equal(first.items.length, 50);
+  assert.ok(first.nextCursor);
+  const last = await f.resources.list("owner", "box", first.nextCursor);
+  assert.equal(last.items.length, 1);
+  assert.equal(last.nextCursor, null);
+  assert.equal(
+    new Set([...first.items, ...last.items].map((r) => r.resourceId)).size,
+    51,
+  );
+  await assert.rejects(
+    f.resources.list("other", "box", first.nextCursor),
+    TypeError,
+  );
+  await assert.rejects(
+    f.resources.list("owner", "party", first.nextCursor),
+    TypeError,
+  );
+});
+
+test("collection HTTP routes enforce authentication, input, lease, CAS and restore boundaries", async (t) => {
+  const f = fixture();
+  t.after(() => f.sqlite.close());
+  let owner = "owner";
+  const app = createApi(
+    f.db,
+    { origin: "https://example.test" },
+    {
+      api: { getSession: async () => (owner ? { user: { id: owner } } : null) },
+    },
+    () => 1000,
+  );
+  const request = (path, body) =>
+    app.request(`https://example.test/api/${path}`, {
+      method: body === undefined ? "GET" : "POST",
+      headers: { origin: "https://example.test" },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+  const box = {
+    schemaVersion: 1,
+    revision: 0,
+    id: crypto.randomUUID(),
+    kind: "box",
+    name: "HTTP",
+  };
+  assert.equal((await request("resources", box)).status, 201);
+  const listed = await request("resources?kind=box");
+  assert.equal(listed.status, 200);
+  assert.equal((await listed.json()).items[0].payload.name, "HTTP");
+  assert.equal((await request("resources?kind=invalid")).status, 400);
+  assert.equal((await request("resources?cursor=invalid")).status, 400);
+  const lease = await (
+    await request(`resources/${box.id}/lease`, { previousToken: null })
+  ).json();
+  const trash = {
+    baseRevision: 0,
+    mutationId: crypto.randomUUID(),
+    leaseToken: lease.token,
+  };
+  assert.equal(
+    (await request(`resources/${box.id}/trash`, { ...trash, extra: true }))
+      .status,
+    400,
+  );
+  assert.equal(
+    (
+      await request(`resources/${box.id}/trash`, {
+        ...trash,
+        leaseToken: crypto.randomUUID(),
+      })
+    ).status,
+    409,
+  );
+  assert.equal((await request(`resources/${box.id}/trash`, trash)).status, 200);
+  assert.equal((await request(`resources/${box.id}`)).status, 410);
+  const deletedState = await request(`resources/${box.id}/state`);
+  assert.equal(deletedState.status, 200);
+  assert.equal(deletedState.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await deletedState.json(), {
+    resourceId: box.id,
+    revision: 1,
+    payload: { ...box, revision: 1 },
+    deleted: true,
+  });
+  owner = "other";
+  assert.equal((await request(`resources/${box.id}/state`)).status, 404);
+  owner = "owner";
+  assert.equal(
+    (
+      await request(`resources/${box.id}/restore`, {
+        ...trash,
+        mutationId: crypto.randomUUID(),
+      })
+    ).status,
+    409,
+  );
+  assert.equal(
+    (
+      await request(`resources/${box.id}/restore`, {
+        ...trash,
+        baseRevision: 1,
+        mutationId: crypto.randomUUID(),
+      })
+    ).status,
+    200,
+  );
+  assert.equal((await request(`resources/${box.id}`)).status, 200);
+  owner = "other";
+  assert.equal((await request(`resources/${box.id}/trash`, trash)).status, 404);
+  owner = "";
+  assert.equal((await request(`resources/${box.id}/state`)).status, 401);
+  assert.equal((await request("resources")).status, 401);
+  assert.equal(
+    (await request(`resources/${box.id}/restore`, trash)).status,
+    401,
+  );
 });
 
 test("legacy build replay records the original wire request while CAS stores a current build", async () => {

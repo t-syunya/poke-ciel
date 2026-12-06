@@ -11,6 +11,10 @@ import {
   uuidSchema,
 } from "../../../packages/domain/src/index.ts";
 import {
+  CatalogError,
+  readCatalog,
+} from "../../../packages/storage/src/catalog.mjs";
+import {
   Snapshots,
   validateSyntheticMaster,
 } from "../../../packages/storage/src/snapshots.mjs";
@@ -101,6 +105,26 @@ export function createApi(
     return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
   }
   app.get("/api/me", (c) => c.json({ id: c.get("owner") }));
+  for (const path of ["/api/catalog", "/api/catalog/:dataVersion"]) {
+    app.get(path, async (c) => {
+      try {
+        return c.json(
+          await readCatalog(c.env?.DATA, c.req.param("dataVersion") ?? null),
+        );
+      } catch (cause) {
+        const status = cause instanceof CatalogError ? cause.status : 503;
+        return error(
+          c,
+          status,
+          status === 400
+            ? "invalid_input"
+            : status === 404
+              ? "not_found"
+              : "unavailable",
+        );
+      }
+    });
+  }
   app.post("/api/temporary/:battleId/sync", async (c) => {
     if (!c.env?.TEMPORARY_DB || c.env.TEMPORARY_DB === db)
       return error(c, 503, "unavailable");
@@ -266,6 +290,36 @@ export function createApi(
   app.post("/api/resources", async (c) =>
     c.json(await resources.create(c.get("owner"), await body(c)), 201),
   );
+  app.get("/api/resources", async (c) =>
+    c.json(
+      await resources.list(
+        c.get("owner"),
+        c.req.query("kind") ?? null,
+        c.req.query("cursor") ?? null,
+      ),
+    ),
+  );
+  for (const operation of ["trash", "restore"]) {
+    app.post(`/api/resources/:id/${operation}`, async (c) =>
+      c.json(
+        await resources.lifecycle(
+          c.get("owner"),
+          c.req.param("id"),
+          operation,
+          await body(c),
+        ),
+      ),
+    );
+  }
+  app.get("/api/resources/:id/state", async (c) => {
+    const row = await resources.read(c.get("owner"), c.req.param("id"), true);
+    return c.json({
+      resourceId: row.id,
+      revision: row.revision,
+      payload: JSON.parse(row.payload),
+      deleted: row.deleted_at !== null,
+    });
+  });
   app.get("/api/resources/:id", async (c) => {
     const row = await resources.read(c.get("owner"), c.req.param("id"));
     return c.json({
