@@ -12,6 +12,7 @@ dist/
 playwright-report/
 test-results/
 .cache/
+.task-tmp/
 **/.terraform/
 *.tfstate
 *.tfstate.*

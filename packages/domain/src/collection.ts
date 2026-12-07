@@ -8,7 +8,7 @@ import {
   partySchema,
   uuidSchema,
   versionsSchema,
-} from "./index";
+} from "./index.ts";
 
 /** All returned values are detached drafts. Editing them cannot mutate a
  * registered individual or a previously captured battle-start snapshot. */

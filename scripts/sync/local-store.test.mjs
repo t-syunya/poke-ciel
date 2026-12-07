@@ -8,6 +8,107 @@ import {
   sameOutboxEntry,
 } from "../../packages/sync/src/index.mjs";
 import { SyncSession } from "../../packages/sync/src/session.mjs";
+import { battleResource } from "../../tests/fixtures/battle-resource.mjs";
+
+test("reviewed trashed battle adoption installs a tombstone without queuing a restoration", async () => {
+  for (const operation of ["edit", "create", "trash", "restore"]) {
+    const battle = battleResource();
+    const entry = {
+      schemaVersion: ["create", "trash"].includes(operation) ? 2 : 3,
+      operation,
+      resourceId: battle.id,
+      mutationId: crypto.randomUUID(),
+      baseRevision: 0,
+      leaseToken: operation === "create" ? null : crypto.randomUUID(),
+      payload: battle,
+      status: "conflict",
+      attempts: 0,
+      nextAttemptAt: 0,
+    };
+    const f = transactionHarness([
+      { resourceId: battle.id, payload: battle, status: "conflict", operation },
+    ]);
+    const server = {
+      resourceId: battle.id,
+      revision: 4,
+      payload: { ...battle, revision: 4 },
+    };
+    const saving = f.store.adoptConflict(entry, server, true, null);
+    f.requests[0].result = [entry];
+    f.requests[0].onsuccess();
+    assert.ok(
+      f.calls.some(
+        ([name, method, row]) =>
+          name === "state" &&
+          method === "put" &&
+          row.status === "trashed" &&
+          JSON.stringify(row.payload) === JSON.stringify(server.payload),
+      ),
+    );
+    assert.ok(
+      f.calls.some(
+        ([name, method, id]) =>
+          name === "outbox" && method === "delete" && id === entry.mutationId,
+      ),
+    );
+    assert.equal(
+      f.calls.some(([, method]) => method === "add"),
+      false,
+    );
+    f.tx.oncomplete();
+    await saving;
+  }
+});
+
+test("cloud battle restore resumes a synced baseline and preserves pending edits", async () => {
+  const battle = battleResource();
+  const row = { resourceId: battle.id, status: "synced", payload: battle };
+  for (const states of [
+    [],
+    [row],
+    [{ ...row, payload: { ...battle, revision: 1 } }],
+  ]) {
+    const f = transactionHarness(states);
+    const saving = f.store.rememberBattle(battle);
+    f.requests[0].result = [];
+    f.requests[0].onsuccess();
+    assert.equal(
+      f.calls.some((call) => call[0] === "state" && call[1] === "put"),
+      states.length === 0,
+    );
+    f.tx.oncomplete();
+    assert.deepEqual(await saving, states[0]?.payload ?? battle);
+  }
+  for (const mode of ["pending", "trashed", "queue"]) {
+    const pending = {
+      schemaVersion: 2,
+      operation: "create",
+      resourceId: battle.id,
+      baseRevision: 0,
+      mutationId: crypto.randomUUID(),
+      leaseToken: null,
+      payload: battle,
+      status: "pending",
+      attempts: 0,
+      nextAttemptAt: 0,
+    };
+    const states =
+      mode === "queue" || mode === "pending"
+        ? [{ ...row, status: "pending", operation: "create" }]
+        : [{ ...row, status: "trashed" }];
+    const f = transactionHarness(states);
+    const saving = f.store.rememberBattle(battle);
+    f.requests[0].result =
+      mode === "queue" || mode === "pending" ? [pending] : [];
+    f.requests[0].onsuccess();
+    await assert.rejects(saving);
+    assert.equal(
+      f.calls.some((call) => call[0] === "state" && call[1] === "put"),
+      false,
+    );
+  }
+  assert.throws(() => transactionHarness().store.rememberBattle(payload));
+});
 
 const payload = JSON.parse(
   readFileSync(

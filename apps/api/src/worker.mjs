@@ -1,5 +1,6 @@
 import { getPath } from "hono/utils/url";
 import { runDatabaseBackup } from "../../../packages/database/src/backup-job.mjs";
+import { reconcileBattleRetirements } from "../../../packages/database/src/battle-retirement.mjs";
 import { TemporaryBattles } from "../../../packages/database/src/temporary.mjs";
 import { sweepTemporary } from "../../../packages/storage/src/retention.mjs";
 import { createApi, MAX_IN_FLIGHT } from "./app.mjs";
@@ -34,7 +35,29 @@ export function createWorker(apiFactory = createApi) {
         throw new Error("independent temporary binding required");
       // Actual execution time matters: delayed or retried cron events must not
       // keep expired payloads alive by using the event's original scheduled time.
-      return sweepTemporary(new TemporaryBattles(env.TEMPORARY_DB), Date.now());
+      const failures = [];
+      try {
+        await reconcileBattleRetirements(env.DB, env.TEMPORARY_DB);
+      } catch (error) {
+        failures.push(error);
+      }
+      let result;
+      try {
+        const now = Date.now();
+        result = await sweepTemporary(
+          new TemporaryBattles(env.TEMPORARY_DB),
+          now,
+          // Retirement uses at most 41 queries; one scan + eight CAS writes
+          // share the remaining nine. Tombstones preserve progress across runs.
+          { expiredAt: now, limit: 8 },
+        );
+      } catch (error) {
+        failures.push(error);
+      }
+      if (failures.length === 1) throw failures[0];
+      if (failures.length > 1)
+        throw new AggregateError(failures, "temporary cleanup failed");
+      return result;
     },
     async fetch(request, env, context) {
       const pathname = new URL(request.url).pathname;
@@ -112,7 +135,9 @@ function maintenance(env) {
 // yet. Local integration tests use createWorker/createApi directly; an env flag
 // or a claimed verification record cannot reopen this deployment boundary.
 export function createDeploymentWorker(apiFactory = createApi) {
-  const worker = createWorker(apiFactory);
+  const worker = createWorker((db, config) =>
+    apiFactory(db, { ...config, temporaryStorageEnabled: false }),
+  );
   return {
     async fetch(request, env, context) {
       const path = getPath(request);
@@ -123,7 +148,13 @@ export function createDeploymentWorker(apiFactory = createApi) {
             requestId: crypto.randomUUID(),
             retryable: false,
           },
-          { status: 503, headers: { "Cache-Control": "no-store" } },
+          {
+            status: 503,
+            headers: {
+              "Cache-Control": "no-store",
+              "X-Temporary-Disabled": "true",
+            },
+          },
         );
       return worker.fetch(request, env, context);
     },

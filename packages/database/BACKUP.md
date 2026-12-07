@@ -28,6 +28,9 @@ D1 batchの同一transactionでuser/resource_access/resources/resource_mutations
 全選択列で行を整列し、同じ所有者の冪等記録の挿入順にも依存しない。
 D1 batchの失敗結果・結果欠落は保存/復元の成功として返さない。
 session、OAuth account/token、verification、招待、リース、独立一時DBは含めない。
+終了済み対戦の作成記録もサーバー受理時刻とともに保存する。
+`0002_battle_retirement.sql` の反映済みフラグはアーカイブに含めず、復元先では
+既定値の未反映として終了処理を再実行する。終了期限は保存された受理時刻から計算する。
 構築と長期判明情報、所有者、revision、墓標、冪等記録を保持する。
 
 `restoreDatabase(bucket, generationId, quarantineDb, now)` はhash、版、期限、
@@ -40,7 +43,7 @@ session、OAuth account/token、verification、招待、リース、独立一時
 payload/冪等応答のJSONを保存・読取・清掃前に共通検査する。
 不正な復旧用世代を残して他世代を削除しない。nullable列と
 revision 0と最大安全整数は有効で、SQLiteへの隔離復元も試験する。
-resources.payloadはlongTermResourceSchema（build・個体・ボックス・パーティ）、
+resources.payloadはlongTermResourceSchema（build・個体・ボックス・パーティ・対戦）、
 resource_mutations.requestは互換mutation契約の長期payload（旧buildは検証時に移行）と
 trash/restoreの厳密な記録形式のみを許可する。応答もresourceIdとrevisionだけの成功応答に限定し、
 要求との一致を検査する。未知版・未知属性・JSON scalar・旧revealedInfoは

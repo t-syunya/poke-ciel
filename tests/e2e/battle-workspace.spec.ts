@@ -1,0 +1,867 @@
+import { expect, test } from "@playwright/test";
+import { prepareBattle } from "../../packages/domain/src/battle";
+import { individualSchema, partySchema } from "../../packages/domain/src/index";
+import raw from "../fixtures/domain/build-v1.json";
+import catalog from "../fixtures/m04-catalog.json";
+
+test("保存中も入力欄へ移動でき、直後のUndoと終了を順に実行する", async ({
+  page,
+}) => {
+  const { battle } = fixture();
+  // Delay the persistence receipt so each click overlaps the preceding save.
+  await page.addInitScript(() => {
+    const descriptor = Object.getOwnPropertyDescriptor(
+      IDBTransaction.prototype,
+      "oncomplete",
+    );
+    if (!descriptor?.set) throw new Error("Missing IDB completion setter");
+    Object.defineProperty(IDBTransaction.prototype, "oncomplete", {
+      ...descriptor,
+      set(callback: ((event: Event) => void) | null) {
+        descriptor.set?.call(
+          this,
+          callback &&
+            ((event: Event) => {
+              if (
+                this.db.name.startsWith("poke-ciel-battle-editor-v1:") &&
+                this.mode === "readwrite"
+              )
+                setTimeout(() => callback.call(this, event), 400);
+              else callback.call(this, event);
+            }),
+        );
+      },
+    });
+  });
+  await page.route("**/api/me", (route) =>
+    route.fulfill({ json: { id: "m05-input-click-e2e" } }),
+  );
+  await page.route("**/api/catalog**", (route) =>
+    route.fulfill({ status: 503, json: {} }),
+  );
+  await page.route(`**/api/resources/${battle.id}`, (route) =>
+    route.fulfill({
+      json: {
+        resourceId: battle.id,
+        revision: battle.revision,
+        payload: battle,
+      },
+    }),
+  );
+  await page.route(`**/api/resources/${battle.id}/lease`, (route) =>
+    route.fulfill({
+      json: { token: "10000000-0000-4000-8000-000000000002" },
+    }),
+  );
+  await page.route("**/api/sync", (route) => route.abort());
+  await page.goto("/");
+  const workspace = page.getByRole("region", {
+    name: "対戦ワークスペース",
+    exact: true,
+  });
+  await workspace.getByLabel("保存対戦ID", { exact: true }).fill(battle.id);
+  await workspace.getByRole("button", { name: "開く", exact: true }).click();
+  const max = workspace.getByLabel("最大HP", { exact: true });
+  const hp = workspace.getByLabel("正確HP", { exact: true });
+  const rank = workspace.getByLabel("atkランク", { exact: true });
+  await max.fill("100");
+  await hp.click();
+  await expect(hp).toBeFocused();
+  await hp.fill("75");
+  await rank.click();
+  await expect(rank).toBeFocused();
+  await rank.fill("2");
+  await workspace.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect(rank).toHaveValue("");
+  await expect(hp).toHaveValue("75");
+  await expect(max).toHaveValue("100");
+  await expect(
+    workspace.getByRole("button", { name: "端末保存を再試行", exact: true }),
+  ).toHaveCount(0);
+  await hp.fill("50");
+  await workspace
+    .getByRole("button", { name: "結果を保存して終了", exact: true })
+    .click();
+  await expect(workspace).toContainText("終了: unknown");
+  await expect(
+    workspace.getByRole("button", { name: "開く", exact: true }),
+  ).toBeEnabled();
+  await page.reload();
+  await workspace.getByLabel("保存対戦ID", { exact: true }).fill(battle.id);
+  await workspace.getByRole("button", { name: "開く", exact: true }).click();
+  await expect(workspace).toContainText("終了: unknown");
+});
+
+test("別タブで確定したHPを古い画面の定期同期が巻き戻さない", async ({
+  page,
+  context,
+}) => {
+  const { battle } = fixture();
+  let cloud = structuredClone(battle);
+  let latestAccepted = false;
+  const staleWrites: unknown[] = [];
+  await context.route("**/api/me", (route) =>
+    route.fulfill({ json: { id: "m05-multiple-tabs-e2e" } }),
+  );
+  await context.route("**/api/catalog**", (route) =>
+    route.fulfill({ status: 503, json: {} }),
+  );
+  await context.route(`**/api/resources/${battle.id}`, (route) =>
+    route.fulfill({
+      json: { resourceId: cloud.id, revision: cloud.revision, payload: cloud },
+    }),
+  );
+  await context.route(`**/api/resources/${battle.id}/lease`, (route) =>
+    route.fulfill({
+      json: { token: "10000000-0000-4000-8000-000000000002" },
+    }),
+  );
+  await context.route("**/api/sync", (route) => {
+    const input = route.request().postDataJSON();
+    if (latestAccepted && input.payload.latest?.pokemon[0]?.maxHp !== 100)
+      staleWrites.push(input.payload);
+    if (input.baseRevision !== cloud.revision)
+      return route.fulfill({ status: 409, json: { revision: cloud.revision } });
+    cloud = { ...input.payload, revision: cloud.revision + 1 };
+    latestAccepted ||= cloud.latest?.pokemon[0]?.maxHp === 100;
+    return route.fulfill({
+      json: { resourceId: cloud.id, revision: cloud.revision },
+    });
+  });
+  const other = await context.newPage();
+  try {
+    for (const tab of [page, other]) {
+      await tab.goto("/");
+      const workspace = tab.getByRole("region", {
+        name: "対戦ワークスペース",
+        exact: true,
+      });
+      await workspace.getByLabel("保存対戦ID", { exact: true }).fill(battle.id);
+      await workspace
+        .getByRole("button", { name: "開く", exact: true })
+        .click();
+      await expect(workspace.getByLabel("最大HP", { exact: true })).toHaveValue(
+        "",
+      );
+    }
+    await other
+      .getByLabel("最大HP", { exact: true })
+      .pressSequentially("100", { delay: 80 });
+    await expect(other.getByLabel("最大HP", { exact: true })).toBeFocused();
+    await expect(other.getByLabel("最大HP", { exact: true })).toHaveValue(
+      "100",
+    );
+    await other.getByLabel("最大HP", { exact: true }).blur();
+    await expect.poll(() => latestAccepted, { timeout: 20000 }).toBe(true);
+    const weather = other.getByLabel("天候", { exact: true });
+    await weather.pressSequentially("rain", { delay: 80 });
+    await expect(weather).toBeFocused();
+    await expect(weather).toHaveValue("rain");
+    await weather.blur();
+    await expect
+      .poll(() => cloud.latest?.weather, { timeout: 20000 })
+      .toBe("rain");
+    // Observe two complete 3-second workspace synchronization periods while
+    // the first tab deliberately keeps its original, stale view open.
+    await page.waitForTimeout(6500);
+    expect(staleWrites).toEqual([]);
+    expect(cloud.latest?.pokemon[0]?.maxHp).toBe(100);
+    await expect(page.getByLabel("最大HP", { exact: true })).toHaveValue("");
+    await page.reload();
+    const workspace = page.getByRole("region", {
+      name: "対戦ワークスペース",
+      exact: true,
+    });
+    await workspace.getByLabel("保存対戦ID", { exact: true }).fill(battle.id);
+    await workspace.getByRole("button", { name: "開く", exact: true }).click();
+    await expect(workspace.getByLabel("最大HP", { exact: true })).toHaveValue(
+      "100",
+    );
+  } finally {
+    await other.close();
+  }
+});
+
+test("応答消失後も再読込した同じmutationを再送し、HP編集を二重適用しない", async ({
+  page,
+}) => {
+  const { battle } = fixture();
+  let cloud = structuredClone(battle);
+  const accepted = new Map<string, number>();
+  const attempts: string[] = [];
+  let lost = false;
+  await page.route("**/api/me", (route) =>
+    route.fulfill({ json: { id: "m05-lost-response-e2e" } }),
+  );
+  await page.route("**/api/catalog**", (route) =>
+    route.fulfill({ status: 503, json: {} }),
+  );
+  await page.route(`**/api/resources/${battle.id}`, (route) =>
+    route.fulfill({
+      json: { resourceId: cloud.id, revision: cloud.revision, payload: cloud },
+    }),
+  );
+  await page.route(`**/api/resources/${battle.id}/lease`, (route) =>
+    route.fulfill({
+      json: { token: "10000000-0000-4000-8000-000000000002" },
+    }),
+  );
+  await page.route("**/api/sync", (route) => {
+    const input = route.request().postDataJSON();
+    attempts.push(input.mutationId);
+    let revision = accepted.get(input.mutationId);
+    if (revision === undefined) {
+      expect(input.baseRevision).toBe(cloud.revision);
+      cloud = { ...input.payload, revision: cloud.revision + 1 };
+      revision = cloud.revision;
+      accepted.set(input.mutationId, revision);
+    }
+    if (!lost) {
+      lost = true;
+      // The server committed, but the browser never received the receipt.
+      return route.abort();
+    }
+    return route.fulfill({
+      json: { resourceId: cloud.id, revision },
+    });
+  });
+  await page.goto("/");
+  const workspace = page.getByRole("region", {
+    name: "対戦ワークスペース",
+    exact: true,
+  });
+  const open = async () => {
+    await workspace.getByLabel("保存対戦ID", { exact: true }).fill(battle.id);
+    await workspace.getByRole("button", { name: "開く", exact: true }).click();
+    await expect(
+      workspace.getByRole("region", { name: "対戦編集", exact: true }),
+    ).toBeVisible();
+  };
+  await open();
+  await workspace.getByLabel("最大HP", { exact: true }).fill("100");
+  await workspace.getByLabel("最大HP", { exact: true }).blur();
+  await expect.poll(() => lost, { timeout: 20000 }).toBe(true);
+  await page.reload();
+  await open();
+  await expect(workspace.getByLabel("最大HP", { exact: true })).toHaveValue(
+    "100",
+  );
+  await expect
+    .poll(() => attempts.length, { timeout: 20000 })
+    .toBeGreaterThan(1);
+  await expect(workspace).toContainText("クラウド保存済み", { timeout: 20000 });
+  expect(new Set(attempts).size).toBe(1);
+  expect(accepted.size).toBe(1);
+  expect(cloud.revision).toBe(1);
+  expect(cloud.latest?.pokemon[0]?.maxHp).toBe(100);
+  expect(cloud.own).toEqual(battle.own);
+});
+
+test("構築から準備し、日本語検索・未知選出・実Worker比較・端末一覧復元を操作する", async ({
+  page,
+}) => {
+  const individual = individualSchema.parse({
+    schemaVersion: 1,
+    revision: 0,
+    kind: "individual",
+    id: raw.id,
+    build: {
+      ...raw,
+      speciesId: "alpha",
+      abilityId: "pressure",
+      itemId: null,
+      natureId: "hardy",
+      level: 50,
+      moves: ["tackle"],
+      statPoints: { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
+    },
+    boxId: null,
+    memo: "原本",
+  });
+  const party = partySchema.parse({
+    schemaVersion: 1,
+    revision: 0,
+    kind: "party",
+    id: crypto.randomUUID(),
+    name: "選出試験の構築",
+    rulesetId: "synthetic",
+    dataVersion: catalog.dataVersion,
+    engineVersion: "m02-v2",
+    slots: [individual.id, null, null, null, null, null],
+  });
+  await page.route("**/api/me", (route) =>
+    route.fulfill({ json: { id: "m05-preparation-e2e" } }),
+  );
+  await page.route("**/api/catalog**", (route) =>
+    route.fulfill({ json: catalog }),
+  );
+  await page.route("**/api/resources?*", (route) =>
+    route.fulfill({
+      json: {
+        items: [{ resourceId: party.id, revision: 0, payload: party }],
+        nextCursor: null,
+      },
+    }),
+  );
+  for (const resource of [party, individual]) {
+    await page.route(`**/api/resources/${resource.id}`, (route) =>
+      route.fulfill({
+        json: {
+          resourceId: resource.id,
+          revision: resource.revision,
+          payload: resource,
+        },
+      }),
+    );
+  }
+  await page.route("**/api/resources", async (route) => {
+    const payload = route.request().postDataJSON();
+    await page.route(`**/api/resources/${payload.id}`, (readRoute) =>
+      readRoute.fulfill({
+        json: { resourceId: payload.id, revision: payload.revision, payload },
+      }),
+    );
+    await route.fulfill({
+      status: 201,
+      json: { resourceId: payload.id, revision: payload.revision },
+    });
+  });
+  // Keep cloud requests pending: all edits and the reload must use actual IDB.
+  await page.route("**/api/sync", (route) =>
+    route.fulfill({ status: 503, json: {} }),
+  );
+  await page.goto("/");
+  const workspace = page.getByRole("region", {
+    name: "対戦ワークスペース",
+    exact: true,
+  });
+  await workspace
+    .getByRole("button", { name: "構築一覧を更新", exact: true })
+    .click();
+  await workspace
+    .getByRole("combobox", { name: "保存済み構築", exact: true })
+    .selectOption(party.id);
+  await workspace.getByRole("button", { name: "開く", exact: true }).click();
+  const opponent = workspace.getByRole("region", {
+    name: "相手の6枠",
+    exact: true,
+  });
+  await opponent.getByLabel("相手枠1を検索", { exact: true }).fill("試験乙");
+  await opponent.getByLabel("相手枠1を検索", { exact: true }).press("Enter");
+  await expect(
+    opponent.getByRole("combobox", { name: "相手枠1", exact: true }).first(),
+  ).toHaveValue("beta");
+  await expect(
+    opponent.getByRole("combobox", { name: "選出", exact: true }).first(),
+  ).toHaveValue("unknown");
+  const targets = workspace.getByRole("region", {
+    name: "計算対象",
+    exact: true,
+  });
+  await targets.getByRole("button", { name: "1: 試験甲", exact: true }).click();
+  await targets.getByRole("button", { name: "1: 試験乙", exact: true }).click();
+  await targets
+    .getByLabel("相手の全習得技を展開（未対応技も表示）", { exact: true })
+    .check();
+  const actual = targets.getByRole("region", {
+    name: "実際の状態で計算",
+    exact: true,
+  });
+  await expect(actual.locator("tbody tr")).toHaveCount(6);
+  await expect(
+    actual.locator("tbody tr").first().locator("td").last(),
+  ).toHaveText(/\d+–\d+/);
+  await expect(
+    opponent.getByRole("combobox", { name: "選出", exact: true }).first(),
+  ).toHaveValue("unknown");
+  const points = targets.getByRole("spinbutton", { name: "atk配分" });
+  await points.fill("10");
+  const revealedMove = opponent.getByRole("combobox", {
+    name: "枠1の判明技1",
+  });
+  await revealedMove.selectOption({ index: 1 });
+  await expect(points).toHaveValue("10");
+  await expect(
+    targets.getByLabel("相手の全習得技を展開（未対応技も表示）", {
+      exact: true,
+    }),
+  ).toBeChecked();
+  const states = workspace.getByRole("region", {
+    name: "実際と仮想の手動状態",
+    exact: true,
+  });
+  await states
+    .getByRole("combobox", { name: "現在の特性", exact: true })
+    .first()
+    .selectOption("pressure");
+  await states
+    .getByRole("combobox", { name: "現在の持ち物", exact: true })
+    .first()
+    .selectOption("choiceband");
+  await workspace
+    .getByRole("button", { name: "実際から仮想を作成", exact: true })
+    .click();
+  const virtual = targets.getByRole("region", {
+    name: "仮想の状態で計算",
+    exact: true,
+  });
+  await expect(
+    virtual.locator("tbody tr").first().locator("td").last(),
+  ).toHaveText(/\d+–\d+/);
+  await states
+    .getByRole("combobox", { name: "現在の特性", exact: true })
+    .nth(2)
+    .selectOption("");
+  await states
+    .getByRole("button", { name: "現在の持ち物をなしにする", exact: true })
+    .nth(2)
+    .click();
+  await expect(
+    states.getByRole("combobox", { name: "現在の持ち物", exact: true }).first(),
+  ).toHaveValue("choiceband");
+  await expect(
+    states.getByRole("combobox", { name: "現在の持ち物", exact: true }).nth(2),
+  ).toHaveValue("");
+  await page.reload();
+  await workspace
+    .getByRole("button", { name: "端末の保存対戦を表示", exact: true })
+    .click();
+  const saved = workspace.getByRole("combobox", {
+    name: "端末の保存対戦",
+    exact: true,
+  });
+  const battleId = await saved.locator("option").nth(1).getAttribute("value");
+  expect(battleId).toBeTruthy();
+  await saved.selectOption(battleId as string);
+  await workspace.getByRole("button", { name: "開く", exact: true }).click();
+  await expect(
+    opponent.getByRole("combobox", { name: "相手枠1", exact: true }).first(),
+  ).toHaveValue("beta");
+  await expect(
+    opponent.getByRole("combobox", { name: "選出", exact: true }).first(),
+  ).toHaveValue("unknown");
+  await expect(
+    workspace.getByRole("button", { name: "仮想を閉じる", exact: true }),
+  ).toBeEnabled();
+  await expect(
+    states.getByRole("combobox", { name: "現在の特性", exact: true }).first(),
+  ).toHaveValue("pressure");
+  await expect(
+    states.getByRole("combobox", { name: "現在の特性", exact: true }).nth(2),
+  ).toHaveValue("");
+  await expect(
+    states.getByRole("combobox", { name: "現在の持ち物", exact: true }).first(),
+  ).toHaveValue("choiceband");
+  await expect(
+    states
+      .getByRole("combobox", { name: "現在の持ち物", exact: true })
+      .nth(2)
+      .locator("option:checked"),
+  ).toHaveText("なし");
+  await workspace
+    .getByRole("button", { name: "対戦開始", exact: true })
+    .click();
+  await expect(
+    workspace.getByRole("button", { name: "対戦開始", exact: true }),
+  ).toBeDisabled();
+});
+
+test("競合後の最新編集を明示再送し、端末のUndoを保持する", async ({ page }) => {
+  const { battle } = fixture();
+  let cloud = structuredClone(battle);
+  let conflict = true;
+  const mutations: string[] = [];
+  await page.route("**/api/me", (route) =>
+    route.fulfill({ json: { id: "m05-conflict-e2e" } }),
+  );
+  await page.route("**/api/catalog**", (route) =>
+    route.fulfill({ status: 503, json: {} }),
+  );
+  await page.route(`**/api/resources/${battle.id}`, (route) =>
+    route.fulfill({
+      json: { resourceId: cloud.id, revision: cloud.revision, payload: cloud },
+    }),
+  );
+  await page.route(`**/api/resources/${battle.id}/lease`, (route) =>
+    route.fulfill({
+      json: { token: "10000000-0000-4000-8000-000000000002" },
+    }),
+  );
+  await page.route("**/api/sync", (route) => {
+    const input = route.request().postDataJSON();
+    mutations.push(input.mutationId);
+    if (conflict) {
+      cloud = { ...cloud, revision: 1 };
+      return route.fulfill({ status: 409, json: { revision: 1 } });
+    }
+    expect(input.baseRevision).toBe(cloud.revision);
+    expect(input.payload.own).toEqual(battle.own);
+    cloud = { ...input.payload, revision: cloud.revision + 1 };
+    return route.fulfill({
+      json: { resourceId: cloud.id, revision: cloud.revision },
+    });
+  });
+  await page.goto("/");
+  const workspace = page.getByRole("region", {
+    name: "対戦ワークスペース",
+    exact: true,
+  });
+  await workspace.getByLabel("保存対戦ID", { exact: true }).fill(battle.id);
+  await workspace.getByRole("button", { name: "開く", exact: true }).click();
+  const states = workspace.getByRole("region", {
+    name: "実際と仮想の手動状態",
+    exact: true,
+  });
+  await states.getByLabel("最大HP", { exact: true }).fill("100");
+  await states.getByLabel("最大HP", { exact: true }).blur();
+  await expect.poll(() => mutations.length).toBeGreaterThan(0);
+  await expect(workspace).toContainText("クラウド同期を停止しました", {
+    timeout: 20000,
+  });
+  // This edit is newer than the rejected mutation.
+  await states.getByLabel("正確HP", { exact: true }).fill("25");
+  await states.getByLabel("正確HP", { exact: true }).blur();
+  await expect(workspace).toContainText("端末に保存しました");
+  await workspace
+    .getByRole("button", { name: "この対戦の最新版と比較", exact: true })
+    .click();
+  await expect(
+    workspace.getByRole("region", { name: "再送する端末の対戦" }),
+  ).toContainText('"value": 25');
+  conflict = false;
+  await workspace
+    .getByRole("button", { name: "確認した端末の最新編集を再送", exact: true })
+    .click();
+  await expect
+    .poll(() => cloud.latest?.pokemon[0]?.state.currentHp, { timeout: 20000 })
+    .toMatchObject({ kind: "exact", value: 25 });
+  expect(new Set(mutations).size).toBeGreaterThan(1);
+  await workspace.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect(states.getByLabel("正確HP", { exact: true })).toHaveValue("");
+});
+
+test("ゴミ箱の版を明示採用して同期を止め、端末の編集をUndoから復元する", async ({
+  page,
+}) => {
+  const { battle } = fixture();
+  let deleted = false;
+  let writes = 0;
+  const server = { ...battle, revision: 1 };
+  await page.route("**/api/me", (route) =>
+    route.fulfill({ json: { id: "m05-deleted-adoption-e2e" } }),
+  );
+  await page.route("**/api/catalog**", (route) =>
+    route.fulfill({ status: 503, json: {} }),
+  );
+  await page.route(`**/api/resources/${battle.id}`, (route) =>
+    route.fulfill(
+      deleted
+        ? { status: 410, json: {} }
+        : {
+            json: { resourceId: battle.id, revision: 0, payload: battle },
+          },
+    ),
+  );
+  await page.route(`**/api/resources/${battle.id}/state`, (route) =>
+    route.fulfill({
+      json: {
+        resourceId: battle.id,
+        revision: 1,
+        payload: server,
+        deleted: true,
+      },
+    }),
+  );
+  await page.route(`**/api/resources/${battle.id}/lease`, (route) =>
+    route.fulfill({
+      json: { token: "10000000-0000-4000-8000-000000000002" },
+    }),
+  );
+  await page.route("**/api/sync", (route) => {
+    writes++;
+    deleted = true;
+    return route.fulfill({ status: 410, json: {} });
+  });
+  await page.goto("/");
+  const workspace = page.getByRole("region", {
+    name: "対戦ワークスペース",
+    exact: true,
+  });
+  await workspace.getByLabel("保存対戦ID", { exact: true }).fill(battle.id);
+  await workspace.getByRole("button", { name: "開く", exact: true }).click();
+  await workspace.getByLabel("最大HP", { exact: true }).fill("100");
+  await workspace.getByLabel("最大HP", { exact: true }).blur();
+  await expect(workspace).toContainText("クラウド同期を停止しました", {
+    timeout: 20000,
+  });
+  await workspace
+    .getByRole("button", { name: "この対戦の最新版と比較", exact: true })
+    .click();
+  await expect(
+    workspace.getByRole("button", {
+      name: "確認した端末の最新編集を再送",
+      exact: true,
+    }),
+  ).toBeDisabled();
+  await workspace
+    .getByRole("button", { name: "確認したサーバー版を採用", exact: true })
+    .click();
+  await expect(workspace).toContainText(
+    "確認したゴミ箱の版を端末へ保存しました",
+  );
+  await expect(workspace.getByLabel("最大HP", { exact: true })).toHaveValue("");
+  await workspace.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect(workspace.getByLabel("最大HP", { exact: true })).toHaveValue(
+    "100",
+  );
+  const attempts = writes;
+  await page.reload();
+  await workspace.getByLabel("保存対戦ID", { exact: true }).fill(battle.id);
+  await workspace.getByRole("button", { name: "開く", exact: true }).click();
+  await expect(workspace.getByLabel("最大HP", { exact: true })).toHaveValue(
+    "100",
+  );
+  await page.waitForTimeout(6500);
+  expect(writes).toBe(attempts);
+  expect(deleted).toBe(true);
+});
+
+test("消失した対戦を別IDへ復旧し、再読込しても元IDを再作成しない", async ({
+  page,
+}) => {
+  const { battle } = fixture();
+  let missing = false;
+  let originalWrites = 0;
+  const created: (typeof battle)[] = [];
+  await page.route("**/api/me", (route) =>
+    route.fulfill({ json: { id: "m05-recovery-e2e" } }),
+  );
+  await page.route("**/api/catalog**", (route) =>
+    route.fulfill({ status: 503, json: {} }),
+  );
+  await page.route(`**/api/resources/${battle.id}`, (route) =>
+    route.fulfill(
+      missing
+        ? { status: 404, json: {} }
+        : {
+            json: {
+              resourceId: battle.id,
+              revision: battle.revision,
+              payload: battle,
+            },
+          },
+    ),
+  );
+  await page.route(`**/api/resources/${battle.id}/state`, (route) =>
+    route.fulfill({ status: 404, json: {} }),
+  );
+  await page.route(`**/api/resources/${battle.id}/lease`, (route) =>
+    route.fulfill({ json: { token: "10000000-0000-4000-8000-000000000002" } }),
+  );
+  await page.route("**/api/sync", (route) => {
+    originalWrites++;
+    missing = true;
+    return route.fulfill({ status: 410, json: {} });
+  });
+  await page.route("**/api/resources", (route) => {
+    if (route.request().method() !== "POST")
+      return route.fulfill({ json: { items: [], nextCursor: null } });
+    const payload = route.request().postDataJSON();
+    created.push(payload);
+    return route.fulfill({
+      status: 201,
+      json: { resourceId: payload.id, revision: 0 },
+    });
+  });
+  await page.goto("/");
+  const workspace = page.getByRole("region", {
+    name: "対戦ワークスペース",
+    exact: true,
+  });
+  await workspace.getByLabel("保存対戦ID", { exact: true }).fill(battle.id);
+  await workspace.getByRole("button", { name: "開く", exact: true }).click();
+  await workspace.getByLabel("最大HP", { exact: true }).fill("100");
+  await workspace.getByLabel("最大HP", { exact: true }).blur();
+  await expect(workspace).toContainText("クラウド同期を停止しました", {
+    timeout: 20000,
+  });
+  await workspace
+    .getByRole("button", { name: "この対戦の最新版と比較", exact: true })
+    .click();
+  await workspace
+    .getByRole("button", {
+      name: "確認した端末の編集を別IDに復旧",
+      exact: true,
+    })
+    .click();
+  await expect(workspace).toContainText("端末の編集を別IDに復旧しました");
+  await expect.poll(() => created.length, { timeout: 20000 }).toBe(1);
+  const copy = created[0];
+  expect(copy?.id).not.toBe(battle.id);
+  expect(copy?.latest?.pokemon[0]?.maxHp).toBe(100);
+  expect(copy?.own).toEqual(battle.own);
+  const writes = originalWrites;
+  await page.reload();
+  await workspace.getByLabel("保存対戦ID", { exact: true }).fill(battle.id);
+  await workspace.getByRole("button", { name: "開く", exact: true }).click();
+  await expect(workspace).toContainText("この端末記録は読み取り専用");
+  await expect(workspace.getByLabel("最大HP", { exact: true })).toBeDisabled();
+  await page.waitForTimeout(6500);
+  expect(originalWrites).toBe(writes);
+  expect(created).toHaveLength(1);
+});
+
+function fixture() {
+  const versions = {
+    rulesetId: "test",
+    dataVersion: "test",
+    engineVersion: "m02-v2",
+  };
+  const individual = individualSchema.parse({
+    schemaVersion: 1,
+    revision: 0,
+    kind: "individual",
+    id: raw.id,
+    build: raw,
+    boxId: null,
+    memo: "原本",
+  });
+  const party = partySchema.parse({
+    schemaVersion: 1,
+    revision: 0,
+    kind: "party",
+    id: crypto.randomUUID(),
+    name: "対戦試験",
+    ...versions,
+    slots: [raw.id, null, null, null, null, null],
+  });
+  const battle = prepareBattle(
+    party,
+    [individual],
+    versions,
+    () => ({ status: "legal", reasons: [] }),
+    {
+      id: crypto.randomUUID(),
+      startedAt: "2026-12-06T00:00:00.000Z",
+      nextPokemonId: () => crypto.randomUUID(),
+    },
+  );
+  return { battle, individual };
+}
+
+test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・終了する", async ({
+  page,
+}) => {
+  const { battle, individual } = fixture();
+  let cloud = structuredClone(battle);
+  let connected = true;
+  const sent: (typeof battle)[] = [];
+  await page.route("**/api/me", (route) =>
+    connected
+      ? route.fulfill({ json: { id: "m05-editor-e2e" } })
+      : route.abort(),
+  );
+  await page.route("**/api/catalog**", (route) =>
+    route.fulfill({ status: 503, json: {} }),
+  );
+  await page.route(`**/api/resources/${battle.id}`, (route) =>
+    route.fulfill({
+      json: { resourceId: cloud.id, revision: cloud.revision, payload: cloud },
+    }),
+  );
+  await page.route(`**/api/resources/${battle.id}/lease`, (route) =>
+    route.fulfill({
+      json: { token: "10000000-0000-4000-8000-000000000002" },
+    }),
+  );
+  await page.route(`**/api/temporary/${battle.id}`, (route) =>
+    route.fulfill({ status: 404 }),
+  );
+  await page.route("**/api/sync", (route) => {
+    const input = route.request().postDataJSON();
+    expect(input.resourceId).toBe(battle.id);
+    expect(input.baseRevision).toBe(cloud.revision);
+    expect(input.payload.own[0].startBuild).toEqual(battle.own[0]?.startBuild);
+    cloud = { ...input.payload, revision: cloud.revision + 1 };
+    sent.push(structuredClone(cloud));
+    return route.fulfill({
+      json: { resourceId: cloud.id, revision: cloud.revision },
+    });
+  });
+  await page.goto("/");
+  const workspace = page.getByRole("region", {
+    name: "対戦ワークスペース",
+    exact: true,
+  });
+  const open = async () => {
+    await workspace.getByLabel("保存対戦ID", { exact: true }).fill(battle.id);
+    await workspace.getByRole("button", { name: "開く", exact: true }).click();
+    await expect(
+      workspace.getByRole("region", { name: "対戦編集", exact: true }),
+    ).toBeVisible();
+  };
+  await open();
+  const states = workspace.getByRole("region", {
+    name: "実際と仮想の手動状態",
+    exact: true,
+  });
+  await states.getByLabel("最大HP", { exact: true }).fill("100");
+  await states.getByLabel("最大HP", { exact: true }).blur();
+  await expect(workspace).toContainText("端末に保存しました");
+  await states.getByLabel("正確HP", { exact: true }).fill("75");
+  await states.getByLabel("正確HP", { exact: true }).blur();
+  await expect(states.getByLabel("HPゲージ", { exact: true })).toHaveValue(
+    "75",
+  );
+  await expect
+    .poll(() => cloud.latest?.pokemon[0]?.state.currentHp)
+    .toMatchObject({ kind: "exact", value: 75 });
+  connected = false;
+  await workspace
+    .getByRole("button", { name: "実際から仮想を作成", exact: true })
+    .click();
+  await expect(states.getByLabel("正確HP", { exact: true })).toHaveCount(2);
+  await states.getByLabel("正確HP", { exact: true }).nth(1).fill("0");
+  await states.getByLabel("正確HP", { exact: true }).nth(1).blur();
+  await expect(
+    states.getByLabel("正確HP", { exact: true }).first(),
+  ).toHaveValue("75");
+  await page.reload();
+  connected = true;
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await open();
+  await expect(
+    states.getByLabel("正確HP", { exact: true }).first(),
+  ).toHaveValue("75");
+  await expect(states.getByLabel("正確HP", { exact: true }).nth(1)).toHaveValue(
+    "0",
+  );
+  await workspace.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect(
+    states.getByLabel("正確HP", { exact: true }).first(),
+  ).toHaveValue("");
+  await workspace.getByRole("button", { name: "Redo", exact: true }).click();
+  await expect(
+    states.getByLabel("正確HP", { exact: true }).first(),
+  ).toHaveValue("75");
+  await workspace
+    .getByRole("combobox", { name: "勝敗", exact: true })
+    .selectOption("win");
+  await workspace.getByLabel("理由", { exact: true }).fill("手動で終了");
+  await workspace
+    .getByRole("button", { name: "結果を保存して終了", exact: true })
+    .click();
+  await expect.poll(() => cloud.status, { timeout: 20000 }).toBe("finished");
+  expect(cloud.latest).toBeNull();
+  expect(cloud.result).toMatchObject({ outcome: "win", reason: "手動で終了" });
+  expect(
+    sent.every((value) => !("virtual" in value) && !("undo" in value)),
+  ).toBe(true);
+  expect(individual.build).toEqual(raw);
+  await page.reload();
+  await open();
+  await expect(
+    workspace.getByRole("button", { name: "Undo", exact: true }),
+  ).toHaveCount(0);
+  await expect(workspace).toContainText("終了: win");
+});

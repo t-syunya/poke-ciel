@@ -1,23 +1,42 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  type BattleOperationComparison,
   type BuildDraft,
   type CollectionOperationComparison,
   type ConflictComparison,
+  type ResourceOperationComparison,
   type SyncStatus as Status,
   SyncSession,
 } from "../../../packages/sync/src/session.mjs";
 import { AuthControls } from "./AuthControls";
+import { BattleWorkspace } from "./BattleWorkspace";
+import { openBattleLocal } from "./battleLocal";
+import { recoverSavedBattles } from "./battleSync";
 import { CollectionFields, CollectionManager } from "./CollectionManager";
 import { DiscardTemporaryPending } from "./DiscardTemporaryPending";
 import { FreeCalculation } from "./FreeCalculation";
 import { TemporaryInfo } from "./TemporaryInfo";
+
+function isBattleOperation(
+  operation: ResourceOperationComparison,
+): operation is BattleOperationComparison {
+  return operation.local.kind === "battle";
+}
+
+function BattleConflictNotice() {
+  return (
+    <p role="alert">
+      対戦の競合内容は保持しています。対戦ワークスペースで同じ対戦を開き、「この対戦の最新版と比較」から端末の最新編集の再送、または同じ開始時コピーのサーバー版採用を選べます。ゴミ箱の版を採用すると同期を停止します。開始時コピーが異なる作成競合やサーバー版消失時には、端末の編集を別IDに復旧できます。元の端末記録は読み取り専用で保持し、元IDの同期を停止します。
+    </p>
+  );
+}
 
 function CreateConflict({
   operation,
   disabled,
   resolve,
 }: {
-  operation: CollectionOperationComparison;
+  operation: ResourceOperationComparison;
   disabled: boolean;
   resolve: (input: unknown) => Promise<void>;
 }) {
@@ -25,28 +44,36 @@ function CreateConflict({
   const [confirmed, setConfirmed] = useState(false);
   return (
     <fieldset disabled={disabled}>
-      <legend>新規作成の修正</legend>
+      <legend>
+        {value.kind === "battle" ? "開始要求の確認" : "新規作成の修正"}
+      </legend>
       <p>
-        {operation.server
-          ? "同じIDの内容が存在します。保存した入力を修正し、別IDで作成できます。"
-          : "作成先を確認できません。所属ボックスや参照先のIDを確認・修正してください。"}
+        {value.kind === "battle"
+          ? "開始コピーは保存されていません。内容を確認して要求を取り下げ、構築の最新版から開始し直せます。"
+          : operation.server
+            ? "同じIDの内容が存在します。保存した入力を修正し、別IDで作成できます。"
+            : "作成先を確認できません。所属ボックスや参照先のIDを確認・修正してください。"}
       </p>
-      <CollectionFields value={value} change={setValue} />
-      <button
-        type="button"
-        onClick={() => {
-          const id = operation.server ? crypto.randomUUID() : value.id;
-          void resolve({
-            ...value,
-            id,
-            ...(value.kind === "individual"
-              ? { build: { ...value.build, id } }
-              : {}),
-          });
-        }}
-      >
-        修正した内容を再作成
-      </button>
+      {value.kind !== "battle" && (
+        <CollectionFields value={value} change={setValue} />
+      )}
+      {value.kind !== "battle" && (
+        <button
+          type="button"
+          onClick={() => {
+            const id = operation.server ? crypto.randomUUID() : value.id;
+            void resolve({
+              ...value,
+              id,
+              ...(value.kind === "individual"
+                ? { build: { ...value.build, id } }
+                : {}),
+            });
+          }}
+        >
+          修正した内容を再作成
+        </button>
+      )}
       <label>
         <input
           type="checkbox"
@@ -102,6 +129,8 @@ function ConflictResolution({
       );
     }
   }
+  if ((comparison.local as { kind?: string }).kind === "battle")
+    return <BattleConflictNotice />;
   return (
     <fieldset disabled={disabled}>
       <legend>比較した競合の解消</legend>
@@ -164,10 +193,18 @@ export function SyncStatus({
   onUpdateSafety: (safe: boolean) => void;
   onBattleState: (id: string, active: boolean) => void;
 }) {
+  const onWorkspaceBattleState = useCallback(
+    (id: string, active: boolean) => onBattleState(`workspace:${id}`, active),
+    [onBattleState],
+  );
+  const onTemporaryBattleState = useCallback(
+    (id: string, active: boolean) => onBattleState(`temporary:${id}`, active),
+    [onBattleState],
+  );
   const [state, setState] = useState<Status>({ status: "offline" });
   const [authenticated, setAuthenticated] = useState(false);
   const [comparisons, setComparisons] = useState<ConflictComparison[]>([]);
-  const [operations, setOperations] = useState<CollectionOperationComparison[]>(
+  const [operations, setOperations] = useState<ResourceOperationComparison[]>(
     [],
   );
   const [error, setError] = useState("");
@@ -177,6 +214,16 @@ export function SyncStatus({
   const editing = useRef(false);
   const temporaryEditing = useRef(false);
   const collectionEditing = useRef(false);
+  const battleEditing = useRef(false);
+  const battleRecovering = useRef(true);
+  const [battleRecoveryMessage, setBattleRecoveryMessage] = useState("");
+  const onBattleEditing = useCallback(
+    (value: boolean) => {
+      battleEditing.current = value;
+      if (value) onUpdateSafety(false);
+    },
+    [onUpdateSafety],
+  );
   const calculationUnsaved = useRef(false);
   const onCalculationUnsaved = useCallback(
     (value: boolean) => {
@@ -214,6 +261,8 @@ export function SyncStatus({
         setState(value);
         if (value.status === "ready") setAuthenticated(true);
         if (value.status === "signed_out") {
+          battleRecovering.current = true;
+          setBattleRecoveryMessage("");
           setAuthenticated(false);
           setResolving(false);
           setError("");
@@ -231,14 +280,51 @@ export function SyncStatus({
             value.blocked === 0 &&
             !editing.current &&
             !collectionEditing.current &&
+            !battleEditing.current &&
+            !battleRecovering.current &&
             !calculationUnsaved.current &&
             !temporaryEditing.current,
         );
       },
     });
     current.current = session;
-    const tick = () => {
-      if (!loggedOut.current) void session.tick();
+    let recovering = false;
+    const tick = async () => {
+      if (loggedOut.current || recovering) return;
+      recovering = true;
+      battleRecovering.current = true;
+      onUpdateSafety(false);
+      try {
+        await session.tick();
+        const owner = session.owner;
+        if (!owner || !active || loggedOut.current) return;
+        const local = await openBattleLocal(owner);
+        try {
+          if (!active || loggedOut.current || session.owner !== owner) return;
+          const result = await recoverSavedBattles(
+            session,
+            local,
+            () => active && !loggedOut.current,
+          );
+          if (!active || loggedOut.current || session.owner !== owner) return;
+          battleRecovering.current = result.unsynced;
+          setBattleRecoveryMessage(
+            result.unsynced
+              ? "対戦の端末編集・終了処理に送信待ちまたは競合があります。内容は保持しています。"
+              : "",
+          );
+          await session.tick();
+        } finally {
+          local.close();
+        }
+      } catch {
+        if (active && !loggedOut.current)
+          setBattleRecoveryMessage(
+            "対戦の保存・終了処理を確認できません。端末の内容を保持し、再接続時に再試行します。",
+          );
+      } finally {
+        recovering = false;
+      }
     };
     const channel =
       typeof BroadcastChannel === "undefined"
@@ -250,13 +336,14 @@ export function SyncStatus({
         loggedOut.current = true;
         session.hide();
       };
-    window.addEventListener("online", tick);
-    const timer = window.setInterval(tick, 5000);
-    tick();
+    const triggerTick = () => void tick();
+    window.addEventListener("online", triggerTick);
+    const timer = window.setInterval(triggerTick, 5000);
+    triggerTick();
     return () => {
       active = false;
       window.clearInterval(timer);
-      window.removeEventListener("online", tick);
+      window.removeEventListener("online", triggerTick);
       channel?.close();
       broadcast.current = null;
       current.current = null;
@@ -285,6 +372,16 @@ export function SyncStatus({
           onEditing={onCollectionEditing}
         />
       )}
+      {authenticated && current.current?.owner && (
+        <BattleWorkspace
+          key={current.current.owner}
+          session={current.current}
+          owner={current.current.owner}
+          onEditing={onBattleEditing}
+          onBattleState={onWorkspaceBattleState}
+        />
+      )}
+      {battleRecoveryMessage && <output>{battleRecoveryMessage}</output>}
       {state.status === "signed_out" ? (
         <p>同期には承認済みアカウントでのログインが必要です。</p>
       ) : state.status === "offline" ? (
@@ -412,7 +509,16 @@ export function SyncStatus({
                   ）。削除状態や復元期限の判定はサーバーが行います。
                 </p>
               )}
-              {operation.operation === "create" ? (
+              {isBattleOperation(operation) &&
+              !(
+                operation.operation === "create" &&
+                !operation.server &&
+                operation.httpStatus === 404 &&
+                operation.local.revision === 0 &&
+                operation.local.status === "preparing"
+              ) ? (
+                <BattleConflictNotice />
+              ) : operation.operation === "create" ? (
                 <CreateConflict
                   operation={operation}
                   disabled={resolving}
@@ -448,6 +554,7 @@ export function SyncStatus({
                     setResolving(true);
                     setError("");
                     try {
+                      if (isBattleOperation(operation)) return;
                       await current.current?.retryCollectionOperation(
                         operation,
                       );
@@ -466,21 +573,22 @@ export function SyncStatus({
                     : "確認した削除状態の版で復元を再試行する"}
                 </button>
               )}
-              {operation.operation !== "create" && (
-                <ConflictResolution
-                  comparison={operation}
-                  disabled={resolving}
-                  adopt={async (input) => {
-                    setResolving(true);
-                    try {
-                      await current.current?.adoptConflict(operation, input);
-                      setOperations([]);
-                    } finally {
-                      setResolving(false);
-                    }
-                  }}
-                />
-              )}
+              {!isBattleOperation(operation) &&
+                operation.operation !== "create" && (
+                  <ConflictResolution
+                    comparison={operation}
+                    disabled={resolving}
+                    adopt={async (input) => {
+                      setResolving(true);
+                      try {
+                        await current.current?.adoptConflict(operation, input);
+                        setOperations([]);
+                      } finally {
+                        setResolving(false);
+                      }
+                    }}
+                  />
+                )}
             </div>
           ))}
           {!!state.blocked && (
@@ -500,7 +608,7 @@ export function SyncStatus({
           available={state.status === "ready"}
           session={current.current}
           onEditing={onTemporaryEditing}
-          onBattleState={onBattleState}
+          onBattleState={onTemporaryBattleState}
         />
       )}
       {state.status === "ready" && (

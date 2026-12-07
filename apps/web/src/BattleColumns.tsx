@@ -1,0 +1,67 @@
+import { type ReactNode, useEffect, useState } from "react";
+import {
+  type BattleLayout,
+  parseBattleLayout,
+  readBattleLayout,
+  saveBattleLayout,
+} from "./battleLayout";
+
+export function BattleColumns({ children }: { children: ReactNode }) {
+  const [layout, setLayout] = useState<BattleLayout>({ own: 25, opponent: 25 });
+  const [message, setMessage] = useState("");
+  useEffect(() => {
+    try {
+      setLayout(readBattleLayout(window.localStorage));
+    } catch {
+      setMessage("幅の設定を読み込めません。初期値を使います。");
+    }
+  }, []);
+  function resize(side: keyof BattleLayout, width: number) {
+    try {
+      const next = parseBattleLayout({ ...layout, [side]: width });
+      setLayout(next);
+      try {
+        saveBattleLayout(window.localStorage, next);
+        setMessage("");
+      } catch {
+        setMessage("幅は変更しましたが、端末への設定保存に失敗しました。");
+      }
+    } catch {
+      setMessage("中央の幅を40%以上確保してください。");
+    }
+  }
+  return (
+    <>
+      <fieldset>
+        <legend>カラム幅</legend>
+        {(["own", "opponent"] as const).map((side) => (
+          <label key={side}>
+            {side === "own" ? "自分" : "相手"}（{layout[side]}%）
+            <input
+              type="range"
+              aria-label={`${side === "own" ? "自分" : "相手"}のカラム幅`}
+              min={15}
+              max={Math.min(
+                35,
+                60 - layout[side === "own" ? "opponent" : "own"],
+              )}
+              step={1}
+              value={layout[side]}
+              onChange={(e) => resize(side, Number(e.target.value))}
+            />
+          </label>
+        ))}
+        {message && <output>{message}</output>}
+      </fieldset>
+      <div
+        style={{
+          display: "grid",
+          gridTemplateColumns: `${layout.own}fr ${100 - layout.own - layout.opponent}fr ${layout.opponent}fr`,
+          gap: "1rem",
+        }}
+      >
+        {children}
+      </div>
+    </>
+  );
+}

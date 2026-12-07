@@ -4,6 +4,7 @@
     "includes": [
       "**",
       "!**/.cache",
+      "!.task-tmp",
       "!**/dist",
       "!**/coverage",
       "!**/playwright-report",

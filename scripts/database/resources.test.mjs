@@ -11,6 +11,10 @@ import deployedWorker, {
   createWorker,
 } from "../../apps/api/src/worker.mjs";
 import {
+  reconcileBattleRetirement,
+  reconcileBattleRetirements,
+} from "../../packages/database/src/battle-retirement.mjs";
+import {
   approveInitialAdmin,
   inviteInitialAdmin,
 } from "../../packages/database/src/bootstrap.mjs";
@@ -19,12 +23,24 @@ import {
   Resources,
   TRASH_MS,
 } from "../../packages/database/src/resources.mjs";
+import { TemporaryBattles } from "../../packages/database/src/temporary.mjs";
+import { syncTemporary } from "../../packages/database/src/temporary-sync.mjs";
+import {
+  finishBattle,
+  prepareBattle,
+  setSelection,
+} from "../../packages/domain/src/battle.ts";
+import {
+  sweepTemporary,
+  TEMPORARY_MS,
+} from "../../packages/storage/src/retention.mjs";
 import {
   Snapshots,
   sha256,
   validateSyntheticMaster,
 } from "../../packages/storage/src/snapshots.mjs";
 import { SyncSession } from "../../packages/sync/src/session.mjs";
+import { battleResource } from "../../tests/fixtures/battle-resource.mjs";
 import { encode, generate, hash } from "../master/catalog.mjs";
 
 test("catalog API authenticates and verifies pinned generated data with private errors", async () => {
@@ -183,6 +199,76 @@ test("deployment refuses temporary media before binding access regardless of sup
       /temporary_media_unverified/,
     );
   }
+});
+
+test("deployment sync records battle finish without accessing temporary storage", async (t) => {
+  const f = fixture();
+  t.after(() => f.sqlite.close());
+  const start = battleResource();
+  await f.resources.create("owner", {
+    schemaVersion: 1,
+    revision: 0,
+    kind: "party",
+    id: start.partyId,
+    name: "test",
+    ...start.versions,
+    slots: Array(6).fill(null),
+  });
+  await f.resources.create("owner", start);
+  const lease = await f.resources.lease("owner", start.id);
+  const worker = createDeploymentWorker((db, config) =>
+    createApi(
+      db,
+      config,
+      { api: { getSession: async () => ({ user: { id: "owner" } }) } },
+      () => 1000,
+    ),
+  );
+  const mutationId = crypto.randomUUID();
+  const input = {
+    schemaVersion: 1,
+    resourceId: start.id,
+    baseRevision: 0,
+    mutationId,
+    leaseToken: lease.token,
+    payload: finishBattle(start, {
+      outcome: "unknown",
+      reason: "",
+      tags: [],
+      memo: "",
+      finishedAt: "2026-12-06T01:00:00.000Z",
+    }),
+  };
+  const env = {
+    DB: f.db,
+    ORIGIN: "https://example.test",
+    get TEMPORARY_DB() {
+      return assert.fail("deployment sync must not inspect temporary storage");
+    },
+  };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const response = await worker.fetch(
+      new Request("https://example.test/api/sync", {
+        method: "POST",
+        headers: { origin: env.ORIGIN, "content-type": "application/json" },
+        body: JSON.stringify(input),
+      }),
+      env,
+    );
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).revision, 1);
+  }
+  assert.equal(
+    JSON.parse((await f.resources.read("owner", start.id)).payload).status,
+    "finished",
+  );
+  const record = f.sqlite
+    .prepare(
+      "SELECT request, retirement_applied FROM resource_mutations WHERE mutation_id=?",
+    )
+    .get(mutationId);
+  assert.equal(JSON.parse(record.request).payload.status, "finished");
+  assert.equal(record.retirement_applied, 0);
 });
 
 test("deployment preserves long-term APIs, assets and maintenance for backup jobs", async () => {
@@ -832,7 +918,11 @@ const build = JSON.parse(
 function fixture() {
   const sqlite = new DatabaseSync(":memory:");
   sqlite.exec("PRAGMA foreign_keys=ON");
-  for (const name of ["0000_auth.sql", "0001_resources.sql"]) {
+  for (const name of [
+    "0000_auth.sql",
+    "0001_resources.sql",
+    "0002_battle_retirement.sql",
+  ]) {
     const sql = readFileSync(
       new URL(`../../packages/database/migrations/${name}`, import.meta.url),
       "utf8",
@@ -858,8 +948,11 @@ function fixture() {
           const statement = sqlite.prepare(sql);
           return {
             first: async () => statement.get(...args) ?? null,
-            all: async () => ({ results: statement.all(...args) }),
-            run: async () => statement.run(...args),
+            all: async () => ({
+              success: true,
+              results: statement.all(...args),
+            }),
+            run: async () => ({ success: true, ...statement.run(...args) }),
           };
         },
       };
@@ -891,6 +984,339 @@ function fixture() {
     },
   };
 }
+
+test("battle resources validate owned start copies, immutable snapshots, terminal results and source-independent restore", async (t) => {
+  const f = fixture();
+  t.after(() => f.sqlite.close());
+  const individual = {
+    schemaVersion: 1,
+    revision: 0,
+    id: build.id,
+    kind: "individual",
+    build,
+    memo: "",
+    boxId: null,
+  };
+  const party = {
+    schemaVersion: 1,
+    revision: 0,
+    id: crypto.randomUUID(),
+    kind: "party",
+    name: "対戦用",
+    rulesetId: "test",
+    dataVersion: "test",
+    engineVersion: "m02-v2",
+    slots: [build.id, null, null, null, null, null],
+  };
+  await f.resources.create("owner", individual);
+  await f.resources.create("owner", party);
+  const battle = prepareBattle(
+    party,
+    [individual],
+    {
+      rulesetId: party.rulesetId,
+      dataVersion: party.dataVersion,
+      engineVersion: party.engineVersion,
+    },
+    () => ({ status: "legal", issues: [] }),
+    {
+      id: crypto.randomUUID(),
+      startedAt: "2026-12-06T00:00:00.000Z",
+      nextPokemonId: () => crypto.randomUUID(),
+    },
+  );
+  await assert.rejects(f.resources.create("other", battle), { status: 404 });
+  await assert.rejects(
+    f.resources.create("owner", { ...battle, partyRevision: 1 }),
+    { code: "battle_source_conflict" },
+  );
+  const forged = structuredClone(battle);
+  forged.own[0].startBuild.level = 51;
+  await assert.rejects(f.resources.create("owner", forged), {
+    code: "battle_source_conflict",
+  });
+  await f.resources.create("owner", battle);
+  const concurrent = { ...battle, id: crypto.randomUUID() };
+  await f.resources.create("owner", concurrent);
+  const concurrentLease = await f.resources.lease("owner", concurrent.id);
+  const originalRead = f.resources.read.bind(f.resources);
+  let finishDuringRead = true;
+  f.resources.read = async (...args) => {
+    const row = await originalRead(...args);
+    if (args[1] === concurrent.id && finishDuringRead) {
+      finishDuringRead = false;
+      await f.resources.mutate("owner", {
+        schemaVersion: 1,
+        resourceId: concurrent.id,
+        baseRevision: 0,
+        mutationId: crypto.randomUUID(),
+        leaseToken: concurrentLease.token,
+        payload: finishBattle(concurrent, {
+          outcome: "unknown",
+          reason: "",
+          tags: [],
+          memo: "",
+          finishedAt: "2026-12-06T01:00:00.000Z",
+        }),
+      });
+    }
+    return row;
+  };
+  await assert.rejects(
+    f.resources.mutate("owner", {
+      schemaVersion: 1,
+      resourceId: concurrent.id,
+      baseRevision: 1,
+      mutationId: crypto.randomUUID(),
+      leaseToken: concurrentLease.token,
+      payload: { ...concurrent, revision: 1, status: "active" },
+    }),
+    { code: "revision_or_lease_conflict" },
+  );
+  f.resources.read = originalRead;
+  assert.equal(
+    JSON.parse((await originalRead("owner", concurrent.id)).payload).status,
+    "finished",
+  );
+  assert.deepEqual(
+    (await f.resources.list("owner", "battle")).items.find(
+      (row) => row.resourceId === battle.id,
+    ).payload,
+    battle,
+  );
+  assert.equal((await f.resources.list("other", "battle")).items.length, 0);
+  const lease = await f.resources.lease("owner", battle.id);
+  const request = (payload, baseRevision = payload.revision) => ({
+    schemaVersion: 1,
+    resourceId: battle.id,
+    baseRevision,
+    mutationId: crypto.randomUUID(),
+    leaseToken: lease.token,
+    payload,
+  });
+  await assert.rejects(f.resources.mutate("owner", request(forged)), {
+    code: "battle_start_immutable",
+  });
+  const selected = setSelection(battle, "own", battle.own[0].id, {
+    status: "selected",
+    order: 1,
+  });
+  const edit = request(selected);
+  assert.equal((await f.resources.mutate("owner", edit)).revision, 1);
+  assert.equal((await f.resources.mutate("owner", edit)).revision, 1);
+  const finished = finishBattle(
+    { ...selected, revision: 1 },
+    {
+      outcome: "win",
+      reason: "降参",
+      tags: ["確認"],
+      memo: "記録",
+      finishedAt: "2026-12-06T01:00:00.000Z",
+    },
+  );
+  const end = request(finished);
+  assert.equal((await f.resources.mutate("owner", end)).revision, 2);
+  assert.equal((await f.resources.mutate("owner", end)).revision, 2);
+  const records = f.sqlite
+    .prepare("SELECT request FROM resource_mutations WHERE resource_id=?")
+    .all(battle.id);
+  assert.equal(records.length, 2);
+  for (const row of records) {
+    const saved = JSON.parse(row.request);
+    assert.match(saved.requestHash, /^[a-f0-9]{64}$/);
+    assert.deepEqual(Object.keys(saved.payload).sort(), ["kind", "status"]);
+    assert.equal(saved.payload.latest, undefined);
+  }
+  await assert.rejects(
+    f.resources.mutate("owner", { ...edit, payload: battle }),
+    { code: "mutation_reused" },
+  );
+  await assert.rejects(
+    f.resources.mutate("owner", request({ ...battle, revision: 2 })),
+    { code: "battle_finished" },
+  );
+  const lifecycle = (baseRevision, leaseToken) => ({
+    baseRevision,
+    leaseToken,
+    mutationId: crypto.randomUUID(),
+  });
+  await f.resources.lifecycle(
+    "owner",
+    battle.id,
+    "trash",
+    lifecycle(2, lease.token),
+  );
+  const sourceLease = await f.resources.lease("owner", party.id);
+  await f.resources.mutate("owner", {
+    schemaVersion: 1,
+    resourceId: party.id,
+    baseRevision: 0,
+    mutationId: crypto.randomUUID(),
+    leaseToken: sourceLease.token,
+    payload: { ...party, name: "準備後の更新" },
+  });
+  const recovered = { ...battle, id: crypto.randomUUID() };
+  await f.resources.create("owner", recovered);
+  assert.deepEqual(
+    JSON.parse((await f.resources.read("owner", recovered.id)).payload),
+    recovered,
+  );
+  await assert.rejects(
+    f.resources.create("other", { ...recovered, id: crypto.randomUUID() }),
+    { status: 404 },
+  );
+  await f.resources.lifecycle(
+    "owner",
+    party.id,
+    "trash",
+    lifecycle(1, sourceLease.token),
+  );
+  await f.resources.lifecycle(
+    "owner",
+    battle.id,
+    "restore",
+    lifecycle(3, lease.token),
+  );
+  const restored = JSON.parse(
+    (await f.resources.read("owner", battle.id)).payload,
+  );
+  assert.equal(restored.result.memo, "記録");
+  assert.equal(restored.latest, null);
+  assert.deepEqual(restored.own, finished.own);
+
+  // Separate physical database: restoring a long-term battle must not restore
+  // its expired observations or extend their authoritative deadline.
+  const temporaryFixture = fixture();
+  t.after(() => temporaryFixture.sqlite.close());
+  for (const name of ["0000_temporary.sql", "0001_mutations.sql"])
+    temporaryFixture.sqlite.exec(
+      readFileSync(
+        new URL(
+          `../../packages/database/temporary-migrations/${name}`,
+          import.meta.url,
+        ),
+        "utf8",
+      ),
+    );
+  let now = 1000;
+  const temporary = new TemporaryBattles(temporaryFixture.db, () => now);
+  await temporary.writeEnvelope("owner", battle.id, {
+    schemaVersion: 1,
+    revision: 0,
+    pokemonId: battle.own[0].id,
+    moves: [],
+    abilityId: null,
+    itemId: null,
+  });
+  now = 2000;
+  assert.deepEqual(await temporary.finish("owner", battle.id, 0), {
+    id: battle.id,
+    revision: 1,
+  });
+  const snapshot = await temporary.readEnvelope("owner", battle.id);
+  assert.equal(snapshot.finishedAt, now);
+  const deadline = now + TEMPORARY_MS;
+  now = deadline - 1;
+  assert.notEqual(await temporary.readEnvelope("owner", battle.id), null);
+  assert.equal(await temporary.readEnvelope("other", battle.id), null);
+  now = deadline;
+  assert.equal(await temporary.readEnvelope("owner", battle.id), null);
+  await assert.rejects(temporary.restoreEnvelope("owner", snapshot));
+  assert.equal(await temporary.finish("owner", battle.id, 1), null);
+  const metadata = {
+    id: battle.id,
+    ownerId: "owner",
+    revision: 1,
+    lastAcceptedEditAt: 1000,
+    finishedAt: 2000,
+    deletedAt: null,
+  };
+  assert.equal(await temporary.expire(metadata, null, deadline), true);
+  assert.equal(await temporary.expire(metadata, null, deadline), false);
+  assert.equal(
+    temporaryFixture.sqlite
+      .prepare("SELECT payload FROM temporary_battles WHERE id=?")
+      .get(battle.id).payload,
+    null,
+  );
+  // Trash and restore only the synthetic test resource, after the temporary
+  // payload has been physically erased.
+  f.time(deadline);
+  const restoreLease = await f.resources.lease("owner", battle.id);
+  await f.resources.lifecycle(
+    "owner",
+    battle.id,
+    "trash",
+    lifecycle(4, restoreLease.token),
+  );
+  await f.resources.lifecycle(
+    "owner",
+    battle.id,
+    "restore",
+    lifecycle(5, restoreLease.token),
+  );
+  const afterExpiry = JSON.parse(
+    (await f.resources.read("owner", battle.id)).payload,
+  );
+  assert.deepEqual(afterExpiry.own, finished.own);
+  assert.deepEqual(afterExpiry.opponent, finished.opponent);
+  assert.deepEqual(afterExpiry.result, finished.result);
+  assert.equal(afterExpiry.latest, null);
+  await assert.rejects(temporary.restoreEnvelope("owner", snapshot));
+  assert.equal(await temporary.readEnvelope("owner", battle.id), null);
+});
+
+test("battle creation atomically rejects a source edited after preflight", async (t) => {
+  const f = fixture();
+  t.after(() => f.sqlite.close());
+  const individual = {
+    schemaVersion: 1,
+    revision: 0,
+    id: build.id,
+    kind: "individual",
+    build,
+    memo: "",
+    boxId: null,
+  };
+  const party = {
+    schemaVersion: 1,
+    revision: 0,
+    id: crypto.randomUUID(),
+    kind: "party",
+    name: "構築",
+    rulesetId: "test",
+    dataVersion: "test",
+    engineVersion: "m02-v2",
+    slots: [build.id, null, null, null, null, null],
+  };
+  await f.resources.create("owner", individual);
+  await f.resources.create("owner", party);
+  const battle = prepareBattle(
+    party,
+    [individual],
+    { rulesetId: "test", dataVersion: "test", engineVersion: "m02-v2" },
+    () => ({ status: "legal", issues: [] }),
+    {
+      id: crypto.randomUUID(),
+      startedAt: "2026-12-06T00:00:00.000Z",
+      nextPokemonId: () => crypto.randomUUID(),
+    },
+  );
+  const read = f.resources.read.bind(f.resources);
+  f.resources.read = async (...args) => {
+    const row = await read(...args);
+    if (row.id === individual.id)
+      f.sqlite
+        .prepare("UPDATE resources SET revision=1 WHERE id=?")
+        .run(individual.id);
+    return row;
+  };
+  await assert.rejects(f.resources.create("owner", battle), { status: 409 });
+  assert.equal(
+    f.sqlite.prepare("SELECT id FROM resources WHERE id=?").get(battle.id),
+    undefined,
+  );
+});
 const mutation = (token, overrides = {}) => ({
   schemaVersion: 1,
   resourceId: build.id,
@@ -1385,7 +1811,9 @@ test("long-lived API quarantines legacy temporary data without changing original
       .run(build.id, JSON.stringify(payload));
     const input = mutation(crypto.randomUUID(), { payload });
     f.sqlite
-      .prepare("INSERT INTO resource_mutations VALUES ('owner',?,?,?,?,0)")
+      .prepare(
+        "INSERT INTO resource_mutations(owner_id,mutation_id,resource_id,request,response,created_at) VALUES ('owner',?,?,?,?,0)",
+      )
       .run(
         input.mutationId,
         build.id,
@@ -1995,4 +2423,185 @@ test("checked-in product auth DDL matches the installed Better Auth schema", asy
   } finally {
     f.sqlite.close();
   }
+});
+
+test("finished creation records server time atomically and bounds durable retirement retries", async (t) => {
+  const f = fixture();
+  const temp = fixture();
+  t.after(() => {
+    f.sqlite.close();
+    temp.sqlite.close();
+  });
+  for (const name of ["0000_temporary.sql", "0001_mutations.sql"])
+    temp.sqlite.exec(
+      readFileSync(
+        new URL(
+          `../../packages/database/temporary-migrations/${name}`,
+          import.meta.url,
+        ),
+        "utf8",
+      ),
+    );
+  let now = 1000;
+  const temporary = new TemporaryBattles(temp.db, () => now);
+  const start = battleResource();
+  await f.resources.create("owner", {
+    schemaVersion: 1,
+    revision: 0,
+    kind: "party",
+    id: start.partyId,
+    name: "test",
+    ...start.versions,
+    slots: Array(6).fill(null),
+  });
+  const finished = finishBattle(start, {
+    outcome: "unknown",
+    reason: "",
+    tags: [],
+    memo: "",
+    finishedAt: "2026-12-06T01:00:00.000Z",
+  });
+  await temporary.writeEnvelope("owner", start.id, {
+    schemaVersion: 1,
+    revision: 0,
+    pokemonId: crypto.randomUUID(),
+    moves: [],
+    abilityId: null,
+    itemId: null,
+  });
+  f.time(2000);
+  f.sqlite.exec(
+    "CREATE TRIGGER reject_finish_record BEFORE INSERT ON resource_mutations BEGIN SELECT RAISE(ABORT,'handoff unavailable'); END",
+  );
+  await assert.rejects(
+    f.resources.create("owner", finished),
+    /handoff unavailable/,
+  );
+  assert.equal(
+    f.sqlite.prepare("SELECT id FROM resources WHERE id=?").get(start.id),
+    undefined,
+  );
+  f.sqlite.exec("DROP TRIGGER reject_finish_record");
+  await f.resources.create("owner", finished);
+  assert.equal(
+    f.sqlite
+      .prepare("SELECT created_at FROM resource_mutations WHERE resource_id=?")
+      .get(start.id).created_at,
+    2000,
+  );
+  await assert.rejects(f.resources.create("owner", finished), {
+    code: "already_exists",
+  });
+  assert.equal(
+    f.sqlite.prepare("SELECT count(*) AS n FROM resource_mutations").get().n,
+    1,
+  );
+  const unavailable = {
+    prepare() {
+      throw new Error("temporary unavailable");
+    },
+  };
+  await assert.rejects(
+    reconcileBattleRetirements(f.db, unavailable),
+    /temporary unavailable/,
+  );
+  assert.equal(
+    f.sqlite
+      .prepare("SELECT retirement_applied AS n FROM resource_mutations")
+      .get().n,
+    0,
+  );
+  // The finish was accepted at 2000, but its temporary handoff is delayed.
+  // An edit at 3000 commits and loses its response before retirement applies.
+  now = 3000;
+  const edit = {
+    schemaVersion: 1,
+    mutationId: crypto.randomUUID(),
+    operation: "edit",
+    baseRevision: 0,
+    payload: (await temporary.readEnvelope("owner", start.id)).payload,
+  };
+  const accepted = await syncTemporary(
+    temp.db,
+    "owner",
+    start.id,
+    edit,
+    () => now,
+  );
+  await reconcileBattleRetirements(f.db, temp.db);
+  now = 4000;
+  assert.equal(
+    (await temporary.readEnvelope("owner", start.id)).finishedAt,
+    2000,
+  );
+  const retired = await temporary.readEnvelope("owner", start.id);
+  assert.equal(retired.lastAcceptedEditAt, 2000);
+  assert.deepEqual(
+    await syncTemporary(temp.db, "owner", start.id, edit, () => now),
+    accepted,
+  );
+  assert.deepEqual(await temporary.readEnvelope("owner", start.id), retired);
+  await assert.rejects(
+    syncTemporary(
+      temp.db,
+      "owner",
+      start.id,
+      { ...edit, payload: { ...edit.payload, moves: ["changed"] } },
+      () => now,
+    ),
+    { status: 409 },
+  );
+  // Even a completed handoff must still enforce authority on each direct read.
+  await reconcileBattleRetirement(f.db, temp.db, "owner", start.id);
+  now = 2000 + TEMPORARY_MS + 86400000;
+  await assert.rejects(
+    syncTemporary(temp.db, "owner", start.id, edit, () => now),
+    { status: 409 },
+  );
+  assert.equal(await temporary.readEnvelope("owner", start.id), null);
+  assert.equal(
+    await temporary.writeEnvelope(
+      "owner",
+      start.id,
+      {
+        schemaVersion: 1,
+        revision: 0,
+        pokemonId: crypto.randomUUID(),
+        moves: [],
+        abilityId: null,
+        itemId: null,
+      },
+      0,
+    ),
+    null,
+  );
+
+  for (let i = 0; i < 13; i++)
+    await f.resources.create("owner", { ...finished, id: crypto.randomUUID() });
+  await reconcileBattleRetirements(f.db, temp.db);
+  assert.deepEqual(await sweepTemporary(temporary, now), { expired: 1 });
+  assert.equal(
+    temp.sqlite
+      .prepare("SELECT payload FROM temporary_battles WHERE id=?")
+      .get(start.id).payload,
+    null,
+  );
+  assert.equal(
+    f.sqlite
+      .prepare(
+        "SELECT count(*) AS n FROM resource_mutations WHERE retirement_applied=0",
+      )
+      .get().n,
+    3,
+  );
+  await reconcileBattleRetirements(f.db, temp.db);
+  assert.equal(
+    f.sqlite
+      .prepare(
+        "SELECT count(*) AS n FROM resource_mutations WHERE retirement_applied=0",
+      )
+      .get().n,
+    0,
+  );
+  await reconcileBattleRetirements(f.db, unavailable);
 });

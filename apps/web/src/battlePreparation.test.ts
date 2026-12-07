@@ -1,0 +1,396 @@
+import { beforeEach, expect, it, vi } from "vitest";
+import { battleSchema } from "../../../packages/domain/src/battle";
+import {
+  individualSchema,
+  partySchema,
+  showdownIdSchema,
+} from "../../../packages/domain/src/index";
+import { SyncSession } from "../../../packages/sync/src/session.mjs";
+import rawBuild from "../../../tests/fixtures/domain/build-v1.json";
+import fixture from "../../../tests/fixtures/m04-catalog.json";
+import { prepareSessionBattle } from "./battlePreparation";
+
+beforeEach(() => {
+  const rows = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => rows.get(key) ?? null,
+    setItem: (key: string, value: string) => rows.set(key, value),
+    removeItem: (key: string) => rows.delete(key),
+  });
+});
+
+const individual = individualSchema.parse({
+  schemaVersion: 1,
+  revision: 0,
+  id: rawBuild.id,
+  kind: "individual",
+  build: {
+    ...rawBuild,
+    speciesId: "alpha",
+    natureId: "hardy",
+    abilityId: "pressure",
+    statPoints: { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
+    moves: ["tackle"],
+  },
+  boxId: null,
+  memo: "原本",
+});
+const party = partySchema.parse({
+  schemaVersion: 1,
+  revision: 0,
+  id: "00000000-0000-4000-8000-000000000002",
+  kind: "party",
+  name: "構築",
+  dataVersion: fixture.dataVersion,
+  rulesetId: "synthetic",
+  engineVersion: "m02-v2",
+  slots: [individual.id, null, null, null, null, null],
+});
+const options = {
+  id: "00000000-0000-4000-8000-000000000003",
+  startedAt: "2026-12-06T00:00:00.000Z",
+  nextPokemonId: () => "00000000-0000-4000-8000-000000000004",
+};
+function session() {
+  return {
+    owner: "owner" as string | null,
+    generation: 1,
+    listLocalBattles: vi.fn<SyncSession["listLocalBattles"]>(async () => []),
+    confirmBattleStart: vi.fn<SyncSession["confirmBattleStart"]>(
+      async () => {},
+    ),
+    loadCatalog: vi.fn<SyncSession["loadCatalog"]>(async () => ({
+      ...structuredClone(fixture),
+      schemaVersion: 1,
+      status: "fresh",
+    })),
+    loadCollection: vi.fn<SyncSession["loadCollection"]>(async (id) => {
+      const payload = structuredClone(id === party.id ? party : individual);
+      return { resourceId: payload.id, revision: payload.revision, payload };
+    }),
+  };
+}
+
+it("未認証では読まず、準備の各読取中の所有者・世代変更後はコピーを返さない", async () => {
+  const signedOut = session();
+  signedOut.owner = null;
+  await expect(
+    prepareSessionBattle(signedOut, party.id, options),
+  ).rejects.toThrow("Session changed");
+  expect(signedOut.loadCollection).not.toHaveBeenCalled();
+  expect(signedOut.loadCatalog).not.toHaveBeenCalled();
+
+  for (const stage of ["party", "catalog", "individual"] as const) {
+    for (const change of ["owner", "generation"] as const) {
+      const api = session();
+      const invalidate = () => {
+        if (change === "owner") api.owner = "other-owner";
+        else api.generation += 1;
+      };
+      if (stage === "catalog") {
+        api.loadCatalog.mockImplementationOnce(async () => {
+          invalidate();
+          return { ...fixture, schemaVersion: 1, status: "fresh" };
+        });
+      } else {
+        api.loadCollection.mockImplementation(async (id) => {
+          if (
+            (stage === "party" && id === party.id) ||
+            (stage === "individual" && id === individual.id)
+          )
+            invalidate();
+          const payload = structuredClone(id === party.id ? party : individual);
+          return {
+            resourceId: payload.id,
+            revision: payload.revision,
+            payload,
+          };
+        });
+      }
+      await expect(
+        prepareSessionBattle(api, party.id, options),
+      ).rejects.toThrow("Session changed");
+      expect(api.loadCollection).toHaveBeenCalledTimes(
+        stage === "individual" ? 2 : 1,
+      );
+      expect(api.loadCatalog).toHaveBeenCalledTimes(stage === "party" ? 0 : 1);
+    }
+  }
+});
+
+it("認証済み読取と固定カタログから合法な開始時コピーを作り、原本と相手の不明を保持する", async () => {
+  const api = session();
+  const before = structuredClone(individual);
+  const result = await prepareSessionBattle(api, party.id, options);
+  expect(api.loadCollection.mock.calls).toEqual([[party.id], [individual.id]]);
+  expect(api.loadCatalog).toHaveBeenCalledWith(party.dataVersion);
+  expect(result.battle.own[0]).toMatchObject({
+    id: options.nextPokemonId(),
+    startBuild: individual.build,
+    selection: { status: "unknown", order: null },
+  });
+  expect(result.battle.opponent).toEqual(Array(6).fill(null));
+  expect(result.battle.latest?.activeSlots).toEqual({ own: [], opponent: [] });
+  const member = result.battle.own[0];
+  if (!member?.startBuild) throw new Error("Copy required");
+  member.startBuild.moves.length = 0;
+  expect(individual).toEqual(before);
+});
+
+it("不一致参照・未知エンジン・未知カタログ・非合法構築を拒否する", async () => {
+  for (const patch of [
+    { resourceId: individual.id },
+    { revision: 1 },
+    { payload: { ...party, id: individual.id } },
+    { payload: { ...party, engineVersion: "unknown" } },
+    { payload: { ...party, rulesetId: "unknown" } },
+  ]) {
+    const api = session();
+    api.loadCollection.mockResolvedValueOnce({
+      resourceId: party.id,
+      revision: 0,
+      payload: party,
+      ...patch,
+    });
+    await expect(
+      prepareSessionBattle(api, party.id, options),
+    ).rejects.toThrow();
+  }
+  const api = session();
+  api.loadCatalog.mockResolvedValueOnce({
+    ...fixture,
+    dataVersion: "wrong",
+    schemaVersion: 1,
+    status: "fresh",
+  });
+  await expect(prepareSessionBattle(api, party.id, options)).rejects.toThrow(
+    "Catalog version",
+  );
+  expect(api.loadCollection).toHaveBeenCalledTimes(1);
+});
+
+it("登録個体の参照不一致・失敗・非合法技をコピーとして採用しない", async () => {
+  for (const patch of [
+    { resourceId: party.id },
+    { revision: 1 },
+    {
+      payload: {
+        ...individual,
+        id: party.id,
+        build: { ...individual.build, id: party.id },
+      },
+    },
+    {
+      payload: {
+        ...individual,
+        build: {
+          ...individual.build,
+          moves: [showdownIdSchema.parse("unknown")],
+        },
+      },
+    },
+  ]) {
+    const api = session();
+    api.loadCollection.mockResolvedValueOnce({
+      resourceId: party.id,
+      revision: 0,
+      payload: party,
+    });
+    api.loadCollection.mockResolvedValueOnce({
+      resourceId: individual.id,
+      revision: 0,
+      payload: individual,
+      ...patch,
+    });
+    await expect(
+      prepareSessionBattle(api, party.id, options),
+    ).rejects.toThrow();
+  }
+  const api = session();
+  api.loadCollection.mockRejectedValueOnce(new Error("403"));
+  await expect(prepareSessionBattle(api, party.id, options)).rejects.toThrow(
+    "403",
+  );
+  expect(api.loadCatalog).not.toHaveBeenCalled();
+});
+
+it("保存カタログでも版一致と合法性を要求し、空構築を拒否する", async () => {
+  const api = session();
+  api.loadCatalog.mockResolvedValue({
+    ...fixture,
+    schemaVersion: 1,
+    status: "stale",
+  });
+  const prepared = await prepareSessionBattle(api, party.id, options);
+  expect(prepared.catalog.status).toBe("stale");
+  prepared.complete();
+  api.loadCollection.mockResolvedValueOnce({
+    resourceId: party.id,
+    revision: 0,
+    payload: { ...party, slots: Array(6).fill(null) },
+  });
+  await expect(prepareSessionBattle(api, party.id, options)).rejects.toThrow();
+});
+
+it("編集開始前にサーバーでコピーを確定し、失敗や所有者変更なら開始しない", async () => {
+  const api = session();
+  const result = await prepareSessionBattle(api, party.id, options);
+  expect(api.confirmBattleStart).toHaveBeenCalledWith(result.battle);
+  api.confirmBattleStart.mockRejectedValueOnce(new Error("offline"));
+  await expect(prepareSessionBattle(api, party.id, options)).rejects.toThrow(
+    "offline",
+  );
+  api.confirmBattleStart.mockImplementationOnce(async () => {
+    api.generation++;
+  });
+  await expect(prepareSessionBattle(api, party.id, options)).rejects.toThrow(
+    "Session changed",
+  );
+});
+
+it("応答消失後は端末の同じ開始IDとコピーで確認し、構築を再取得しない", async () => {
+  const api = session();
+  const prepared = await prepareSessionBattle(api, party.id, options);
+  api.listLocalBattles.mockResolvedValueOnce([
+    {
+      resourceId: prepared.battle.id,
+      status: "pending",
+      payload: prepared.battle,
+    },
+  ]);
+  api.loadCollection.mockClear();
+  const retried = await prepareSessionBattle(api, party.id, {
+    ...options,
+    id: "00000000-0000-4000-8000-000000000099",
+  });
+  expect(retried.battle).toEqual(prepared.battle);
+  expect(api.loadCollection).not.toHaveBeenCalled();
+  expect(api.confirmBattleStart).toHaveBeenLastCalledWith(prepared.battle);
+});
+
+it.each([
+  "synced",
+  "conflict",
+  "blocked",
+] as const)("%sの開始コピーを再利用せず新しいIDで最新版を取得する", async (status) => {
+  const api = session();
+  const previous = await prepareSessionBattle(api, party.id, options);
+  previous.complete();
+  api.listLocalBattles.mockResolvedValueOnce([
+    {
+      resourceId: previous.battle.id,
+      status,
+      payload: previous.battle,
+    },
+  ]);
+  api.loadCollection.mockClear();
+  const next = await prepareSessionBattle(api, party.id, {
+    ...options,
+    id: "00000000-0000-4000-8000-000000000099",
+  });
+  expect(next.battle.id).not.toBe(previous.battle.id);
+  expect(api.loadCollection).toHaveBeenCalledWith(party.id);
+});
+
+it("応答消失後に定期同期が完了しても元の開始コピーを使い、editor保存完了まで保持する", async () => {
+  const api = session();
+  api.confirmBattleStart.mockRejectedValueOnce(new Error("response lost"));
+  await expect(prepareSessionBattle(api, party.id, options)).rejects.toThrow(
+    "response lost",
+  );
+  const original = api.confirmBattleStart.mock.calls[0]?.[0];
+  if (!original) throw new Error("Start request required");
+  // The periodic sync acknowledges the create before the user retries.
+  api.listLocalBattles.mockResolvedValue([
+    {
+      resourceId: options.id,
+      status: "synced",
+      payload: original as Awaited<
+        ReturnType<typeof prepareSessionBattle>
+      >["battle"],
+    },
+  ]);
+  api.loadCollection.mockClear();
+  api.loadCollection.mockRejectedValue(new Error("collection changed"));
+  const retryOptions = {
+    ...options,
+    id: "00000000-0000-4000-8000-000000000099",
+  };
+  const retried = await prepareSessionBattle(api, party.id, retryOptions);
+  expect(retried.battle).toEqual(original);
+  expect(api.loadCollection).not.toHaveBeenCalled();
+  // Preparation success alone must not clear the request: editor save can fail.
+  const afterSaveFailure = await prepareSessionBattle(
+    api,
+    party.id,
+    retryOptions,
+  );
+  expect(afterSaveFailure.battle).toEqual(original);
+  expect(api.confirmBattleStart).toHaveBeenLastCalledWith(original);
+  afterSaveFailure.complete();
+  api.loadCollection.mockReset().mockImplementation(session().loadCollection);
+  const next = await prepareSessionBattle(api, party.id, retryOptions);
+  expect(next.battle.id).toBe(retryOptions.id);
+  expect(api.loadCollection).toHaveBeenCalledWith(party.id);
+});
+
+it("開始競合を取り下げると開始キャッシュを解除し、最新版から別IDで準備する", async () => {
+  const api = session();
+  api.confirmBattleStart.mockRejectedValueOnce(
+    new Error("battle start rejected"),
+  );
+  await expect(prepareSessionBattle(api, party.id, options)).rejects.toThrow();
+  const original = battleSchema.parse(
+    api.confirmBattleStart.mock.calls[0]?.[0],
+  );
+  const sync = new SyncSession();
+  const internal = sync as unknown as {
+    owner: string | null;
+    publish: () => Promise<void>;
+    store: { discardCreateConflict: () => Promise<void> };
+    comparisons: WeakMap<object, object>;
+  };
+  internal.owner = api.owner;
+  vi.spyOn(internal, "publish").mockResolvedValue();
+  vi.spyOn(sync, "tick").mockResolvedValue();
+  const discard = vi.fn(async () => {});
+  internal.store = { discardCreateConflict: discard };
+  const report = {
+    local: original,
+    server: null,
+    httpStatus: 404,
+    operation: "create",
+  };
+  internal.comparisons.set(report, {
+    operation: "create",
+    payload: original,
+    resourceId: original.id,
+  });
+  await sync.resolveCreateConflict(
+    report as unknown as Parameters<SyncSession["resolveCreateConflict"]>[0],
+  );
+  expect(discard).toHaveBeenCalledOnce();
+  api.loadCollection.mockImplementation(async (id) => {
+    const payload =
+      id === party.id
+        ? { ...party, revision: 1 }
+        : {
+            ...individual,
+            revision: 1,
+            memo: "最新版",
+            build: { ...individual.build, revision: 1 },
+          };
+    return { resourceId: id, revision: 1, payload };
+  });
+  const next = await prepareSessionBattle(api, party.id, {
+    ...options,
+    id: "00000000-0000-4000-8000-000000000099",
+  });
+  expect(next.battle.id).not.toBe(original.id);
+  expect(next.battle.partyRevision).toBe(1);
+  expect(next.battle.own[0]?.startBuild).toEqual({
+    ...individual.build,
+    revision: 1,
+  });
+  expect(api.loadCollection).toHaveBeenCalledTimes(4);
+});

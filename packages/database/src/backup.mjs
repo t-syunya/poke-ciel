@@ -289,7 +289,33 @@ function validateLongTermPayloads(data) {
     for (const row of data.resource_mutations) {
       const raw = JSON.parse(row.request);
       let request;
-      if (raw && ["trash", "restore"].includes(raw.operation)) {
+      if (raw?.requestHash !== undefined) {
+        if (
+          Object.keys(raw).sort().join(",") !==
+            "baseRevision,payload,requestHash,resourceId" ||
+          !/^[a-f0-9]{64}$/.test(raw.requestHash) ||
+          Object.keys(raw.payload).sort().join(",") !== "kind,status" ||
+          raw.payload.kind !== "battle" ||
+          !["preparing", "active", "finished"].includes(raw.payload.status) ||
+          !Number.isSafeInteger(raw.baseRevision) ||
+          raw.baseRevision < -1 ||
+          raw.resourceId !== row.resource_id
+        )
+          throw new Error("invalid battle replay record");
+        uuidSchema.parse(raw.resourceId);
+        request = raw;
+      } else if (raw?.operation === "create") {
+        const payload = longTermResourceSchema.parse(raw.payload);
+        if (
+          Object.keys(raw).sort().join(",") !== "operation,payload" ||
+          payload.kind !== "battle" ||
+          payload.status !== "finished" ||
+          payload.revision !== 0 ||
+          payload.id !== row.resource_id
+        )
+          throw new Error("invalid finished creation record");
+        request = { resourceId: payload.id, baseRevision: -1 };
+      } else if (raw && ["trash", "restore"].includes(raw.operation)) {
         if (
           Object.keys(raw).sort().join(",") !==
             "baseRevision,leaseToken,mutationId,operation,resourceId" ||
