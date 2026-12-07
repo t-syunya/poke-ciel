@@ -801,6 +801,22 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
     ).toBeVisible();
   };
   await open();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(workspace.locator(".pokemon-frame")).toHaveCount(14);
+  await expect(workspace.locator(".battle-mock")).toContainText(
+    "モック・未接続",
+  );
+  const sendOut = workspace
+    .getByRole("region", { name: "自分の6枠", exact: true })
+    .getByRole("button", { name: /を場に出す/ });
+  await sendOut.focus();
+  await page.keyboard.press("Enter");
+  await expect(
+    workspace.getByRole("region", { name: "実際の場", exact: true }),
+  ).toContainText(battle.own[0]?.speciesId ?? "");
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(390);
   const states = workspace.getByRole("region", {
     name: "実際と仮想の手動状態",
     exact: true,
@@ -813,6 +829,9 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
   await expect(states.getByLabel("HPゲージ", { exact: true })).toHaveValue(
     "75",
   );
+  await expect(
+    workspace.getByLabel("自分の現在HP", { exact: true }),
+  ).toHaveAttribute("value", "75");
   await expect
     .poll(() => cloud.latest?.pokemon[0]?.state.currentHp)
     .toMatchObject({ kind: "exact", value: 75 });

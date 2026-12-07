@@ -5,6 +5,7 @@ import {
   readBattleLayout,
   saveBattleLayout,
 } from "./battleLayout";
+import { workspaceStyles } from "./battlePresentationStyles";
 
 export function BattleColumns({ children }: { children: ReactNode }) {
   const [layout, setLayout] = useState<BattleLayout>({ own: 25, opponent: 25 });
@@ -32,6 +33,7 @@ export function BattleColumns({ children }: { children: ReactNode }) {
   }
   return (
     <>
+      <style>{workspaceStyles}</style>
       <fieldset>
         <legend>カラム幅</legend>
         {(["own", "opponent"] as const).map((side) => (
@@ -54,6 +56,7 @@ export function BattleColumns({ children }: { children: ReactNode }) {
         {message && <output>{message}</output>}
       </fieldset>
       <div
+        className="battle-columns"
         style={{
           display: "grid",
           gridTemplateColumns: `${layout.own}fr ${100 - layout.own - layout.opponent}fr ${layout.opponent}fr`,
