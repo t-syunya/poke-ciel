@@ -158,6 +158,37 @@ beforeEach(() => {
   hooks.cursor = 0;
 });
 
+it("配置と全画像枠を表示し、場のHPを数値とゲージで併記する", () => {
+  const editor = initial();
+  const state = editor.battle.latest;
+  if (!state) throw new Error("Missing state");
+  state.activeSlots.own = [uuidSchema.parse(id(22))];
+  const row = state.pokemon.find((row) => row.pokemonId === id(22));
+  if (!row) throw new Error("Missing own state");
+  row.maxHp = 200;
+  row.state.currentHp = {
+    kind: "exact",
+    value: 75,
+    full: false,
+    fainted: false,
+  };
+  const html = renderToStaticMarkup(
+    <BattleEditorView editor={editor} change={() => {}} species={[]} />,
+  );
+  for (const name of [
+    "battle-own",
+    "battle-center",
+    "battle-known",
+    "battle-mock",
+  ])
+    expect(html).toContain(`class="${name}"`);
+  expect(html.match(/class="pokemon-frame"/g)).toHaveLength(14);
+  expect(html).toContain("75 / 200");
+  expect(html).toContain('aria-label="自分の現在HP" value="75" max="200"');
+  expect(html).toContain("モック・未接続");
+  expect(html).not.toMatch(/<img|<image/);
+});
+
 it("別ID復旧は耐久保存後に元要求を取り下げ、途中失敗では同じ復旧先を再使用する", async () => {
   const editor = initial();
   const source = { id: editor.battle.id, sequence: 3, editor };

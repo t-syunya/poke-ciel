@@ -60,6 +60,8 @@ importers:
 
   packages/domain: {}
 
+  packages/planning: {}
+
 packages:
 
   '@babel/helper-string-parser@7.29.17':

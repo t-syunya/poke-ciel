@@ -1,0 +1,87 @@
+import type { Battle } from "../../../packages/domain/src/battle";
+import { hpPresentation } from "./battleHpPresentation";
+import type { NamedEntry } from "./CatalogChoice";
+
+// No URL input: unknown, missing and unlicensed assets never trigger requests.
+export function PokemonFrame({ name }: { name: string }) {
+  return (
+    <div className="pokemon-frame">
+      <span className="pokemon-placeholder" aria-hidden="true">
+        ◇
+      </span>
+      <span>
+        {name || "未知のポケモン"}
+        <small> / 画像未提供（許諾未確認）</small>
+      </span>
+    </div>
+  );
+}
+
+export function BattlefieldPreview({
+  battle,
+  species,
+}: {
+  battle: Battle;
+  species: NamedEntry[];
+}) {
+  return (
+    <section aria-label="実際の場" className="battle-field">
+      {(["own", "opponent"] as const).map((side) => {
+        const member = battle[side].find(
+          (member) =>
+            member && member.id === battle.latest?.activeSlots[side][0],
+        );
+        const row = battle.latest?.pokemon.find(
+          (row) => row.pokemonId === member?.id,
+        );
+        const hp = hpPresentation(row);
+        return (
+          <div key={side}>
+            <h4>{side === "own" ? "自分の場" : "相手の場"}</h4>
+            <PokemonFrame
+              name={
+                species.find((entry) => entry.id === member?.speciesId)
+                  ?.nameJa ??
+                member?.speciesId ??
+                "未知のポケモン"
+              }
+            />
+            <p>HP: {hp.label}</p>
+            {hp.value !== null && hp.maximum ? (
+              <progress
+                aria-label={`${side === "own" ? "自分" : "相手"}の現在HP`}
+                value={hp.value}
+                max={hp.maximum}
+              />
+            ) : (
+              <p>HPゲージ未確認</p>
+            )}
+          </div>
+        );
+      })}
+    </section>
+  );
+}
+
+export const opponentMockFixture = [
+  "耐久重視（合成候補）",
+  "攻撃重視（合成候補）",
+] as const;
+
+export function OpponentMock() {
+  return (
+    <section className="battle-mock" aria-label="相手の型推定と環境統計モック">
+      <h3>相手の型推定</h3>
+      <strong>モック・未接続</strong>
+      <p>合成fixtureによる配置確認用。実際の候補・確率ではありません。</p>
+      <ul>
+        {opponentMockFixture.map((label) => (
+          <li key={label}>{label}</li>
+        ))}
+      </ul>
+      <h3>環境統計</h3>
+      <p>モック・未接続。使用率・母数・出典は未取得です。</p>
+      <p>M06/M07の契約確定後に接続します。判明情報や計算には使用しません。</p>
+    </section>
+  );
+}
