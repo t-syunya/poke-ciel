@@ -9,7 +9,7 @@ import {
   type TemporaryEnvelope,
   temporaryEnvelopeSchema,
   uuidSchema,
-} from "../../../packages/domain/src/index";
+} from "../../../packages/domain/src/index.ts";
 import type { TemporaryConflictComparison } from "../../../packages/sync/src/session.mjs";
 
 // Parse payloads only: lifecycle authority is assigned by the server, never
@@ -33,13 +33,16 @@ export function parseNewTemporaryPayload(
 export function parseObservationDraft(
   original: Observation,
   changes: {
+    type?: "damage" | "speed";
     context: unknown;
     payload: unknown;
     enabled: unknown;
     reliability: unknown;
+    actionOrder?: unknown;
   },
 ) {
-  return observationSchema.parse({ ...original, ...changes });
+  const { savedInference: _saved, ...observation } = original;
+  return observationSchema.parse({ ...observation, ...changes });
 }
 
 export function parseRevealedDraft(

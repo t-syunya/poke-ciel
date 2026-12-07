@@ -1089,7 +1089,7 @@ test("temporary import validates input and rejects malformed adapter confirmatio
     { lastAcceptedEditAt: NaN },
     { finishedAt: 999 },
     { payload: undefined },
-    { payload: "あ".repeat(22000) },
+    { payload: "あ".repeat(350000) },
   ])
     await assert.rejects(store.restore("owner", { ...snapshot, ...change }));
   for (now of [999, 1999])
@@ -1105,6 +1105,52 @@ test("temporary import validates input and rejects malformed adapter confirmatio
     { id: "battle", revision: 0 },
   ])
     await assert.rejects(store.restore("owner", snapshot), /write result/);
+});
+
+test("action-order payload edits reload and are erased at seven days without restore resurrection", async () => {
+  const { sql, db } = fixture();
+  let now = 1000;
+  const store = new TemporaryBattles(db, () => now);
+  const payload = {
+    actionOrder: {
+      order: "before",
+      samePriority: true,
+      trickRoom: null,
+      attackerTailwind: null,
+      defenderTailwind: false,
+    },
+  };
+  try {
+    await store.create("owner", "speed", payload);
+    assert.deepEqual(
+      (await store.read("owner", "speed", now)).payload,
+      payload,
+    );
+    now = 2000;
+    const edited = {
+      actionOrder: { ...payload.actionOrder, order: "after", trickRoom: true },
+    };
+    await store.edit("owner", "speed", 0, edited);
+    assert.deepEqual((await store.read("owner", "speed", now)).payload, edited);
+    now = 3000;
+    await store.finish("owner", "speed", 1);
+    const saved = await store.read("owner", "speed", now);
+    now = 3000 + TEMPORARY_MS - 1;
+    assert.deepEqual((await store.read("owner", "speed", now)).payload, edited);
+    now++;
+    assert.equal(await store.read("owner", "speed", now), null);
+    assert.equal(await store.restore("owner", saved), null);
+    await sweepTemporary(store, now);
+    assert.equal(
+      sql
+        .prepare("SELECT payload FROM temporary_battles WHERE id='speed'")
+        .get().payload,
+      null,
+    );
+    assert.equal(await store.restore("owner", saved), null);
+  } finally {
+    sql.close();
+  }
 });
 
 test("manual temporary writes use server time and stale retries never extend retention", async () => {
@@ -1202,10 +1248,20 @@ test("temporary CAS admits only one competing edit or finish and bounds UTF-8 pa
   let now = 1000;
   const store = new TemporaryBattles(db, () => now);
   try {
-    // Two JSON quotes plus 65534 ASCII bytes fill the exact DDL byte limit.
-    await store.create("owner", "race", "a".repeat(65534));
+    for (const name of ["0001_mutations.sql", "0002_inference_capacity.sql"])
+      sql.exec(
+        readFileSync(
+          new URL(
+            `../../packages/database/temporary-migrations/${name}`,
+            import.meta.url,
+          ),
+          "utf8",
+        ),
+      );
+    // Two JSON quotes plus 1048574 ASCII bytes fill the exact DDL byte limit.
+    await store.create("owner", "race", "a".repeat(1048574));
     await assert.rejects(
-      store.edit("owner", "race", 0, "a".repeat(65535)),
+      store.edit("owner", "race", 0, "a".repeat(1048575)),
       /payload/,
     );
     now = 2000;
@@ -1248,7 +1304,7 @@ test("temporary write input validation runs before database access", async () =>
       store.edit("owner", "battle", revision, {}),
       /revision/,
     );
-  for (const payload of [undefined, "あ".repeat(22000)])
+  for (const payload of [undefined, "あ".repeat(350000)])
     await assert.rejects(store.create("owner", "battle", payload), /payload/);
   const cycle = {};
   cycle.self = cycle;
@@ -1721,7 +1777,7 @@ test("temporary reads reject mismatched and malformed adapter responses", async 
     ["あ", 21844],
   ]) {
     const payload = JSON.stringify(character.repeat(count));
-    for (const size of [65535, 65536]) {
+    for (const size of [1048575, 1048576]) {
       response = {
         ...valid,
         payload: payload.padEnd(
@@ -1735,7 +1791,7 @@ test("temporary reads reject mismatched and malformed adapter responses", async 
       );
     }
     response = { ...response, payload: `${response.payload} ` };
-    assert.equal(Buffer.byteLength(response.payload), 65537);
+    assert.equal(Buffer.byteLength(response.payload), 1048577);
     await assert.rejects(store.read("owner", "battle", 2000), /read payload/);
     // Expiry and tombstones withhold even oversized payloads before parsing.
     assert.equal(
@@ -2109,7 +2165,7 @@ test("temporary API enforces the durable long-term finish on reads and both edit
     now = 3000;
     const request = (path = "", body) =>
       app.request(
-        "https://example.test/api/temporary/" + id + path,
+        `https://example.test/api/temporary/${id}${path}`,
         body
           ? {
               method: "POST",

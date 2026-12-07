@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import * as d from "../../packages/domain/src/index.ts";
+import {
+  packInference,
+  unpackInference,
+} from "../../packages/domain/src/inference-cache.ts";
+import { TEMPORARY_BYTES } from "../../packages/domain/src/temporary-limits.ts";
 import { hpCandidates } from "../hp/rounding.mjs";
 
 test("collection contracts are tagged, strict, bounded and preserve the calculation build contract", () => {
@@ -126,6 +132,38 @@ test("legacy mutation compatibility preserves the wire payload and requires expl
     assert.throws(() =>
       d.compatibleMutationSchema.parse({ ...wire, ...change }),
     );
+});
+
+test("action-order evidence preserves legacy observations and validates nullable known conditions", () => {
+  assert.deepEqual(d.observationSchema.parse(observation), observation);
+  const actionOrder = {
+    order: "before",
+    samePriority: true,
+    trickRoom: false,
+    attackerTailwind: null,
+    defenderTailwind: true,
+  };
+  for (const value of [actionOrder, { ...actionOrder, order: "after" }, null]) {
+    const saved = { ...observation, actionOrder: value };
+    assert.deepEqual(d.observationSchema.parse(saved), saved);
+  }
+  for (const input of [
+    null,
+    [],
+    false,
+    { ...observation, extra: true },
+    { ...observation, actionOrder: undefined },
+    { ...observation, actionOrder: {} },
+    { ...observation, actionOrder: { ...actionOrder, order: "tie" } },
+    { ...observation, actionOrder: { ...actionOrder, samePriority: 1 } },
+    { ...observation, actionOrder: { ...actionOrder, trickRoom: "unknown" } },
+    {
+      ...observation,
+      actionOrder: { ...actionOrder, attackerTailwind: undefined },
+    },
+    { ...observation, actionOrder: { ...actionOrder, verified: true } },
+  ])
+    assert.throws(() => d.observationSchema.parse(input), TypeError);
 });
 
 test("temporary envelope validates version, lifecycle, payload and payload-free tombstones", () => {
@@ -808,4 +846,127 @@ test("infer supports zero observations and revealed-only updates", () => {
     assert.throws(() =>
       d.workerRequestSchema.parse({ ...header, kind: "infer", payload }),
     );
+});
+
+test("compressed inference near both limits avoids excessive additional RSS", (t) => {
+  // Emit literal framing followed by LZW's next-code repeated-phrase case.
+  // Construct directly so the test does not need to compress megabytes first.
+  const compressed = (length) => {
+    const prefix = '{"format":"inference-dictionary-v1","nodes":["';
+    const codes = Array.from(prefix, (char) => char.charCodeAt(0));
+    codes.push(97);
+    let remaining = length - 1;
+    let phraseLength = 2;
+    let next = 256 + prefix.length;
+    while (remaining >= phraseLength) {
+      codes.push(next++);
+      remaining -= phraseLength++;
+    }
+    codes.push(...Array(remaining).fill(97));
+    codes.push(...Array.from('"],"root":0}', (char) => char.charCodeAt(0)));
+    return `lzw1:${btoa(codes.map((code) => String.fromCharCode(code >> 8, code & 255)).join(""))}`;
+  };
+  const packed = compressed(16_000_000).padEnd(TEMPORARY_BYTES, " ");
+  const child = spawnSync(
+    process.execPath,
+    [
+      "--experimental-strip-types",
+      "--max-old-space-size=48",
+      "--input-type=module",
+      "-e",
+      `import { readFileSync } from "node:fs";
+     import { unpackInference } from "./packages/domain/src/inference-cache.ts";
+     const baseline = process.resourceUsage().maxRSS;
+     const value = unpackInference(readFileSync(0, "utf8"));
+     if (value.length !== 16_000_000) process.exit(1);
+     console.log(process.resourceUsage().maxRSS - baseline);`,
+    ],
+    { input: packed, encoding: "utf8" },
+  );
+  assert.equal(child.status, 0, child.stderr);
+  assert.ok(Number(child.stdout.trim()) < 128 * 1024, child.stdout);
+  t.diagnostic(`Additional peak RSS: ${child.stdout.trim()} KiB`);
+  assert.throws(() => unpackInference(compressed(16_777_216)), /Expanded/);
+});
+
+test("compressed inference rejects millions of references within memory limits", (t) => {
+  const packed = packInference(Array(4_000_000).fill(null));
+  assert.ok(packed.length < TEMPORARY_BYTES);
+  const child = spawnSync(
+    process.execPath,
+    [
+      "--experimental-strip-types",
+      "--max-old-space-size=48",
+      "--input-type=module",
+      "-e",
+      `import assert from "node:assert/strict";
+       import { readFileSync } from "node:fs";
+       import { unpackInference } from "./packages/domain/src/inference-cache.ts";
+       const input = readFileSync(0, "utf8");
+       const baseline = process.resourceUsage().maxRSS;
+       assert.throws(() => unpackInference(input), /Inference structure too large/);
+       console.log(process.resourceUsage().maxRSS - baseline);`,
+    ],
+    { input: packed, encoding: "utf8" },
+  );
+  assert.equal(child.status, 0, child.stderr);
+  assert.ok(Number(child.stdout.trim()) < 128 * 1024, child.stdout);
+  t.diagnostic(`Additional peak RSS: ${child.stdout.trim()} KiB`);
+});
+
+test("inference structure, node and total reference budgets are bounded", () => {
+  const dictionary = (nodes) =>
+    JSON.stringify({
+      format: "inference-dictionary-v1",
+      nodes,
+      root: nodes.length - 1,
+    });
+  assert.equal(unpackInference(dictionary(Array(32_768).fill(null))), null);
+  assert.throws(
+    () => unpackInference(dictionary(Array(32_769).fill(null))),
+    /Too many inference nodes/,
+  );
+  const refs = [0, ...Array(131_072).fill(0)];
+  assert.equal(unpackInference(dictionary([null, refs, refs])).length, 131_072);
+  assert.throws(
+    () => unpackInference(dictionary([null, refs, [...refs, 0]])),
+    /Too many inference references/,
+  );
+  assert.throws(() => unpackInference("[".repeat(65)), /structure too deep/);
+  assert.throws(
+    () => unpackInference(`[${",".repeat(524_288)}]`),
+    /structure too large/,
+  );
+  const escaped = '"\\\\\\"[],:{}';
+  assert.equal(unpackInference(packInference(escaped)), escaped);
+});
+
+test("inference dictionary rejects malformed, cyclic and oversized expansions", () => {
+  const value = {
+    unicode: "日本語",
+    nested: [{ a: null }, { a: null }],
+    flags: [true, false],
+  };
+  assert.deepEqual(unpackInference(packInference(value)), value);
+  for (const packed of [
+    null,
+    {},
+    { format: "other", nodes: [] },
+    { format: "inference-dictionary-v1", nodes: [[0, 0]], root: 0 },
+    { format: "inference-dictionary-v1", nodes: [[2]], root: 0 },
+    { format: "inference-dictionary-v1", nodes: [null, [1, 0, 0]], root: 1 },
+    { format: "inference-dictionary-v1", nodes: [{}], root: 0 },
+    { format: "inference-dictionary-v1", nodes: [null], root: 2 },
+  ])
+    assert.throws(() => unpackInference(JSON.stringify(packed)));
+  assert.throws(() => unpackInference("x".repeat(TEMPORARY_BYTES + 1)));
+  const nodes = ["a"];
+  for (let i = 0; i < 30; i++) nodes.push([0, i, i]);
+  assert.throws(
+    () =>
+      unpackInference(
+        JSON.stringify({ format: "inference-dictionary-v1", nodes, root: 30 }),
+      ),
+    /Expanded/,
+  );
 });

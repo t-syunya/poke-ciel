@@ -117,10 +117,12 @@ test("一時cacheは実IDBで所有者を隔離し再照合失敗では原本を
   page,
 }) => {
   await routeDomainModules(page);
-  const local = readFileSync(
-    "packages/sync/src/temporary-local.mjs",
-    "utf8",
-  ).replace('"../../domain/src/index.ts"', '"/__test/domain.js"');
+  const local = readFileSync("packages/sync/src/temporary-local.mjs", "utf8")
+    .replace('"../../domain/src/index.ts"', '"/__test/domain.js"')
+    .replace(
+      '"../../domain/src/temporary-limits.ts"',
+      '"/__test/domain/temporary-limits.ts"',
+    );
   await page.route("**/__test/temporary-rejections.mjs", (route) =>
     route.fulfill({
       contentType: "text/javascript",

@@ -3,6 +3,7 @@ import {
   assertTemporaryEnvelopeLive,
   temporaryEnvelopeSchema,
 } from "../../domain/src/index.ts";
+import { TEMPORARY_BYTES } from "../../domain/src/temporary-limits.ts";
 import {
   ABANDONED_MS,
   TEMPORARY_MS,
@@ -10,9 +11,9 @@ import {
 } from "../../storage/src/retention.mjs";
 
 // Clamp nested expiry in the finish CAS, including concurrent manual edits.
-export const finishTemporarySet = `finished_at=?,payload=CASE
+export const finishTemporarySet = `finished_at=?,payload=json_remove(CASE
   WHEN julianday(json_extract(payload,'$.expiresAt'))>julianday(?)
-  THEN json_set(payload,'$.expiresAt',?) ELSE payload END`;
+  THEN json_set(payload,'$.expiresAt',?) ELSE payload END,'$.savedInference')`;
 
 export function finishTemporaryValues(now) {
   const deadline = new Date(now + TEMPORARY_MS).toISOString();
@@ -31,7 +32,7 @@ function identity(ownerId, id) {
 
 function payloadJson(payload) {
   const json = JSON.stringify(payload);
-  if (typeof json !== "string" || Buffer.byteLength(json) > 65536)
+  if (typeof json !== "string" || Buffer.byteLength(json) > TEMPORARY_BYTES)
     throw new TypeError("invalid temporary payload");
   return json;
 }
@@ -282,7 +283,7 @@ export class TemporaryBattles {
     // parsing or exposing it. The limit is UTF-8 bytes, not JS code units.
     if (
       typeof row.payload !== "string" ||
-      Buffer.byteLength(row.payload) > 65536
+      Buffer.byteLength(row.payload) > TEMPORARY_BYTES
     )
       throw new Error("invalid temporary read payload");
     return {

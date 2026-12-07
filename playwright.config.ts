@@ -10,13 +10,20 @@ export default defineConfig({
     {
       name: "chromium",
       use: { ...devices["Desktop Chrome"] },
-      testIgnore: "calculation-performance.spec.ts",
+      testIgnore: [
+        "calculation-performance.spec.ts",
+        "inference-performance.spec.ts",
+      ],
     },
     {
       name: "chromium-performance",
+      workers: 1,
       // Tracing instruments every new Worker and distorts cold-start latency.
       use: { ...devices["Desktop Chrome"], trace: "off" },
-      testMatch: "calculation-performance.spec.ts",
+      testMatch: [
+        "calculation-performance.spec.ts",
+        "inference-performance.spec.ts",
+      ],
       // Measure the latency budget after the functional browsers have exited.
       dependencies: ["chromium"],
     },

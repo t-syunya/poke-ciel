@@ -3,7 +3,14 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApi } from "../apps/api/src/app.mjs";
 import { createWorker } from "../apps/api/src/worker.mjs";
+import { attachObservationInference } from "../apps/web/src/observationInferencePersistence";
 import { TemporaryBattles } from "../packages/database/src/temporary.mjs";
+import {
+  observationSchema,
+  savedInferenceResult,
+  workerRequestSchema,
+} from "../packages/domain/src/index";
+import { infer } from "../packages/inference/src/search";
 import {
   DurableMetaStorage,
   type MetaBucket,
@@ -17,6 +24,7 @@ import {
   normalizeSynthetic,
 } from "../packages/meta/src/index";
 import { dailyUpdate, type Head, readMeta } from "../packages/meta/src/update";
+import { sweepTemporary } from "../packages/storage/src/retention.mjs";
 
 const DAY = 86_400_000;
 const databases: DatabaseSync[] = [];
@@ -51,7 +59,10 @@ async function database(migration: string) {
           return (sql.prepare(query).get(...args) ?? null) as T | null;
         },
         async all<T>() {
-          return { results: sql.prepare(query).all(...args) as T[] };
+          return {
+            success: true,
+            results: sql.prepare(query).all(...args) as T[],
+          };
         },
         async run() {
           return {
@@ -344,16 +355,134 @@ describe("synthetic SQLite/R2 durable meta storage", () => {
     const source = await setup();
     const id = "123e4567-e89b-42d3-a456-426614174000";
     await dailyUpdate(source.job(0));
-    await source.battles.create("owner", id, {});
     const version = (await source.store.head())?.current;
     if (!version) throw new Error("missing version");
-    await source.refs.retain("owner", id, 0, version, "example");
-    source.setNow(1000);
-    await source.battles.finish("owner", id, 0);
-    await source.refs.reconcile("owner", id, 1, 0, {
-      lastManualEditAt: 0,
-      finishedAt: null,
+    const build = JSON.parse(
+      await readFile("tests/fixtures/domain/build-v1.json", "utf8"),
+    );
+    build.speciesId = "example";
+    const versions = {
+      rulesetId: "synthetic",
+      dataVersion: "test",
+      engineVersion: "test",
+    };
+    const state = {
+      currentHp: null,
+      ranks: {
+        atk: 0,
+        def: 0,
+        spa: 0,
+        spd: 0,
+        spe: 0,
+        accuracy: 0,
+        evasion: 0,
+      },
+      status: "healthy",
+      abilityId: null,
+      itemId: null,
+    };
+    const screens = { reflect: false, lightScreen: false, auroraVeil: false };
+    const observation = observationSchema.parse({
+      schemaVersion: 1,
+      revision: 0,
+      id: "00000000-0000-4000-8000-000000000101",
+      battleId: id,
+      targetPokemonId: build.id,
+      eventId: "00000000-0000-4000-8000-000000000201",
+      type: "damage",
+      payload: {
+        before: { kind: "exact", value: 1, full: null, fainted: null },
+        after: { kind: "exact", value: 1, full: null, fainted: null },
+      },
+      context: {
+        versions,
+        attacker: { ...build, id: "00000000-0000-4000-8000-000000000002" },
+        defender: build,
+        attackerState: state,
+        defenderState: state,
+        moveId: "synthetic",
+        weather: null,
+        terrain: null,
+        attackerScreens: screens,
+        defenderScreens: screens,
+        critical: false,
+      },
+      reliability: "unverified",
+      enabled: true,
+      expiresAt: new Date(14 * DAY).toISOString(),
     });
+    await source.battles.writeEnvelope("owner", id, observation);
+    const revealedInfo = {
+      schemaVersion: 1 as const,
+      revision: 0,
+      pokemonId: build.id,
+      moves: [],
+      abilityId: null,
+      itemId: { kind: "unknown" as const },
+    };
+    const request = workerRequestSchema.parse({
+      protocolVersion: 1,
+      requestId: "00000000-0000-4000-8000-000000000090",
+      revision: 0,
+      versions: {
+        ...versions,
+        inferenceVersion: "m07-v1",
+        metaVersion: version,
+      },
+      kind: "infer",
+      payload: {
+        targetPokemonId: build.id,
+        speciesId: "example",
+        revealedInfo,
+        observations: [observation],
+      },
+    });
+    if (request.kind !== "infer") throw new Error("inference request required");
+    const { result } = await infer(
+      request,
+      [{ build, usage: null, stage: "unlisted" }],
+      () => {
+        throw new Error("unverified observation must not calculate");
+      },
+      {
+        now: 0,
+        expiresAt: 14 * DAY,
+        rounding: "half-up",
+        roundingVerified: false,
+      },
+    );
+    const envelope = await source.battles.readEnvelope("owner", id);
+    if (!envelope) throw new Error("missing observation envelope");
+    const saved = await attachObservationInference(
+      envelope,
+      result,
+      revealedInfo,
+      0,
+    );
+    await source.battles.edit("owner", id, 0, saved);
+    expect((await source.battles.readEnvelope("owner", id))?.payload).toEqual(
+      saved,
+    );
+    if (!saved.savedInference) throw new Error("missing saved inference");
+    expect(
+      savedInferenceResult(saved.savedInference).versions.metaVersion,
+    ).toBe(version);
+    await source.refs.retain("owner", id, 1, version, "example");
+    source.setNow(1000);
+    await source.battles.finish("owner", id, 1);
+    expect(
+      await source.refs.reconcile("owner", id, 2, 1, {
+        lastManualEditAt: 0,
+        finishedAt: null,
+      }),
+    ).toBe(true);
+    const finishedPayload = {
+      ...observation,
+      expiresAt: new Date(1000 + 7 * DAY).toISOString(),
+    };
+    expect((await source.battles.readEnvelope("owner", id))?.payload).toEqual(
+      finishedPayload,
+    );
     const tables = ["meta_objects", "meta_heads", "battle_meta_refs"];
     const backup = tables.map((table) => ({
       table,
@@ -417,7 +546,7 @@ describe("synthetic SQLite/R2 durable meta storage", () => {
         runtime.battleMeta,
       );
       const response = await api.request(
-        `https://example.test/api/temporary/${id}/meta?revision=1&speciesId=example`,
+        `https://example.test/api/temporary/${id}/meta?revision=2&speciesId=example`,
         {},
         { TEMPORARY_DB: restored.temporary },
       );
@@ -427,7 +556,42 @@ describe("synthetic SQLite/R2 durable meta storage", () => {
         expect(await response.json()).toMatchObject({
           data: { speciesId: "example" },
         });
+      const snapshot = await restored.battles.read("owner", id, now);
+      expect(snapshot?.payload ?? null).toEqual(
+        offset < 0 ? finishedPayload : null,
+      );
       await restored.store.cleanup(now);
+      expect(await sweepTemporary(restored.battles, now)).toEqual({
+        expired: offset < 0 ? 0 : 1,
+      });
+      const row = await restored.temporary
+        .prepare("SELECT payload,deleted_at FROM temporary_battles WHERE id=?")
+        .bind(id)
+        .first();
+      expect(row).toMatchObject(
+        offset < 0
+          ? { payload: JSON.stringify(finishedPayload), deleted_at: null }
+          : { payload: null, deleted_at: now },
+      );
+      if (offset >= 0) {
+        // Neither a current-revision edit nor an old snapshot can revive it.
+        expect(await restored.battles.edit("owner", id, 2, saved)).toBeNull();
+        expect(
+          await restored.battles.restore("owner", {
+            id,
+            ownerId: "owner",
+            revision: 2,
+            lastAcceptedEditAt: 0,
+            finishedAt: 1000,
+            deletedAt: null,
+            payload: saved,
+          }),
+        ).toBeNull();
+        expect(await restored.battles.read("owner", id, now)).toBeNull();
+        expect(await sweepTemporary(restored.battles, now)).toEqual({
+          expired: 0,
+        });
+      }
       expect(await restored.refs.inventory()).toHaveLength(offset < 0 ? 1 : 0);
       expect(
         restored.sql
