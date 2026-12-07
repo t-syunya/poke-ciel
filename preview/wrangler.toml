@@ -1,0 +1,25 @@
+name = "poke-ciel-private-trial"
+main = "./worker.mjs"
+compatibility_date = "2026-12-07"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+preview_urls = false
+
+[assets]
+directory = "../apps/web/dist"
+binding = "ASSETS"
+run_worker_first = true
+
+[triggers]
+crons = ["17 2 * * *"]
+
+[vars]
+TEMPORARY_CLEANUP_CRON = "17 2 * * *"
+
+[[d1_databases]]
+binding = "DB"
+database_id = "c2dbe542-ae92-4b01-835d-7e01cef53a9e"
+
+[[d1_databases]]
+binding = "TEMPORARY_DB"
+database_id = "5cda7442-34f9-426f-8db8-477666f8bfea"
