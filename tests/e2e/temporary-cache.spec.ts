@@ -33,7 +33,10 @@ test("製品画面の一時情報は期限丁度で非表示となり再確認�
     }),
   );
   await page.goto("/");
-  await page.getByLabel("対戦ID", { exact: true }).fill(battleId);
+  await page
+    .getByRole("region", { name: "対戦の一時情報", exact: true })
+    .getByLabel("対戦ID", { exact: true })
+    .fill(battleId);
   await page
     .getByRole("button", { name: "一時情報を確認", exact: true })
     .click();
@@ -88,7 +91,10 @@ test("製品画面は接続断で一時情報を隠し再接続だけでは再�
         }),
   );
   await page.goto("/");
-  await page.getByLabel("対戦ID", { exact: true }).fill(battleId);
+  await page
+    .getByRole("region", { name: "対戦の一時情報", exact: true })
+    .getByLabel("対戦ID", { exact: true })
+    .fill(battleId);
   await page
     .getByRole("button", { name: "一時情報を確認", exact: true })
     .click();

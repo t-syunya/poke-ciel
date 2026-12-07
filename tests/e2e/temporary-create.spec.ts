@@ -85,7 +85,10 @@ for (const scenario of [
       }, ownerId);
     await page.goto("/");
     await expect(page.getByText("未同期 0 件", { exact: true })).toBeVisible();
-    await page.getByLabel("対戦ID", { exact: true }).fill(battleId);
+    await page
+      .getByRole("region", { name: "対戦の一時情報", exact: true })
+      .getByLabel("対戦ID", { exact: true })
+      .fill(battleId);
     if (operation === "create") {
       await page
         .getByLabel("新規一時情報の個体ID", { exact: true })
@@ -248,7 +251,10 @@ test("一時競合を実IDBから比較し明示的な新要求だけで再保�
   });
   await page.goto("/");
   await expect(page.getByText("未同期 0 件", { exact: true })).toBeVisible();
-  await page.getByLabel("対戦ID", { exact: true }).fill(battleId);
+  await page
+    .getByRole("region", { name: "対戦の一時情報", exact: true })
+    .getByLabel("対戦ID", { exact: true })
+    .fill(battleId);
   await page
     .getByRole("button", { name: "一時情報を確認", exact: true })
     .click();
@@ -416,7 +422,10 @@ for (const [kind, outcome] of (["observation", "inference"] as const).flatMap(
     });
     await page.goto("/");
     await expect(page.getByText("未同期 0 件", { exact: true })).toBeVisible();
-    await page.getByLabel("対戦ID", { exact: true }).fill(battleId);
+    await page
+      .getByRole("region", { name: "対戦の一時情報", exact: true })
+      .getByLabel("対戦ID", { exact: true })
+      .fill(battleId);
     await page.getByLabel("新規保存する情報の種類").selectOption(kind);
     const draft = page.getByLabel("新規保存する情報のJSON");
     await draft.fill("{");
@@ -488,7 +497,10 @@ for (const [kind, outcome] of (["observation", "inference"] as const).flatMap(
     await expect(page.getByText("未同期 0 件", { exact: true })).toBeVisible();
     expect(requests).toHaveLength(1);
     expect(requests.every((body) => body === requests[0])).toBe(true);
-    await page.getByLabel("対戦ID", { exact: true }).fill(battleId);
+    await page
+      .getByRole("region", { name: "対戦の一時情報", exact: true })
+      .getByLabel("対戦ID", { exact: true })
+      .fill(battleId);
     await page
       .getByRole("button", { name: "一時情報を確認", exact: true })
       .click();
@@ -541,7 +553,10 @@ for (const [kind, outcome] of (["observation", "inference"] as const).flatMap(
       ).toBeVisible();
       expect(edits.length).toBeGreaterThanOrEqual(2);
       expect(edits.every((body) => body === edits[0])).toBe(true);
-      await page.getByLabel("対戦ID", { exact: true }).fill(battleId);
+      await page
+        .getByRole("region", { name: "対戦の一時情報", exact: true })
+        .getByLabel("対戦ID", { exact: true })
+        .fill(battleId);
       await page
         .getByRole("button", { name: "一時情報を確認", exact: true })
         .click();

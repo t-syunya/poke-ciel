@@ -11,6 +11,7 @@ import {
   temporaryEnvelopeSchema,
   uuidSchema,
 } from "../../../packages/domain/src/index.ts";
+import { productionMeta, speciesId } from "../../../packages/meta/src/index.ts";
 import {
   CatalogError,
   readCatalog,
@@ -26,11 +27,19 @@ import { createAuth } from "./auth.mjs";
 export const MAX_IN_FLIGHT = 64;
 
 // Bind DB/config at Worker startup. No development password endpoint is mounted.
+/**
+ * @param {(id: string, now: number) => import("../../../packages/meta/src/index.ts").MetaResult | Promise<import("../../../packages/meta/src/index.ts").MetaResult>} readMeta
+ * @param {ReturnType<typeof import("../../../packages/meta/src/runtime.ts").createLocalMetaRuntime>["propagateBattle"] | ReturnType<typeof import("../../../packages/meta/src/durable-runtime.ts").createDurableMetaRuntime>["propagateBattle"] | null} propagateMeta
+ * @param {ReturnType<typeof import("../../../packages/meta/src/runtime.ts").createLocalMetaRuntime>["battleMeta"] | null} battleMeta
+ */
 export function createApi(
   db,
   config,
   auth = createAuth(db, config),
   now = Date.now,
+  readMeta = productionMeta,
+  propagateMeta = null,
+  battleMeta = null,
 ) {
   const app = new Hono();
   let inFlight = 0;
@@ -81,7 +90,7 @@ export function createApi(
     c.set("owner", session.user.id);
     await next();
   });
-  async function body(c) {
+  async function body(c, flatMeta = false) {
     // Bound the stream before JSON parsing; do not trust Content-Length.
     const reader = c.req.raw.body?.getReader();
     if (!reader) throw new TypeError();
@@ -103,7 +112,33 @@ export function createApi(
       bytes.set(chunk, offset);
       offset += chunk.byteLength;
     }
-    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    // The meta contract is a flat two-field object. Count property tokens
+    // before JSON.parse discards duplicate keys; nested structures are invalid.
+    if (flatMeta) {
+      let properties = 0;
+      for (let i = 0; i < text.length; i++) {
+        if (text[i] !== '"') continue;
+        // Consume each string once, including escaped quotes/backslashes.
+        // JSON.parse below remains responsible for validating JSON syntax.
+        for (i++; i < text.length; i++) {
+          if (text[i] === "\\") i++;
+          else if (text[i] === '"') break;
+        }
+        let next = i + 1;
+        while (
+          text[next] === " " ||
+          text[next] === "\t" ||
+          text[next] === "\r" ||
+          text[next] === "\n"
+        )
+          next++;
+        if (text[next] === ":") properties++;
+        i = next - 1;
+      }
+      if (properties !== 2) throw new TypeError("invalid meta fields");
+    }
+    return JSON.parse(text);
   }
   app.get("/api/me", (c) => c.json({ id: c.get("owner") }));
   for (const path of ["/api/catalog", "/api/catalog/:dataVersion"]) {
@@ -166,6 +201,93 @@ export function createApi(
     );
     c.set("battleRetired", retired);
     await next();
+  });
+  // Approved read-only contract. Deliberately fail closed until source caching
+  // and redistribution conditions have been reviewed; no raw/bulk endpoint.
+  app.get("/api/meta", async (c) => {
+    if (c.req.queries("speciesId")?.length !== 1)
+      throw new TypeError("one speciesId required");
+    const id = speciesId(c.req.query("speciesId"));
+    // Only an explicit constructor injection can serve offline snapshots.
+    // Request/env bindings cannot enable a production source.
+    return c.json(await readMeta(id, now()));
+  });
+  app.on(["GET", "POST"], "/api/temporary/:battleId/meta", async (c) => {
+    const battleId = uuidSchema.parse(c.req.param("battleId"));
+    const retain = c.req.method === "POST";
+    const query = new URL(c.req.url).searchParams;
+    let input;
+    if (retain) {
+      if (query.size) throw new TypeError("unexpected query");
+      input = await body(c, true);
+    } else {
+      if (
+        query.size !== 2 ||
+        query.getAll("speciesId").length !== 1 ||
+        query.getAll("revision").length !== 1 ||
+        !/^(0|[1-9][0-9]*)$/.test(query.get("revision") ?? "")
+      )
+        throw new TypeError("invalid query");
+      input = {
+        speciesId: query.get("speciesId"),
+        revision: Number(query.get("revision")),
+      };
+    }
+    if (
+      !input ||
+      typeof input !== "object" ||
+      Array.isArray(input) ||
+      Object.keys(input).length !== 2 ||
+      !Object.hasOwn(input, "speciesId") ||
+      !Object.hasOwn(input, "revision") ||
+      !Number.isSafeInteger(input.revision) ||
+      input.revision < 0
+    )
+      throw new TypeError("invalid meta selection");
+    const id = speciesId(input.speciesId);
+    if (!battleMeta || !c.env?.TEMPORARY_DB || c.env.TEMPORARY_DB === db)
+      return error(c, 503, "unavailable");
+    const result = await battleMeta(
+      new TemporaryBattles(c.env.TEMPORARY_DB, now),
+      c.get("owner"),
+      battleId,
+      input.revision,
+      id,
+      retain,
+    );
+    if (!result)
+      return error(c, retain ? 409 : 404, retain ? "conflict" : "not_found");
+    return c.json(result);
+  });
+  // Offline internal hook. A failed reference write never rolls back M03.
+  app.use("/api/temporary/:battleId/:operation", async (c, next) => {
+    if (
+      !propagateMeta ||
+      c.req.method !== "POST" ||
+      !["sync", "edit", "finish", "import"].includes(
+        c.req.param("operation"),
+      ) ||
+      !c.env?.TEMPORARY_DB ||
+      c.env.TEMPORARY_DB === db
+    )
+      return next();
+    const id = uuidSchema.parse(c.req.param("battleId"));
+    const battles = new TemporaryBattles(c.env.TEMPORARY_DB, now);
+    const owner = c.get("owner");
+    const before = await battles.read(owner, id);
+    await next();
+    if (!before || c.res.status < 200 || c.res.status >= 300) return;
+    try {
+      const after = await battles.read(owner, id);
+      if (after)
+        await propagateMeta(battles, owner, id, after.revision, {
+          lastManualEditAt: before.lastAcceptedEditAt,
+          finishedAt: before.finishedAt,
+        });
+    } catch {
+      // The battle revision is already committed. Explicit reconciliation may
+      // repair references; authority-checked reads reject stale ones meanwhile.
+    }
   });
   app.post("/api/temporary/:battleId/sync", async (c) => {
     if (!c.env?.TEMPORARY_DB || c.env.TEMPORARY_DB === db)

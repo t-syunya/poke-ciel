@@ -29,6 +29,73 @@ const edit = () => ({
   payload: structuredClone(payload),
 });
 
+test("HTTP writes propagate persisted authority without retrying committed writes", async () => {
+  for (const operation of ["edit", "finish", "import", "sync"])
+    await fixture(async ({ db, row, store }) => {
+      const before = await store.readEnvelope("owner", battleId);
+      let calls = 0;
+      const app = createApi(
+        {
+          prepare: () => ({
+            bind: () => ({ first: async () => ({ status: "approved" }) }),
+          }),
+        },
+        { origin: "https://example.test" },
+        { api: { getSession: async () => ({ user: { id: "owner" } }) } },
+        () => 2000,
+        undefined,
+        async (authority, owner, id, revision, expected) => {
+          calls++;
+          assert.equal(owner, "owner");
+          assert.equal(id, battleId);
+          assert.equal(revision, 1);
+          assert.deepEqual(expected, {
+            lastManualEditAt: 1000,
+            finishedAt: null,
+          });
+          const current = await authority.read(owner, id);
+          assert.equal(current.revision, 1);
+          assert.equal(
+            current.lastAcceptedEditAt,
+            operation === "edit" || operation === "sync" ? 2000 : 1000,
+          );
+          assert.equal(
+            current.finishedAt,
+            operation === "finish" ? 2000 : null,
+          );
+          throw new Error("injected reference persistence failure");
+        },
+      );
+      const input =
+        operation === "sync"
+          ? edit()
+          : operation === "edit"
+            ? { revision: 0, payload }
+            : operation === "finish"
+              ? { revision: 0 }
+              : before;
+      const request = () =>
+        app.request(
+          `https://example.test/api/temporary/${battleId}/${operation}`,
+          {
+            method: "POST",
+            headers: { origin: "https://example.test" },
+            body: JSON.stringify(input),
+          },
+          { TEMPORARY_DB: db },
+        );
+      const response = await request();
+      assert.equal(response.status, 200);
+      assert.deepEqual(await response.json(), { id: battleId, revision: 1 });
+      assert.equal(row().revision, 1);
+      assert.equal(calls, 1);
+      const repeated = await request();
+      assert.equal(repeated.status, operation === "sync" ? 200 : 409);
+      assert.equal(row().revision, 1);
+      assert.equal(calls, operation === "sync" ? 2 : 1);
+    });
+});
+
 test("manual and sync finish atomically cap nested expiry and keep envelopes readable", async () => {
   for (const manual of [false, true]) {
     for (const offset of [-1, 0, 3 * 86400000]) {

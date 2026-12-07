@@ -15,6 +15,7 @@ import { recoverSavedBattles } from "./battleSync";
 import { CollectionFields, CollectionManager } from "./CollectionManager";
 import { DiscardTemporaryPending } from "./DiscardTemporaryPending";
 import { FreeCalculation } from "./FreeCalculation";
+import { MetaStatistics } from "./MetaStatistics";
 import { TemporaryInfo } from "./TemporaryInfo";
 
 function isBattleOperation(
@@ -352,6 +353,7 @@ export function SyncStatus({
   }, [onUpdateSafety]);
   return (
     <section aria-label="保存と同期">
+      <MetaStatistics authenticated={state.status === "ready"} />
       <AuthControls
         signedIn={state.status !== "signed_out"}
         onSignOut={() => {

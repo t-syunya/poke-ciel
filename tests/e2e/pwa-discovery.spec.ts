@@ -266,17 +266,26 @@ test("未終了対戦は終了確認まで更新を止め、ログアウト後�
   await page.goto("/");
   const apply = page.getByRole("button", { name: "保存を終えて更新を適用" });
   await expect(apply).toBeEnabled();
-  await page.getByLabel("対戦ID", { exact: true }).fill(battleId);
+  await page
+    .getByRole("region", { name: "対戦の一時情報", exact: true })
+    .getByLabel("対戦ID", { exact: true })
+    .fill(battleId);
   const open = page.getByRole("button", {
     name: "一時情報を確認",
     exact: true,
   });
   await open.click();
   await expect(apply).toBeDisabled();
-  await page.getByLabel("対戦ID", { exact: true }).fill("");
+  await page
+    .getByRole("region", { name: "対戦の一時情報", exact: true })
+    .getByLabel("対戦ID", { exact: true })
+    .fill("");
   await expect(apply).toBeDisabled();
   finished = true;
-  await page.getByLabel("対戦ID", { exact: true }).fill(battleId);
+  await page
+    .getByRole("region", { name: "対戦の一時情報", exact: true })
+    .getByLabel("対戦ID", { exact: true })
+    .fill(battleId);
   await open.click();
   await expect(apply).toBeEnabled();
   await page.evaluate(() => {

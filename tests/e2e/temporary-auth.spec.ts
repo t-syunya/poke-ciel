@@ -38,7 +38,10 @@ test("認証確認の503では編集を保持し、再確認後に再開して�
   );
   await page.goto("/");
   await expect(page.getByText("未同期 0 件", { exact: true })).toBeVisible();
-  await page.getByLabel("対戦ID", { exact: true }).fill(id);
+  await page
+    .getByRole("region", { name: "対戦の一時情報", exact: true })
+    .getByLabel("対戦ID", { exact: true })
+    .fill(id);
   await page
     .getByRole("button", { name: "一時情報を確認", exact: true })
     .click();

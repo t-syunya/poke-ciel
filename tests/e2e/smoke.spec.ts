@@ -136,7 +136,10 @@ test("観測HP・採用・信頼度は実outboxで再送しofflineで下書き�
     else await route.fulfill({ json: { id: battleId, revision: 1 } });
   });
   await page.goto("/");
-  await page.getByLabel("対戦ID", { exact: true }).fill(battleId);
+  await page
+    .getByRole("region", { name: "対戦の一時情報", exact: true })
+    .getByLabel("対戦ID", { exact: true })
+    .fill(battleId);
   await page
     .getByRole("button", { name: "一時情報を確認", exact: true })
     .click();
@@ -360,7 +363,10 @@ test("判明情報編集は実outboxを経由し応答消失後も同じ要求�
     else await route.fulfill({ json: { id: battleId, revision: 1 } });
   });
   await page.goto("/");
-  await page.getByLabel("対戦ID", { exact: true }).fill(battleId);
+  await page
+    .getByRole("region", { name: "対戦の一時情報", exact: true })
+    .getByLabel("対戦ID", { exact: true })
+    .fill(battleId);
   await page
     .getByRole("button", { name: "一時情報を確認", exact: true })
     .click();
@@ -451,7 +457,10 @@ test("一時対戦の終了応答消失後に画面から同一要求を再送�
     else await route.fulfill({ json: { id: battleId, revision: 1 } });
   });
   await page.goto("/");
-  await page.getByLabel("対戦ID", { exact: true }).fill(battleId);
+  await page
+    .getByRole("region", { name: "対戦の一時情報", exact: true })
+    .getByLabel("対戦ID", { exact: true })
+    .fill(battleId);
   const finish = page.getByRole("button", { name: "対戦を終了する" });
   await expect(finish).toBeDisabled();
   await page
@@ -531,7 +540,10 @@ test("再接続後の起動は一時outboxを自動再送し同じ要求で終�
       }
     }, envelope.ownerId);
   await page.goto("/");
-  await page.getByLabel("対戦ID", { exact: true }).fill(battleId);
+  await page
+    .getByRole("region", { name: "対戦の一時情報", exact: true })
+    .getByLabel("対戦ID", { exact: true })
+    .fill(battleId);
   await page
     .getByRole("button", { name: "一時情報を確認", exact: true })
     .click();
@@ -548,7 +560,10 @@ test("再接続後の起動は一時outboxを自動再送し同じ要求で終�
   expect(requests.length).toBeGreaterThanOrEqual(2);
   expect(requests.every((body) => body === requests[0])).toBe(true);
   expect(envelope.revision).toBe(1);
-  await page.getByLabel("対戦ID", { exact: true }).fill(battleId);
+  await page
+    .getByRole("region", { name: "対戦の一時情報", exact: true })
+    .getByLabel("対戦ID", { exact: true })
+    .fill(battleId);
   await page
     .getByRole("button", { name: "一時情報を確認", exact: true })
     .click();
@@ -606,7 +621,10 @@ test("新規一時情報の応答不明原本は再起動後も隔離し明示�
   });
   await page.goto("/");
   await expect(page.getByText("未同期 0 件", { exact: true })).toBeVisible();
-  await page.getByLabel("対戦ID", { exact: true }).fill(battleId);
+  await page
+    .getByRole("region", { name: "対戦の一時情報", exact: true })
+    .getByLabel("対戦ID", { exact: true })
+    .fill(battleId);
   await page.getByLabel("新規一時情報の個体ID").fill("invalid");
   await page.getByRole("button", { name: "一時情報を新規作成" }).click();
   await expect(
@@ -621,7 +639,10 @@ test("新規一時情報の応答不明原本は再起動後も隔離し明示�
   await page.reload();
   await expect(page.getByText("未同期 1 件", { exact: true })).toBeVisible();
   expect(requests).toHaveLength(1);
-  await page.getByLabel("対戦ID", { exact: true }).fill(battleId);
+  await page
+    .getByRole("region", { name: "対戦の一時情報", exact: true })
+    .getByLabel("対戦ID", { exact: true })
+    .fill(battleId);
   await page
     .getByRole("button", { name: "一時情報を確認", exact: true })
     .click();
