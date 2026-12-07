@@ -1,4 +1,5 @@
 import { battleSchema } from "./battle.ts";
+import { unpackInference } from "./inference-cache.ts";
 
 export type Schema<T> = { parse(input: unknown): T };
 export type Infer<S> = S extends Schema<infer T> ? T : never;
@@ -209,19 +210,95 @@ export const contextSchema = object({
   defenderScreens: screensSchema,
   critical: union(boolean, literal("unknown")),
 });
-export const observationSchema = object({
+const observationFields = {
   ...header,
   id: uuidSchema,
   battleId: uuidSchema,
   targetPokemonId: uuidSchema,
   eventId: uuidSchema,
-  type: literal("damage"),
-  payload: object({ before: hpSchema, after: hpSchema }),
+};
+const observationTail = {
   context: contextSchema,
   reliability: enumValue("verified", "unverified"),
   enabled: boolean,
   expiresAt: utcSchema,
+};
+const damageObservationSchema = object({
+  ...observationFields,
+  type: literal("damage"),
+  payload: object({ before: hpSchema, after: hpSchema }),
+  ...observationTail,
 });
+const speedObservationSchema = object({
+  ...observationFields,
+  type: literal("speed"),
+  payload: literal(null),
+  ...observationTail,
+});
+/** Action order shares its observation event and retention deadline. Old records
+ * stay unchanged when this optional evidence is absent. */
+export const actionOrderSchema = object({
+  order: enumValue("before", "after"),
+  samePriority: nullable(boolean),
+  trickRoom: nullable(boolean),
+  attackerTailwind: nullable(boolean),
+  defenderTailwind: nullable(boolean),
+});
+export const observationSchema = schema(
+  (
+    input,
+  ): (
+    | Infer<typeof damageObservationSchema>
+    | Infer<typeof speedObservationSchema>
+  ) & {
+    actionOrder?: Infer<typeof actionOrderSchema> | null;
+    savedInference?: {
+      source: string;
+      revealedInfo: Infer<typeof revealedInfoSchema>;
+      result: Infer<typeof inferenceResultSchema> | string;
+    };
+  } => {
+    if (!input || typeof input !== "object" || Array.isArray(input))
+      return fail();
+    const { actionOrder, savedInference, ...damage } = input as Record<
+      string,
+      unknown
+    >;
+    const value = union(damageObservationSchema, speedObservationSchema).parse(
+      damage,
+    );
+    // Independent speed evidence has no HP payload and needs an explicit order.
+    if (value.type === "speed" && actionOrder == null) return fail();
+    const observation = Object.hasOwn(input, "actionOrder")
+      ? {
+          ...value,
+          actionOrder: nullable(actionOrderSchema).parse(actionOrder),
+        }
+      : value;
+    if (!Object.hasOwn(input, "savedInference")) return observation;
+    const saved = object({
+      source: string,
+      revealedInfo: revealedInfoSchema,
+      result: union(string, inferenceResultSchema),
+    }).parse(savedInference);
+    const result = savedInferenceResult(saved);
+    if (
+      saved.source !== JSON.stringify(observation) ||
+      saved.revealedInfo.pokemonId !== value.targetPokemonId ||
+      result.targetPokemonId !== value.targetPokemonId ||
+      result.observationIds.length !== 1 ||
+      result.observationIds[0] !== value.id ||
+      result.expiresAt !== value.expiresAt ||
+      Date.parse(result.calculatedAt) >= Date.parse(result.expiresAt) ||
+      Object.entries(value.context.versions).some(
+        ([key, version]) =>
+          result.versions[key as keyof typeof result.versions] !== version,
+      )
+    )
+      return fail();
+    return { ...observation, savedInference: saved };
+  },
+);
 const outcomeSchema = object({
   damage: integer,
   probability: probabilitySchema,
@@ -257,12 +334,33 @@ export const calculationResultSchema = union(
     reason: string,
   }),
 );
-export const searchSchema = object({
+export const generationScopeSchema = object({
+  kind: union(literal("finite-profiles"), literal("saved-build")),
+  visited: integer,
+  candidates: integer,
+  complete: boolean,
+});
+const baseSearchSchema = object({
   explored: integer,
   unexplored: integer,
   cutoffReason: nullable(string),
 });
-export const inferenceResultSchema = object({
+export const searchSchema = schema(
+  (
+    input,
+  ): Infer<typeof baseSearchSchema> & {
+    generation?: Infer<typeof generationScopeSchema>;
+  } => {
+    if (!input || typeof input !== "object" || Array.isArray(input))
+      return fail();
+    const { generation, ...base } = input as Record<string, unknown>;
+    const result = baseSearchSchema.parse(base);
+    return Object.hasOwn(input, "generation")
+      ? { ...result, generation: generationScopeSchema.parse(generation) }
+      : result;
+  },
+);
+const baseInferenceResultSchema = object({
   ...header,
   targetPokemonId: uuidSchema,
   candidates: array(
@@ -277,6 +375,64 @@ export const inferenceResultSchema = object({
   calculatedAt: utcSchema,
   expiresAt: utcSchema,
 });
+/** Optional diagnostics preserve legacy v1 records. */
+export const inferenceEvidenceSchema = object({
+  candidateId: string,
+  observationId: nullable(uuidSchema),
+  eventId: string,
+  likelihood: nullable(probabilitySchema),
+  applied: boolean,
+  reason: string,
+});
+const equivalenceGroupSchema = object({
+  candidateIds: array(string),
+  weight: probabilitySchema,
+  scope: literal("evaluated-contexts"),
+});
+export const inferenceResultSchema = schema(
+  (
+    input,
+  ): Infer<typeof baseInferenceResultSchema> & {
+    evidence?: Infer<typeof inferenceEvidenceSchema>[];
+    equivalenceGroups?: Infer<typeof equivalenceGroupSchema>[];
+  } => {
+    if (!input || typeof input !== "object" || Array.isArray(input))
+      return fail();
+    const { evidence, equivalenceGroups, ...base } = input as Record<
+      string,
+      unknown
+    >;
+    const result = baseInferenceResultSchema.parse(base);
+    const diagnostics: {
+      evidence?: Infer<typeof inferenceEvidenceSchema>[];
+      equivalenceGroups?: Infer<typeof equivalenceGroupSchema>[];
+    } = {};
+    if (Object.hasOwn(input, "evidence"))
+      diagnostics.evidence = array(inferenceEvidenceSchema).parse(evidence);
+    if (Object.hasOwn(input, "equivalenceGroups")) {
+      const groups = array(equivalenceGroupSchema).parse(equivalenceGroups);
+      const weights = new Map<string, number>(
+        result.candidates.map((c) => [c.build.id, c.weight]),
+      );
+      const seen = new Set<string>();
+      if (weights.size !== result.candidates.length) return fail();
+      for (const group of groups) {
+        if (!group.candidateIds.length) return fail();
+        let sum = 0;
+        for (const id of group.candidateIds) {
+          const weight = weights.get(id);
+          if (weight === undefined || seen.has(id)) return fail();
+          seen.add(id);
+          sum += weight;
+        }
+        if (Math.abs(sum - group.weight) > 1e-12) return fail();
+      }
+      if (seen.size !== weights.size) return fail();
+      diagnostics.equivalenceGroups = groups;
+    }
+    return { ...result, ...diagnostics };
+  },
+);
 const workerHeader = {
   protocolVersion: literal(1),
   requestId: uuidSchema,
@@ -451,6 +607,15 @@ export type Build = Infer<typeof buildSchema>;
 export type Observation = Infer<typeof observationSchema>;
 export type CalculationResult = Infer<typeof calculationResultSchema>;
 export type InferenceResult = Infer<typeof inferenceResultSchema>;
+export function savedInferenceResult(saved: {
+  result: unknown;
+}): InferenceResult {
+  return inferenceResultSchema.parse(
+    typeof saved.result === "string"
+      ? unpackInference(saved.result)
+      : saved.result,
+  );
+}
 export type WorkerRequest = Infer<typeof workerRequestSchema>;
 export type WorkerResponse = Infer<typeof workerResponseSchema>;
 export type Mutation = Infer<typeof mutationSchema>;

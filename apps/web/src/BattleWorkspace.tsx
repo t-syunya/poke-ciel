@@ -55,7 +55,7 @@ function StateInput({
   onChange,
   ...props
 }: Omit<InputHTMLAttributes<HTMLInputElement>, "onChange"> & {
-  onChange?: (event: ChangeEvent<HTMLInputElement>) => boolean | void;
+  onChange?: (event: ChangeEvent<HTMLInputElement>) => boolean | undefined;
 }) {
   const [draft, setDraft] = useState(value);
   useEffect(() => setDraft(value), [value]);
@@ -82,7 +82,7 @@ export function BattleStateFields({
   facts,
 }: {
   state: BattleState;
-  change: (state: BattleState) => boolean | void;
+  change: (state: BattleState) => boolean | undefined;
   facts?: { abilities: NamedEntry[]; items: NamedEntry[] };
 }) {
   const inputPrefix = useId();

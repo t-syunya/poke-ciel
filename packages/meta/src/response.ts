@@ -4,7 +4,7 @@ import {
   type MetaResult,
   normalizeSynthetic,
   speciesId,
-} from "./index";
+} from "./index.ts";
 
 function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value))

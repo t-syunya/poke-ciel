@@ -2789,7 +2789,7 @@ test("temporary outbox new edits stop exactly at abandonment and reject oversize
       "edit",
       {
         ...original.payload,
-        moves: Array(10000).fill("tackle"),
+        moves: Array(150000).fill("tackle"),
       },
       large.state.authority,
     ),
@@ -3069,7 +3069,7 @@ test("temporary outbox retains pending bytes on offline, conflict and session re
 });
 
 test("temporary outbox revalidates the exact wire size of persisted edits before network access", async () => {
-  for (const size of [65535, 65536, 65537]) {
+  for (const size of [1048575, 1048576, 1048577]) {
     const f = syncFixture();
     await f.store.enqueue(
       battleId,
@@ -3092,7 +3092,7 @@ test("temporary outbox revalidates the exact wire size of persisted edits before
       calls++;
       return request(...args);
     };
-    if (size > 65536) {
+    if (size > 1048576) {
       await assert.rejects(f.store.flush(battleId), /size/);
       assert.equal(calls, 0);
       assert.deepEqual(f.pending.get(battleId), saved);

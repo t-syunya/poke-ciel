@@ -1,4 +1,4 @@
-import { type Build, buildSchema } from "../../domain/src/index";
+import { type Build, buildSchema } from "../../domain/src/index.ts";
 
 const keys = ["hp", "atk", "def", "spa", "spd", "spe"] as const;
 type Stat = (typeof keys)[number];

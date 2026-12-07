@@ -9,7 +9,9 @@ import type {
   SyncSession,
   TemporaryConflictComparison,
 } from "../../../packages/sync/src/session.mjs";
+import { ObservationInference } from "./ObservationInference";
 import { type HpDraft, hpDraft, parseHpDraft } from "./observationHp";
+import { attachObservationInference } from "./observationInferencePersistence";
 import {
   newRevealedInfo,
   parseNewTemporaryPayload,
@@ -229,6 +231,7 @@ export function TemporaryInfo({
           </label>
           <p>
             共通契約の観測または推定結果を入力します。観測の対戦IDは上の対戦IDと一致させてください。
+            独立した行動順はtypeをspeed、payloadをnullとし、actionOrderに行動順と確認した条件を指定します。
             既存の対戦は置き換えません。保存によって計算の検証済み状態や期限を更新することはありません。
           </p>
           <button type="submit">観測・推定結果を新規保存して同期</button>
@@ -271,6 +274,42 @@ export function TemporaryInfo({
       </p>
       {state.status === "loading" && <p>一時情報を確認中です。</p>}
       {state.status === "saving" && <p>一時情報を送信中です。</p>}
+      {available &&
+        state.status === "ready" &&
+        !state.conflict &&
+        state.envelope?.battleId === battleId &&
+        state.envelope.payload &&
+        "eventId" in state.envelope.payload && (
+          <ObservationInference
+            key={`${battleId}:${state.envelope.revision}`}
+            session={session}
+            envelope={state.envelope}
+            save={async (result, constraints) => {
+              const expected = state.envelope;
+              if (!expected) return;
+              const payload = await attachObservationInference(
+                expected,
+                result,
+                constraints,
+              );
+              await view.edit(
+                battleId,
+                payload,
+                (input, current, onPersisted) => {
+                  if (current.revision !== expected.revision)
+                    throw new Error("revision changed");
+                  return session.saveTemporary(
+                    battleId,
+                    "edit",
+                    input,
+                    current,
+                    onPersisted,
+                  );
+                },
+              );
+            }}
+          />
+        )}
       <button
         type="button"
         disabled={
@@ -548,8 +587,20 @@ function ObservationEditor({
 }) {
   const [enabled, setEnabled] = useState(payload.enabled);
   const [reliability, setReliability] = useState(payload.reliability);
-  const [before, setBefore] = useState(() => hpDraft(payload.payload.before));
-  const [after, setAfter] = useState(() => hpDraft(payload.payload.after));
+  const [actionOrder, setActionOrder] = useState(payload.actionOrder ?? null);
+  const [kind, setKind] = useState(payload.type);
+  const emptyHp = {
+    kind: "exact",
+    value: 0,
+    full: null,
+    fainted: null,
+  } as const;
+  const [before, setBefore] = useState(() =>
+    hpDraft(payload.type === "damage" ? payload.payload.before : emptyHp),
+  );
+  const [after, setAfter] = useState(() =>
+    hpDraft(payload.type === "damage" ? payload.payload.after : emptyHp),
+  );
   const [invalidHp, setInvalidHp] = useState(false);
   const [invalidBuild, setInvalidBuild] = useState(false);
   const [invalidContext, setInvalidContext] = useState(false);
@@ -577,15 +628,20 @@ function ObservationEditor({
         try {
           if (Object.values(invalidCurrentHp).some(Boolean))
             throw new Error("invalid current HP");
-          const hp = {
-            before: parseHpDraft(before),
-            after: parseHpDraft(after),
-          };
+          const hp =
+            kind === "damage"
+              ? {
+                  before: parseHpDraft(before),
+                  after: parseHpDraft(after),
+                }
+              : null;
           setInvalidHp(false);
           let input: Observation;
           try {
             input = parseObservationDraft(payload, {
+              type: kind,
               payload: hp,
+              actionOrder,
               context,
               enabled,
               reliability,
@@ -956,8 +1012,90 @@ function ObservationEditor({
           </fieldset>
         ))}
       </fieldset>
-      <HpEditor label="変化前HP" draft={before} change={setBefore} />
-      <HpEditor label="変化後HP" draft={after} change={setAfter} />
+      <fieldset>
+        <legend>観測の種類と行動順</legend>
+        <label>
+          観測の種類
+          <select
+            value={kind}
+            onChange={(event) =>
+              setKind(event.target.value === "speed" ? "speed" : "damage")
+            }
+          >
+            <option value="damage">ダメージと任意の行動順</option>
+            <option value="speed">独立した行動順（HP変化なし）</option>
+          </select>
+        </label>
+        {kind === "speed" && (
+          <p>
+            HP変化は保存しません。別の出来事は別のイベントIDで登録してください。行動順を指定してください。
+          </p>
+        )}
+        <p>
+          対象個体の行動順を記録します。不明な条件や未検証の速度計算では候補を除外しません。
+        </p>
+        <label>
+          行動順の記録
+          <select
+            value={actionOrder?.order ?? "unknown"}
+            onChange={(event) =>
+              setActionOrder(
+                event.target.value === "unknown"
+                  ? null
+                  : {
+                      ...(actionOrder ?? {
+                        samePriority: null,
+                        trickRoom: null,
+                        attackerTailwind: null,
+                        defenderTailwind: null,
+                      }),
+                      order:
+                        event.target.value === "before" ? "before" : "after",
+                    },
+              )
+            }
+          >
+            <option value="unknown">記録なし</option>
+            <option value="before">対象個体が先に行動</option>
+            <option value="after">対象個体が後に行動</option>
+          </select>
+        </label>
+        {actionOrder &&
+          (
+            [
+              ["samePriority", "両者が同じ優先度"],
+              ["trickRoom", "トリックルーム"],
+              ["attackerTailwind", "攻撃側のおいかぜ"],
+              ["defenderTailwind", "防御側のおいかぜ"],
+            ] as const
+          ).map(([field, label]) => (
+            <label key={field}>
+              {label}
+              <select
+                value={String(actionOrder[field])}
+                onChange={(event) =>
+                  setActionOrder({
+                    ...actionOrder,
+                    [field]:
+                      event.target.value === "null"
+                        ? null
+                        : event.target.value === "true",
+                  })
+                }
+              >
+                <option value="null">未確認</option>
+                <option value="true">はい</option>
+                <option value="false">いいえ</option>
+              </select>
+            </label>
+          ))}
+      </fieldset>
+      {kind === "damage" && (
+        <>
+          <HpEditor label="変化前HP" draft={before} change={setBefore} />
+          <HpEditor label="変化後HP" draft={after} change={setAfter} />
+        </>
+      )}
       {invalidBuild && (
         <p role="alert">
           個体の入力を確認してください。能力値は0以上の整数、配分は各0〜32です。

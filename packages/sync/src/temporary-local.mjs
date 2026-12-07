@@ -5,11 +5,12 @@ import {
   temporaryEnvelopeSchema,
   uuidSchema,
 } from "../../domain/src/index.ts";
+import { TEMPORARY_BYTES } from "../../domain/src/temporary-limits.ts";
 import { TemporaryRejections } from "./temporary-rejections.mjs";
 
 function encodeMutation(mutation) {
   const body = JSON.stringify(mutation);
-  if (new TextEncoder().encode(body).byteLength > 65536)
+  if (new TextEncoder().encode(body).byteLength > TEMPORARY_BYTES)
     throw new TypeError("invalid temporary mutation size");
   return body;
 }

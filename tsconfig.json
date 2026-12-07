@@ -10,6 +10,7 @@
     "playwright.config.ts",
     "tests/**/*.ts",
     "packages/domain/src/**/*.ts",
-    "packages/battle-engine/src/**/*.ts"
+    "packages/battle-engine/src/**/*.ts",
+    "packages/inference/src/**/*.ts"
   ]
 }

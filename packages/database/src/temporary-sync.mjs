@@ -5,6 +5,7 @@ import {
   temporaryEnvelopeSchema,
   uuidSchema,
 } from "../../domain/src/index.ts";
+import { TEMPORARY_BYTES } from "../../domain/src/temporary-limits.ts";
 import { ABANDONED_MS, TEMPORARY_MS } from "../../storage/src/retention.mjs";
 import { canonical, ResourceError } from "./resources.mjs";
 import {
@@ -71,7 +72,7 @@ export async function syncTemporary(
   const current = await store.readEnvelope(ownerId, battleId);
   if (!current && input.operation !== "create") conflict();
   const request = canonical(input);
-  if (Buffer.byteLength(request) > 65536)
+  if (Buffer.byteLength(request) > TEMPORARY_BYTES)
     throw new TypeError("invalid temporary mutation size");
   const hash = createHash("sha256").update(request).digest("hex");
   const statement = (sql, ...args) => db.prepare(sql).bind(...args);
