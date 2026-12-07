@@ -6,6 +6,7 @@ import {
   readFile,
   rename,
   unlink,
+  writeFile,
 } from "node:fs/promises";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -37,6 +38,66 @@ describe("local meta failed-write retention", () => {
     const before = await readFile(path, "utf8");
     return { directory, store, path, before };
   }
+
+  it("reclaims a pre-rename staging copy on restart without touching unrelated files", async () => {
+    const { directory, path, before } = await setup();
+    const staging = `${path}.00000000-0000-4000-8000-000000000001.tmp`;
+    const state = JSON.parse(before);
+    state.references = [
+      {
+        battleId: "expired",
+        objectId: "a".repeat(64),
+        lastManualEditAt: 0,
+        finishedAt: 0,
+      },
+    ];
+    const bytes = JSON.stringify(state);
+    await writeFile(path, bytes);
+    await writeFile(staging, bytes);
+    const unrelated = `${path}.unrelated.tmp`;
+    await writeFile(unrelated, "unrelated");
+    const restarted = new LocalMetaRepository(directory);
+    await restarted.cleanup(7 * 86_400_000);
+    expect(await readdir(directory)).toEqual([
+      "m06-synthetic.json",
+      "m06-synthetic.json.unrelated.tmp",
+    ]);
+    expect(await restarted.read("a".repeat(64))).toBeNull();
+    expect(await restarted.battleReferences()).toEqual([]);
+    expect(await readFile(unrelated, "utf8")).toBe("unrelated");
+  });
+
+  it("waits for an active writer before reclaiming staging files and evaluating cleanup time", async () => {
+    const { directory, store } = await setup();
+    let release!: () => void;
+    let entered!: () => void;
+    const paused = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const realRename = vi.mocked(rename).getMockImplementation();
+    if (!realRename) throw new Error("missing rename");
+    vi.mocked(rename).mockImplementationOnce(async (...args) => {
+      entered();
+      await gate;
+      return realRename(...args);
+    });
+    const writing = store.create("b".repeat(64), "new snapshot");
+    await paused;
+    const clock = vi.fn(() => 1);
+    const cleaning = new LocalMetaRepository(directory).cleanup(clock);
+    expect(clock).not.toHaveBeenCalled();
+    expect(
+      (await readdir(directory)).some((name) => name.endsWith(".tmp")),
+    ).toBe(true);
+    release();
+    await writing;
+    await cleaning;
+    expect(clock).toHaveBeenCalledOnce();
+    expect(await readdir(directory)).toEqual(["m06-synthetic.json"]);
+  });
 
   it("removes a complete staging copy after rename failure and preserves the published state", async () => {
     const { directory, store, path, before } = await setup();

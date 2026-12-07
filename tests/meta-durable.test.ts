@@ -1265,7 +1265,7 @@ describe("synthetic SQLite/R2 durable meta storage", () => {
     s.setNow(1000);
     await s.battles.create("owner", "expired", {});
     await s.refs.retain("owner", "expired", 0, version, "example");
-    const now = 1000 + 37 * DAY;
+    let now = 1000 + 37 * DAY - 1;
     s.setNow(now);
     const acquire = vi.fn(async () => data(now));
     const authorityError = new Error("authority unavailable");
@@ -1275,6 +1275,7 @@ describe("synthetic SQLite/R2 durable meta storage", () => {
       store: s.store,
       battles: s.battles,
       battleOwner: async () => {
+        now = 1000 + 37 * DAY;
         throw authorityError;
       },
       clock: () => now,

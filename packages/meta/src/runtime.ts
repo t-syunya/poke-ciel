@@ -180,7 +180,7 @@ export function createLocalMetaRuntime(
       }
       if (failures.length) {
         try {
-          await job.store.cleanup(attempt.now);
+          await job.store.cleanup(clock);
         } catch (error) {
           failures.push(error);
         }

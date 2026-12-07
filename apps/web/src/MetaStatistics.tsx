@@ -75,6 +75,10 @@ export function MetaStatistics({ authenticated }: { authenticated: boolean }) {
   const requestEpoch = useRef(0);
   currentIdentity.current = identity;
   const authority = useRef<TemporaryView | null>(null);
+  const authorityHandlers = useRef<{
+    load: ConstructorParameters<typeof TemporaryView>[0];
+    notify: ConstructorParameters<typeof TemporaryView>[1];
+  } | null>(null);
   const authorityState = useRef<TemporaryViewState>({
     status: "hidden",
     envelope: null,
@@ -137,8 +141,8 @@ export function MetaStatistics({ authenticated }: { authenticated: boolean }) {
   }, [authenticated, id]);
   useEffect(() => {
     let active = true;
-    const view = new TemporaryView(
-      async (selected) => {
+    authorityHandlers.current = {
+      load: async (selected) => {
         const response = await fetch(
           `/api/temporary/${encodeURIComponent(selected)}`,
           {
@@ -152,7 +156,7 @@ export function MetaStatistics({ authenticated }: { authenticated: boolean }) {
           throw new Error("revision changed");
         return envelope;
       },
-      (state) => {
+      notify: (state) => {
         if (active) authorityState.current = state;
         if (
           active &&
@@ -169,9 +173,19 @@ export function MetaStatistics({ authenticated }: { authenticated: boolean }) {
           });
         }
       },
-    );
+    };
+    // Preserve clock progress across selections, including wall-clock rollback.
+    if (!authority.current)
+      authority.current = new TemporaryView(
+        (selected) => {
+          const handlers = authorityHandlers.current;
+          if (!handlers) throw new Error("unavailable");
+          return handlers.load(selected);
+        },
+        (state) => authorityHandlers.current?.notify(state),
+      );
+    const view = authority.current;
     authorityState.current = { status: "hidden", envelope: null };
-    authority.current = view;
     const check = setInterval(() => view.check(), 250);
     const verify = setInterval(() => void view.verify(), 5000);
     const resume = () => {

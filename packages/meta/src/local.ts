@@ -1,7 +1,14 @@
 // Offline-only, single-process repository. No Worker binding or HTTP route
 // imports this module. The directory must be dedicated to synthetic M06 data.
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, open, readFile, rename, unlink } from "node:fs/promises";
+import {
+  mkdir,
+  open,
+  readdir,
+  readFile,
+  rename,
+  unlink,
+} from "node:fs/promises";
 import { resolve } from "node:path";
 import { temporaryLifetime } from "../../storage/src/retention.mjs";
 import { normalizeNamedSynthetic, type SourceNameResolver } from "./catalog";
@@ -40,6 +47,23 @@ export class LocalMetaRepository implements MetaStorage {
     const work = preceding
       .catch(() => {})
       .then(async () => {
+        // The path queue excludes active writers in this single-process store.
+        // Reclaim only regular staging files with our generated UUID format.
+        try {
+          for (const entry of await readdir(resolve(this.path, ".."), {
+            withFileTypes: true,
+          })) {
+            if (
+              entry.isFile() &&
+              /^m06-synthetic\.json\.[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.tmp$/.test(
+                entry.name,
+              )
+            )
+              await unlink(resolve(this.path, "..", entry.name));
+          }
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
         let state: State;
         try {
           state = JSON.parse(await readFile(this.path, "utf8"));
@@ -442,18 +466,19 @@ export class LocalMetaRepository implements MetaStorage {
       .catch(() => {});
     return work;
   }
-  runUpdate<T>(action: () => Promise<T>, now: number) {
+  runUpdate<T>(action: () => Promise<T>, clock: () => number) {
     return this.exclusive(async () => {
       const result = await action();
-      await this.prune(now);
+      await this.prune(clock);
       return result;
     });
   }
-  cleanup(now: number) {
+  cleanup(now: number | (() => number)) {
     return this.exclusive(() => this.prune(now));
   }
-  private prune(now: number) {
+  private prune(time: number | (() => number)) {
     return this.transaction((state) => {
+      const now = typeof time === "function" ? time() : time;
       const plan = planMetaRetention({
         now,
         current: state.head?.current ?? null,
@@ -559,7 +584,7 @@ export async function updateLocalMeta(options: {
         data.length === ids.length &&
         data.every((entry) => entry.missing.length < 6),
     });
-  return enabled ? store.runUpdate(update, now) : update();
+  return enabled ? store.runUpdate(update, clock) : update();
 }
 
 export async function readLocalMeta(

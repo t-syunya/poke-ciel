@@ -84,7 +84,7 @@ export function createDurableMetaRuntime(options: {
       // Cleanup preserves live refs, heads and unconfirmed writers using
       // SQL deadlines independently of reconciliation.
       try {
-        await store.cleanup(now);
+        await store.cleanup(clock());
       } catch (error) {
         failures.push(error);
       }

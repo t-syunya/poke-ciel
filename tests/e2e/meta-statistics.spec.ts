@@ -269,6 +269,16 @@ test("認証後だけ環境統計を表示し、フォルム切替と未確認�
   finishedAt = await page.evaluate(() => Date.now());
   await restore.click();
   await expect(region).toContainText(referenceVersion);
+  // Selection changes must retain the clock reached before wall rollback.
+  await page.clock.setSystemTime(now - 1000);
+  await input.fill("exampleform");
+  await input.fill("example");
+  await region
+    .getByLabel("対戦ID", { exact: true })
+    .fill("00000000-0000-4000-8000-000000000002");
+  await region.getByLabel("対戦ID", { exact: true }).fill(battleId);
+  await region.getByLabel("対戦のrevision").fill("0");
+  await region.getByLabel("対戦のrevision").fill("1");
   let release = () => {};
   delay = new Promise<void>((resolve) => {
     release = resolve;
@@ -276,8 +286,7 @@ test("認証後だけ環境統計を表示し、フォルム切替と未確認�
   waiting = false;
   await restore.click();
   await expect.poll(() => waiting).toBe(true);
-  // Wall rollback cannot extend the deadline tracked by monotonic time.
-  await page.clock.setSystemTime(now - 1000);
+  // The delayed response crosses the deadline despite the earlier rollback.
   await page.clock.fastForward(7 * 86_400_000);
   await expect(region).not.toContainText(referenceVersion);
   await expect(region).not.toContainText(success);

@@ -131,8 +131,9 @@ describe("approved battle meta HTTP contract", () => {
         0,
       );
     }
-    const now = 7 * DAY;
+    let now = 7 * DAY - 1;
     const read = vi.fn(async () => {
+      now = 7 * DAY;
       throw new Error("read failed");
     });
     const owner = vi.fn(async (id: string) => {
@@ -619,6 +620,69 @@ function job(store: LocalMetaRepository, now: number, percentage = 50) {
   };
 }
 describe("M06 offline persisted lifecycle", () => {
+  it.each([
+    "edit",
+    "finish",
+  ] as const)("prunes expired references after a battle %s during acquisition", async (event) => {
+    const { store, directory } = await setup();
+    await updateLocalMeta(job(store, 0));
+    const original = (await store.head())?.current as string;
+    await store.retainSpecies(
+      {
+        battleId: "expired",
+        objectId: original,
+        lastManualEditAt: 0,
+        finishedAt: 0,
+      },
+      "example",
+      0,
+    );
+    await updateLocalMeta(job(store, DAY, 60));
+    const reference = await store.retainSpecies(
+      {
+        battleId: "active",
+        objectId: (await store.head())?.current as string,
+        lastManualEditAt: DAY,
+        finishedAt: null,
+      },
+      "example",
+      DAY,
+    );
+    let now = 7 * DAY - 1;
+    const startedAt = now;
+    const options = job(store, startedAt, 70);
+    const other = new LocalMetaRepository(directory);
+    let changed = false;
+    const result = await updateLocalMeta({
+      ...options,
+      clock: () => now,
+      fixture: async (id) => {
+        if (!changed) {
+          changed = true;
+          now = 7 * DAY;
+          expect(
+            await other.acceptBattleEvent("active", reference, event, now),
+          ).toHaveLength(1);
+        }
+        return options.fixture(id);
+      },
+    });
+    expect(result).toEqual({ status: "updated" });
+    expect(await readLocalMeta(other, "example", now, true)).toMatchObject({
+      data: { fetchedAt: startedAt },
+    });
+    expect(await other.read(original)).toBeNull();
+    const state = JSON.parse(
+      await readFile(resolve(directory, "m06-synthetic.json"), "utf8"),
+    );
+    expect(state.references).toEqual([
+      {
+        ...reference,
+        lastManualEditAt: event === "edit" ? now : DAY,
+        finishedAt: event === "finish" ? now : null,
+      },
+    ]);
+  });
   it("rejects future acquisitions on retain and restore without changing persisted authority", async () => {
     const { store, directory } = await setup();
     await updateLocalMeta(job(store, 1000));
