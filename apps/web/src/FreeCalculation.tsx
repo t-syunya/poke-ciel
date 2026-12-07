@@ -29,6 +29,7 @@ import {
   swapCalculation,
 } from "./freeCalculationModel";
 import { NatureChoice } from "./NatureChoice";
+import { PlanningSupport } from "./PlanningSupport";
 
 type CatalogMaster = Omit<DamageMaster, "species" | "moves"> & {
   species: (DamageMaster["species"][number] & NamedEntry)[];
@@ -778,6 +779,7 @@ function Calculator({
             master={master}
           />
         ))}
+      <PlanningSupport master={master} draft={draft} />
     </>
   );
 }
