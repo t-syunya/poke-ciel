@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { battleStartFingerprint } from "../../domain/src/battle-editor.ts";
 import {
   compatibleMutationSchema,
   longTermResourceSchema,
@@ -47,6 +49,16 @@ export class ResourceError extends Error {
 const reject = (status, code, revision) => {
   throw new ResourceError(status, code, revision);
 };
+
+function battleMutationRequest(wire) {
+  if (wire.payload?.kind !== "battle") return canonical(wire);
+  return canonical({
+    requestHash: createHash("sha256").update(canonical(wire)).digest("hex"),
+    resourceId: wire.resourceId ?? wire.payload.id,
+    baseRevision: wire.operation === "create" ? -1 : wire.baseRevision,
+    payload: { kind: "battle", status: wire.payload.status },
+  });
+}
 
 function mutationResult(row, request, mutation) {
   if (
@@ -132,20 +144,114 @@ export class Resources {
     )
       reject(400, "invalid_input");
     await this.approved(owner);
-    const references = referenceGuard(payload, owner);
-    const result = await this.statement(
+    const references =
+      payload.kind === "battle"
+        ? await this.battleStartGuard(owner, payload)
+        : referenceGuard(payload, owner);
+    const insert = this.statement(
       `INSERT INTO resources(id,owner_id,revision,payload) SELECT ?,?,0,? WHERE EXISTS(SELECT 1 FROM resource_access WHERE user_id=? AND status='approved') AND ${references.sql} ON CONFLICT(id) DO NOTHING RETURNING id`,
       id,
       owner,
       canonical(payload),
       owner,
       ...references.args,
-    ).first();
+    );
+    let result;
+    if (payload.kind === "battle" && payload.status === "finished") {
+      const results = await this.db.batch([
+        insert,
+        this.statement(
+          `INSERT INTO resource_mutations(owner_id,mutation_id,resource_id,request,response,created_at)
+          SELECT ?,?,?,?,?,? WHERE changes()=1`,
+          owner,
+          crypto.randomUUID(),
+          id,
+          battleMutationRequest({ operation: "create", payload }),
+          canonical({ resourceId: id, revision: 0 }),
+          this.now(),
+        ),
+      ]);
+      if (
+        !Array.isArray(results) ||
+        results.length !== 2 ||
+        Array.from(results).some(
+          (row) => row?.success !== true || !Array.isArray(row.results),
+        )
+      )
+        throw new Error("battle creation unavailable");
+      result =
+        results[0].results[0]?.id === id || results[0].meta?.changes === 1;
+    } else result = await insert.first();
     if (!result) reject(409, "already_exists");
     return { resourceId: id, revision: 0 };
   }
+  // Validate the detached start copy against owned, live source bytes. Repeat
+  // those byte comparisons in INSERT so edits/trash during preflight cannot
+  // authorize a snapshot which was never accepted together.
+  async battleStartGuard(owner, battle) {
+    // Recovery may reuse a start copy already validated for this owner. Its
+    // identity changes, but its detached party/member snapshot does not.
+    const accepted = await this.statement(
+      "SELECT * FROM resources WHERE owner_id=? AND json_extract(payload,'$.kind')='battle' AND json_extract(payload,'$.partyId')=? AND json_extract(payload,'$.partyRevision')=? AND json_extract(payload,'$.startedAt')=?",
+      owner,
+      battle.partyId,
+      battle.partyRevision,
+      battle.startedAt,
+    ).all();
+    for (const row of accepted.results) {
+      const source = longTermResourceSchema.parse(JSON.parse(row.payload));
+      if (
+        battleStartFingerprint({ ...source, id: battle.id }) ===
+        battleStartFingerprint(battle)
+      )
+        return {
+          sql: "EXISTS(SELECT 1 FROM resources AS target WHERE target.id=? AND target.owner_id=? AND target.payload=?)",
+          args: [row.id, owner, row.payload],
+        };
+    }
+    const partyRow = await this.read(owner, battle.partyId);
+    const party = JSON.parse(partyRow.payload);
+    if (
+      party.kind !== "party" ||
+      party.revision !== battle.partyRevision ||
+      ["rulesetId", "dataVersion", "engineVersion"].some(
+        (key) => party[key] !== battle.versions[key],
+      )
+    )
+      reject(409, "battle_source_conflict");
+    const rows = [partyRow];
+    for (let index = 0; index < 6; index++) {
+      const member = battle.own[index];
+      const sourceId = party.slots[index];
+      if (sourceId === null) {
+        if (member !== null) reject(409, "battle_source_conflict");
+        continue;
+      }
+      if (!member) reject(409, "battle_source_conflict");
+      const row = await this.read(owner, sourceId);
+      const individual = JSON.parse(row.payload);
+      if (
+        individual.kind !== "individual" ||
+        canonical(individual.build) !== canonical(member.startBuild)
+      )
+        reject(409, "battle_source_conflict");
+      rows.push(row);
+    }
+    return {
+      sql: rows
+        .map(
+          () =>
+            "EXISTS(SELECT 1 FROM resources AS target WHERE target.id=? AND target.owner_id=? AND target.deleted_at IS NULL AND target.revision=? AND target.payload=?)",
+        )
+        .join(" AND "),
+      args: rows.flatMap((row) => [row.id, owner, row.revision, row.payload]),
+    };
+  }
   async list(owner, kind = null, cursor = null) {
-    if (kind !== null && !["individual", "box", "party"].includes(kind))
+    if (
+      kind !== null &&
+      !["individual", "box", "party", "battle"].includes(kind)
+    )
       throw new TypeError("invalid kind");
     let after = "";
     if (cursor !== null) {
@@ -352,8 +458,9 @@ export class Resources {
     // must not authorize a lifecycle-free temporary payload on the long DB.
     if ("pokemonId" in mutation.payload)
       reject(409, "temporary_requires_authority");
-    const request = canonical(wire);
-    if (new TextEncoder().encode(request).length > PAYLOAD_BYTES)
+    const encoded = canonical(wire);
+    const request = battleMutationRequest(wire);
+    if (new TextEncoder().encode(encoded).length > PAYLOAD_BYTES)
       reject(400, "invalid_input");
     const payloadId =
       "id" in mutation.payload
@@ -382,6 +489,17 @@ export class Resources {
       (mutation.payload.kind ?? "build")
     )
       reject(400, "resource_type_mismatch");
+    if (mutation.payload.kind === "battle") {
+      if (current.revision !== mutation.baseRevision)
+        reject(409, "revision_or_lease_conflict", current.revision);
+      const before = JSON.parse(current.payload);
+      if (
+        battleStartFingerprint(before) !==
+        battleStartFingerprint(mutation.payload)
+      )
+        reject(409, "battle_start_immutable");
+      if (before.status === "finished") reject(409, "battle_finished");
+    }
     const references = referenceGuard(mutation.payload, owner);
     const revision = mutation.baseRevision + 1;
     const response = canonical({ resourceId: mutation.resourceId, revision });

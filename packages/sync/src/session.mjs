@@ -1,12 +1,15 @@
+import { battleSchema } from "../../domain/src/battle.ts";
+import { battleStartFingerprint } from "../../domain/src/battle-editor.ts";
 import {
   assertTemporaryEnvelopeLive,
   buildSchema,
-  collectionResourceSchema,
+  managedResourceSchema as collectionResourceSchema,
   contextSchema,
   longTermResourceSchema,
   migrateBuild,
   mutationSchema,
   showdownIdSchema,
+  temporaryEnvelopeSchema,
   uuidSchema,
 } from "../../domain/src/index.ts";
 import { catalogResponse, openCatalog } from "../../master/src/browser.mjs";
@@ -670,8 +673,179 @@ export class SyncSession {
   async loadCollection(resourceId) {
     return this.#loadDraft(resourceId, collectionResourceSchema);
   }
+  async loadBattle(resourceId) {
+    const draft = await this.loadCollection(resourceId);
+    if (draft.payload.kind !== "battle") throw new TypeError("battle required");
+    return draft;
+  }
+  async restoreCloudBattle(resourceId) {
+    const generation = this.generation;
+    const draft = await this.loadBattle(resourceId);
+    if (generation !== this.generation) throw new Error("session changed");
+    const payload = await this.store.rememberBattle(draft.payload);
+    if (generation !== this.generation) throw new Error("session changed");
+    const restored = snapshot({
+      resourceId,
+      revision: payload.revision,
+      payload,
+    });
+    this.drafts.add(restored);
+    return restored;
+  }
+  async listLocalBattles() {
+    return this.listLocalCollection("battle");
+  }
+  async createBattle(input) {
+    if (input?.kind !== "battle") throw new TypeError("battle required");
+    return this.createCollection(input);
+  }
+  async confirmBattleStart(input) {
+    const battle = battleSchema.parse(input);
+    if (battle.revision !== 0 || battle.status !== "preparing")
+      throw new TypeError("new preparing battle required");
+    return this.#withEdit(async () => {
+      const generation = this.generation;
+      let entry = (await this.store.entries()).find(
+        (row) => row.resourceId === battle.id,
+      );
+      if (!entry) {
+        const known = (await this.listLocalBattles()).find(
+          (row) => row.resourceId === battle.id && row.status === "synced",
+        );
+        if (known) {
+          const draft = await this.loadBattle(battle.id);
+          if (JSON.stringify(draft.payload) !== JSON.stringify(battle))
+            throw new Error("battle start changed");
+          return;
+        }
+      }
+      if (!entry) {
+        await this.store.enqueue(
+          checkedMutation({
+            schemaVersion: 2,
+            operation: "create",
+            resourceId: battle.id,
+            baseRevision: 0,
+            mutationId: crypto.randomUUID(),
+            leaseToken: null,
+            payload: battle,
+          }),
+        );
+        entry = (await this.store.entries()).find(
+          (row) => row.resourceId === battle.id,
+        );
+      }
+      if (
+        !entry ||
+        entry.operation !== "create" ||
+        JSON.stringify(entry.payload) !== JSON.stringify(battle)
+      )
+        throw new Error("battle start changed");
+      if (generation !== this.generation) throw new Error("session changed");
+      const response = await this.request("/api/resources", {
+        method: "POST",
+        credentials: "same-origin",
+        cache: "no-store",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(battle),
+        signal: this.abort.signal,
+      });
+      if (generation !== this.generation) throw new Error("session changed");
+      if ([401, 403].includes(response.status)) this.hide();
+      if (!response.ok && response.status !== 409)
+        throw new Error("battle start unavailable");
+      if (response.status === 409) {
+        const check = await this.request(`/api/resources/${battle.id}`, {
+          credentials: "same-origin",
+          cache: "no-store",
+          signal: this.abort.signal,
+        });
+        if (generation !== this.generation) throw new Error("session changed");
+        if (check.status === 404) {
+          await this.store.settle(entry, {
+            status: "conflict",
+            httpStatus: 409,
+          });
+          await this.publish();
+          throw new Error("battle start rejected; review or withdraw in sync");
+        }
+      }
+      const draft = await this.loadBattle(battle.id);
+      if (generation !== this.generation) throw new Error("session changed");
+      if (JSON.stringify(draft.payload) !== JSON.stringify(battle))
+        throw new Error("battle start changed");
+      await this.store.settle(entry, { status: "synced", revision: 0 });
+      await this.store.rememberBattle(draft.payload);
+      if (generation !== this.generation) throw new Error("session changed");
+    });
+  }
+  async loadLocalBattle(resourceId) {
+    return this.loadLocalCollection(resourceId, "battle");
+  }
+  async saveBattleLocally(draft, input) {
+    if (draft?.payload.kind !== "battle" || input?.kind !== "battle")
+      throw new TypeError("battle required");
+    return this.saveCollectionLocally(draft, input);
+  }
+  async finishBattleTemporary(resourceId) {
+    uuidSchema.parse(resourceId);
+    const generation = this.generation;
+    while (this.busy) await this.syncing;
+    if (generation !== this.generation) throw new Error("session changed");
+    let finished = false;
+    await this.#withEdit(async () => {
+      const store = await this.#temporaryStore();
+      // Drain the original request. Conflicts require review; finishing never
+      // discards or rebases an observation under a different mutation ID.
+      await store.flush(resourceId, { automatic: true });
+      if (await store.pending(resourceId))
+        throw new Error("temporary mutation pending");
+      const response = await this.request(`/api/temporary/${resourceId}`, {
+        credentials: "same-origin",
+        cache: "no-store",
+        signal: this.abort.signal,
+      });
+      if (generation !== this.generation) throw new Error("session changed");
+      if ([401, 403].includes(response.status)) this.hide();
+      if (
+        response.status === 503 &&
+        response.headers.get("X-Temporary-Disabled") === "true"
+      ) {
+        finished = true;
+        return;
+      }
+      if (response.status === 404) {
+        finished = response.headers.get("X-Battle-Retired") === "true";
+        if (finished) await store.retireExpiredBattle(resourceId, true);
+        if (generation !== this.generation) throw new Error("session changed");
+        return;
+      }
+      if (!response.ok) throw new Error("temporary unavailable");
+      const envelope = temporaryEnvelopeSchema.parse(await response.json());
+      if (
+        generation !== this.generation ||
+        envelope.ownerId !== this.owner ||
+        envelope.battleId !== resourceId
+      )
+        throw new Error("temporary identity changed");
+      // Only server lifecycle metadata can acknowledge completion.
+      if (envelope.deletedAt !== null || envelope.finishedAt !== null) {
+        await store.refresh(resourceId, envelope);
+        if (generation !== this.generation) throw new Error("session changed");
+        finished = true;
+        return;
+      }
+      await store.enqueue(resourceId, "finish", undefined, envelope);
+      await store.flush(resourceId, { automatic: true });
+      if (await store.pending(resourceId))
+        throw new Error("temporary finish pending");
+      if (generation !== this.generation) throw new Error("session changed");
+      finished = true;
+    });
+    return finished;
+  }
   async listLocalCollection(kind) {
-    if (!["individual", "box", "party"].includes(kind))
+    if (!["individual", "box", "party", "battle"].includes(kind))
       throw new TypeError("invalid kind");
     if (!this.store || !this.owner) throw new Error("session unavailable");
     const generation = this.generation;
@@ -682,7 +856,7 @@ export class SyncSession {
     return snapshot(items);
   }
   async listCollection(kind, cursor = null) {
-    if (!["individual", "box", "party"].includes(kind))
+    if (!["individual", "box", "party", "battle"].includes(kind))
       throw new TypeError("invalid kind");
     if (
       cursor !== null &&
@@ -887,7 +1061,7 @@ export class SyncSession {
   }
   async restoreCollection(resourceId, kind) {
     uuidSchema.parse(resourceId);
-    if (!["individual", "box", "party"].includes(kind))
+    if (!["individual", "box", "party", "battle"].includes(kind))
       throw new TypeError("invalid kind");
     return this.#withEdit(async () => {
       if (!this.store || !this.owner) throw new Error("session unavailable");
@@ -1110,6 +1284,15 @@ export class SyncSession {
     return reports;
   }
   async resolveCreateConflict(report, input = null) {
+    if (
+      report?.local?.kind === "battle" &&
+      (input !== null ||
+        report.server ||
+        report.httpStatus !== 404 ||
+        report.local.revision !== 0 ||
+        report.local.status !== "preparing")
+    )
+      throw new Error("Battle editor reconciliation required");
     const payload =
       input === null ? null : collectionResourceSchema.parse(input);
     return this.#withEdit(async () => {
@@ -1119,6 +1302,23 @@ export class SyncSession {
       const generation = this.generation;
       if (payload === null) {
         await this.store.discardCreateConflict(expected);
+        if (
+          generation === this.generation &&
+          expected.payload.kind === "battle"
+        ) {
+          const battle = expected.payload;
+          const key = `poke-ciel-battle-start-v1:${JSON.stringify([this.owner, battle.partyId])}`;
+          const storage = globalThis.localStorage;
+          const raw = storage?.getItem(key);
+          if (raw) {
+            const remembered = JSON.parse(raw);
+            if (
+              remembered.partyId === battle.partyId &&
+              remembered.id === battle.id
+            )
+              storage.removeItem(key);
+          }
+        }
       } else {
         if (payload.revision !== 0 || payload.kind !== expected.payload.kind)
           throw new Error("invalid replacement creation");
@@ -1141,6 +1341,8 @@ export class SyncSession {
     });
   }
   async retryCollectionOperation(report) {
+    if (report?.local?.kind === "battle")
+      throw new Error("Battle editor reconciliation required");
     return this.#withEdit(async () => {
       const expected = this.comparisons.get(report);
       if (
@@ -1219,8 +1421,14 @@ export class SyncSession {
       // Lifecycle conflicts must not prevent unrelated edits from being
       // compared. They have a separate review flow and retain their operation.
       if (
-        entry.schemaVersion === 2 ||
-        (entry.schemaVersion === 3 && entry.operation !== "edit")
+        (entry.schemaVersion === 2 &&
+          !(
+            ["create", "trash", "restore"].includes(entry.operation) &&
+            entry.payload?.kind === "battle"
+          )) ||
+        (entry.schemaVersion === 3 &&
+          entry.operation !== "edit" &&
+          entry.payload?.kind !== "battle")
       )
         continue;
       if (generation !== this.generation) throw new Error("session changed");
@@ -1249,6 +1457,9 @@ export class SyncSession {
       if ([404, 410].includes(response.status)) {
         const comparison = snapshot({
           mutationId: entry.mutationId,
+          ...(["create", "trash", "restore"].includes(entry.operation)
+            ? { operation: entry.operation }
+            : {}),
           local: entry.payload,
           server: null,
           httpStatus: response.status,
@@ -1278,6 +1489,9 @@ export class SyncSession {
         throw new Error("stale comparison");
       const comparison = snapshot({
         mutationId: entry.mutationId,
+        ...(["create", "trash", "restore"].includes(entry.operation)
+          ? { operation: entry.operation }
+          : {}),
         local: entry.payload,
         server,
         deleted: server.deleted ?? false,
@@ -1289,6 +1503,8 @@ export class SyncSession {
     return comparisons;
   }
   async adoptConflict(comparison, rescue = null) {
+    if (comparison?.local?.kind === "battle")
+      throw new Error("Battle editor reconciliation required");
     const payload =
       rescue === null ? null : collectionResourceSchema.parse(rescue);
     return this.#withEdit(
@@ -1319,8 +1535,135 @@ export class SyncSession {
       true,
     );
   }
+  // Persist the reconciled editor before retiring the rejected wire request.
+  // A crash between the two leaves an explicit conflict, never an old editor
+  // that recovery could silently resend over the adopted server facts.
+  async adoptBattleConflict(comparison, input, persist) {
+    const local = battleSchema.parse(input);
+    const server = battleSchema.parse(comparison?.server?.payload);
+    if (
+      comparison?.local?.kind !== "battle" ||
+      typeof comparison.deleted !== "boolean" ||
+      (local.status === "finished" && server.status !== "finished") ||
+      battleStartFingerprint(local) !== battleStartFingerprint(server) ||
+      battleStartFingerprint(local) !== battleStartFingerprint(comparison.local)
+    )
+      throw new Error("Incompatible battle comparison");
+    return this.#withEdit(
+      async () => {
+        const expected = this.comparisons.get(comparison);
+        const store = this.store;
+        const generation = this.generation;
+        if (!store || !expected) throw new Error("comparison required");
+        const entry = (await store.entries()).find(
+          (row) => row.mutationId === expected.mutationId,
+        );
+        if (
+          generation !== this.generation ||
+          !sameOutboxEntry(entry, expected) ||
+          !(
+            [2, 3].includes(expected.schemaVersion) &&
+            ["edit", "create", "trash", "restore"].includes(expected.operation)
+          )
+        )
+          throw new Error("conflict changed");
+        await persist(structuredClone(server));
+        if (generation !== this.generation) throw new Error("session changed");
+        await store.adoptConflict(
+          expected,
+          comparison.server,
+          comparison.deleted,
+          null,
+        );
+        this.comparisons.delete(comparison);
+        this.conflictLeases.delete(expected.mutationId);
+        if (generation === this.generation) await this.publish();
+      },
+      true,
+      true,
+    );
+  }
   async retryConflict(comparison, input = comparison.local) {
+    if (comparison?.local?.kind === "battle")
+      throw new Error("Battle editor reconciliation required");
     const payload = structuredClone(input);
+    return this.#withEdit(() => this.#replaceComparison(comparison, payload));
+  }
+  // The editor transaction retains the source read-only and creates a durable
+  // copy before the rejected request is retired. Recovery after interruption
+  // reuses that identity; it never recreates the missing/colliding source ID.
+  async recoverBattleConflict(comparison, input, recoveredAs, persist) {
+    const local = battleSchema.parse(input);
+    uuidSchema.parse(recoveredAs);
+    if (
+      comparison?.local?.kind !== "battle" ||
+      recoveredAs === local.id ||
+      battleStartFingerprint(local) !== battleStartFingerprint(comparison.local)
+    )
+      throw new Error("Incompatible battle comparison");
+    if (comparison.server) {
+      const server = battleSchema.parse(comparison.server.payload);
+      if (
+        server.id !== local.id ||
+        comparison.server.resourceId !== local.id ||
+        comparison.server.revision !== server.revision ||
+        typeof comparison.deleted !== "boolean"
+      )
+        throw new Error("Invalid server comparison");
+    } else if (![404, 410].includes(comparison.httpStatus)) {
+      throw new Error("Verified missing battle required");
+    }
+    const rescue = battleSchema.parse({
+      ...local,
+      id: recoveredAs,
+      revision: 0,
+    });
+    checkedMutation({ schemaVersion: 2, operation: "create", payload: rescue });
+    return this.#withEdit(
+      async () => {
+        const expected = this.comparisons.get(comparison);
+        const store = this.store;
+        const generation = this.generation;
+        if (!store || !expected) throw new Error("comparison required");
+        const entry = (await store.entries()).find(
+          (row) => row.mutationId === expected.mutationId,
+        );
+        if (
+          generation !== this.generation ||
+          !sameOutboxEntry(entry, expected) ||
+          !["conflict", "blocked"].includes(entry.status)
+        )
+          throw new Error("conflict changed");
+        await persist(structuredClone(rescue));
+        if (generation !== this.generation) throw new Error("session changed");
+        await store.adoptConflict(
+          expected,
+          comparison.server,
+          comparison.deleted,
+          null,
+        );
+        this.comparisons.delete(comparison);
+        this.conflictLeases.delete(expected.mutationId);
+        if (generation === this.generation) await this.publish();
+      },
+      true,
+      true,
+    );
+  }
+  // The battle editor remains the durable latest intent. Retry that exact
+  // reviewed value, without adopting server facts into local Undo or virtual
+  // state. A later local edit is sent after this mutation is acknowledged.
+  async retryBattleConflict(comparison, input) {
+    const payload = battleSchema.parse(input);
+    const server = battleSchema.parse(comparison?.server?.payload);
+    if (
+      comparison?.local?.kind !== "battle" ||
+      server.status === "finished" ||
+      battleStartFingerprint(payload) !== battleStartFingerprint(server) ||
+      battleStartFingerprint(payload) !==
+        battleStartFingerprint(comparison.local)
+    )
+      throw new Error("Incompatible battle comparison");
     return this.#withEdit(() => this.#replaceComparison(comparison, payload));
   }
   async #replaceComparison(comparison, input) {

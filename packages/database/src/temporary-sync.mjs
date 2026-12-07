@@ -21,6 +21,7 @@ export async function syncTemporary(
   battleId,
   input,
   now = Date.now,
+  assertCreationAllowed = async () => {},
 ) {
   uuidSchema.parse(battleId);
   if (
@@ -93,9 +94,12 @@ export async function syncTemporary(
       record.accepted_at < 0 ||
       record.accepted_at > completedAt ||
       (!imported &&
-        record.accepted_at > (live.finishedAt ?? live.lastAcceptedEditAt))
+        live.finishedAt === null &&
+        record.accepted_at > live.lastAcceptedEditAt)
     )
       throw new Error("invalid temporary mutation record");
+    // Retirement can move both authority timestamps before an edit accepted
+    // during the cross-database handoff. Its atomic replay record still wins.
     return {
       id: battleId,
       revision: input.operation === "create" ? 0 : input.baseRevision + 1,
@@ -120,6 +124,7 @@ export async function syncTemporary(
   }
   const acceptedAt = store.writeTime();
   if (input.operation === "create") {
+    await assertCreationAllowed();
     if (current) conflict();
     const payload = canonical(
       assertTemporaryEnvelopeLive(

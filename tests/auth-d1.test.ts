@@ -10,6 +10,18 @@ import { Resources } from "../packages/database/src/resources.mjs";
 import { TemporaryBattles } from "../packages/database/src/temporary.mjs";
 import { syncTemporary } from "../packages/database/src/temporary-sync.mjs";
 import {
+  finishBattle,
+  prepareBattle,
+  revealBattleInfo,
+  setOpponent,
+  setSelection,
+} from "../packages/domain/src/battle";
+import {
+  individualSchema,
+  partySchema,
+  showdownIdSchema,
+} from "../packages/domain/src/index";
+import {
   sweepTemporary,
   TEMPORARY_MS,
 } from "../packages/storage/src/retention.mjs";
@@ -40,6 +52,152 @@ async function requireLoopback() {
   });
 }
 
+it("M05 real D1 preserves captured builds, unknown selections and revealed facts through terminal replay", async () => {
+  await requireLoopback();
+  const mf = new Miniflare({
+    modules: true,
+    script: "export default { fetch() { return new Response('local only') } }",
+    compatibilityDate: "2026-07-30",
+    d1Databases: ["DB"],
+    persist: false,
+  });
+  try {
+    const db = await mf.getD1Database("DB");
+    for (const name of [
+      "0000_auth.sql",
+      "0001_resources.sql",
+      "0002_battle_retirement.sql",
+    ]) {
+      const sql = readFileSync(
+        new URL(`../packages/database/migrations/${name}`, import.meta.url),
+        "utf8",
+      );
+      for (const statement of sql.replace(/^\s*--[^\n]*/gm, "").split(";"))
+        if (statement.trim()) await db.prepare(statement).run();
+    }
+    for (const owner of ["owner", "other"]) {
+      await db
+        .prepare(
+          "INSERT INTO user(id,name,email,emailVerified,createdAt,updatedAt) VALUES (?,?,?,1,0,0)",
+        )
+        .bind(owner, owner, `${owner}@example.test`)
+        .run();
+      await db
+        .prepare("INSERT INTO resource_access VALUES (?,'approved','member')")
+        .bind(owner)
+        .run();
+    }
+    const build = JSON.parse(
+      readFileSync(
+        new URL("./fixtures/domain/build-v1.json", import.meta.url),
+        "utf8",
+      ),
+    );
+    const individual = individualSchema.parse({
+      schemaVersion: 1,
+      revision: 0,
+      kind: "individual",
+      id: build.id,
+      build,
+      boxId: null,
+      memo: "source",
+    });
+    const versions = {
+      rulesetId: "test",
+      dataVersion: "test",
+      engineVersion: "m02-v2",
+    };
+    const party = partySchema.parse({
+      schemaVersion: 1,
+      revision: 0,
+      kind: "party",
+      id: crypto.randomUUID(),
+      name: "M05",
+      ...versions,
+      slots: [individual.id, null, null, null, null, null],
+    });
+    const resources = new Resources(db, () => 1000);
+    await resources.create("owner", individual);
+    await resources.create("owner", party);
+    let battle = prepareBattle(
+      party,
+      [individual],
+      versions,
+      () => ({ status: "legal", reasons: [] }),
+      {
+        id: crypto.randomUUID(),
+        startedAt: "2026-12-06T00:00:00.000Z",
+        nextPokemonId: () => crypto.randomUUID(),
+      },
+    );
+    const opponentId = crypto.randomUUID();
+    battle = setOpponent(battle, 0, build.speciesId, opponentId);
+    const own = battle.own[0];
+    const opponent = battle.opponent[0];
+    if (!own || !opponent) throw new Error("Missing fixture members");
+    battle = setSelection(battle, "own", own.id, {
+      status: "selected",
+      order: 1,
+    });
+    battle = revealBattleInfo(battle, {
+      ...opponent.revealed,
+      moves: [showdownIdSchema.parse("tackle")],
+      abilityId: showdownIdSchema.parse("pressure"),
+      itemId: null,
+    });
+    await expect(resources.create("other", battle)).rejects.toMatchObject({
+      status: 404,
+    });
+    await resources.create("owner", battle);
+    await expect(resources.read("other", battle.id)).rejects.toMatchObject({
+      status: 404,
+    });
+    const lease = await resources.lease("owner", battle.id);
+    const mutation = {
+      schemaVersion: 1,
+      resourceId: battle.id,
+      baseRevision: 0,
+      mutationId: crypto.randomUUID(),
+      leaseToken: lease.token,
+      payload: finishBattle(battle, {
+        outcome: "win",
+        reason: "manual",
+        tags: ["M05"],
+        memo: "result",
+        finishedAt: "2026-12-06T00:01:00.000Z",
+      }),
+    };
+    const response = await resources.mutate("owner", mutation);
+    expect(response).toEqual({ resourceId: battle.id, revision: 1 });
+    expect(await resources.mutate("owner", mutation)).toEqual(response);
+    const saved = JSON.parse(
+      (await resources.read("owner", battle.id)).payload,
+    );
+    expect(saved.latest).toBeNull();
+    expect(saved.own[0].startBuild).toEqual(individual.build);
+    expect(saved.own[0].selection).toEqual({ status: "selected", order: 1 });
+    expect(saved.opponent[0].selection).toEqual({
+      status: "unknown",
+      order: null,
+    });
+    expect(saved.opponent[0].revealed).toEqual(battle.opponent[0]?.revealed);
+    expect(saved.result).toEqual(mutation.payload.result);
+    await expect(
+      resources.mutate("owner", {
+        ...mutation,
+        baseRevision: 1,
+        mutationId: crypto.randomUUID(),
+        payload: saved,
+      }),
+    ).rejects.toMatchObject({ status: 409, message: "battle_finished" });
+    expect(
+      JSON.parse((await resources.read("owner", battle.id)).payload),
+    ).toEqual(saved);
+  } finally {
+    await mf.dispose();
+  }
+}, 30000);
+
 it("product Hono verifies signed DB sessions and rechecks access on real D1", async () => {
   await requireLoopback();
   const mf = new Miniflare({
@@ -51,7 +209,11 @@ it("product Hono verifies signed DB sessions and rechecks access on real D1", as
   });
   try {
     const db = await mf.getD1Database("DB");
-    for (const name of ["0000_auth.sql", "0001_resources.sql"]) {
+    for (const name of [
+      "0000_auth.sql",
+      "0001_resources.sql",
+      "0002_battle_retirement.sql",
+    ]) {
       const ddl = readFileSync(
         new URL(`../packages/database/migrations/${name}`, import.meta.url),
         "utf8",
@@ -680,7 +842,11 @@ it.each([
   });
   try {
     const db = await mf.getD1Database("DB");
-    for (const name of ["0000_auth.sql", "0001_resources.sql"]) {
+    for (const name of [
+      "0000_auth.sql",
+      "0001_resources.sql",
+      "0002_battle_retirement.sql",
+    ]) {
       const sql = readFileSync(
         new URL(`../packages/database/migrations/${name}`, import.meta.url),
         "utf8",

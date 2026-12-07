@@ -1,6 +1,6 @@
 import {
   buildSchema,
-  collectionResourceSchema,
+  managedResourceSchema as collectionResourceSchema,
   compatibleMutationSchema,
   longTermResourceSchema,
   migrateBuild,
@@ -384,7 +384,7 @@ export class LocalStore {
     });
   }
   collectionEntries(kind) {
-    if (!["individual", "box", "party"].includes(kind))
+    if (!["individual", "box", "party", "battle"].includes(kind))
       throw new TypeError("invalid kind");
     return this.transact("readonly", (_tx, result, states) => {
       result(
@@ -400,6 +400,45 @@ export class LocalStore {
             left.resourceId.localeCompare(right.resourceId),
           ),
       );
+    });
+  }
+  rememberBattle(input) {
+    const payload = collectionResourceSchema.parse(input);
+    if (payload.kind !== "battle") throw new TypeError("battle required");
+    return this.transact("readwrite", (tx, result, states) => {
+      const request = tx.objectStore("outbox").getAll();
+      request.onsuccess = () => {
+        if (this.closed) return;
+        try {
+          assertCompatibleOutbox(request.result);
+          assertLocalCorrespondence(states, request.result);
+          const existing = states.find((row) => row.resourceId === payload.id);
+          if (
+            request.result.some((row) => row.resourceId === payload.id) ||
+            (existing &&
+              (existing.status !== "synced" ||
+                existing.payload.kind !== "battle"))
+          )
+            throw new Error(
+              "Local battle must be reviewed before cloud restore",
+            );
+          // Resume an interrupted editor restore from the committed baseline.
+          // Keep later server changes available for explicit comparison.
+          if (existing) {
+            result(collectionResourceSchema.parse(existing.payload));
+            return;
+          }
+          result(payload);
+          tx.objectStore("state").put({
+            resourceId: payload.id,
+            revision: payload.revision,
+            payload,
+            status: "synced",
+          });
+        } catch {
+          tx.abort();
+        }
+      };
     });
   }
   entries() {
@@ -850,7 +889,14 @@ export async function flush(
           ? [entry.payload.boxId]
           : entry.payload?.kind === "party"
             ? entry.payload.slots
-            : [];
+            : entry.payload?.kind === "battle" && entry.operation === "create"
+              ? [
+                  entry.payload.partyId,
+                  ...entry.payload.own.flatMap((member) =>
+                    member ? [member.startBuild.id] : [],
+                  ),
+                ]
+              : [];
       if (
         entry.operation !== "trash" &&
         references.some(
@@ -916,7 +962,9 @@ export async function flush(
           status:
             response.status === 409 ||
             (([2, 3].includes(entry.schemaVersion) ||
-              ["individual", "box", "party"].includes(entry.payload?.kind)) &&
+              ["individual", "box", "party", "battle"].includes(
+                entry.payload?.kind,
+              )) &&
               [404, 410].includes(response.status))
               ? "conflict"
               : "blocked",

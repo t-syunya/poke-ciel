@@ -1,3 +1,5 @@
+import { battleSchema } from "./battle.ts";
+
 export type Schema<T> = { parse(input: unknown): T };
 export type Infer<S> = S extends Schema<infer T> ? T : never;
 const fail = (): never => {
@@ -405,9 +407,18 @@ export const collectionResourceSchema = union(
   boxSchema,
   partySchema,
 );
+// Resolve at parse time: battle operations also reuse collection contracts.
+const battleResourceSchema: typeof battleSchema = {
+  parse: (input) => battleSchema.parse(input),
+};
+export const managedResourceSchema = union(
+  collectionResourceSchema,
+  battleResourceSchema,
+);
 export const longTermResourceSchema = union(
   buildSchema,
   collectionResourceSchema,
+  battleResourceSchema,
 );
 export type Individual = Infer<typeof individualSchema>;
 export type Box = Infer<typeof boxSchema>;
@@ -420,7 +431,12 @@ export const mutationSchema = object({
   baseRevision: integer,
   mutationId: uuidSchema,
   leaseToken: uuidSchema,
-  payload: union(buildSchema, revealedInfoSchema, collectionResourceSchema),
+  payload: union(
+    buildSchema,
+    revealedInfoSchema,
+    collectionResourceSchema,
+    battleResourceSchema,
+  ),
 });
 export const errorSchema = object({
   code: string,

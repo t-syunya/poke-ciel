@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { reconcileBattleRetirement } from "../../../packages/database/src/battle-retirement.mjs";
 import {
   PAYLOAD_BYTES,
   ResourceError,
@@ -125,16 +126,63 @@ export function createApi(
       }
     });
   }
+  async function assertTemporaryCreationAllowed(owner, battleId) {
+    try {
+      const battle = await resources.read(owner, battleId, true);
+      if (JSON.parse(battle.payload).status === "finished")
+        throw new ResourceError(409, "conflict");
+    } catch (cause) {
+      // Temporary-only battles remain supported without a long-term row.
+      if (!(cause instanceof ResourceError) || cause.status !== 404)
+        throw cause;
+    }
+  }
+  app.use("/api/temporary/:battleId/*", async (c, next) => {
+    if (!c.env?.TEMPORARY_DB) {
+      c.header("X-Temporary-Disabled", "true");
+      return error(c, 503, "unavailable");
+    }
+    if (c.env.TEMPORARY_DB === db) return error(c, 503, "unavailable");
+    const retired = await reconcileBattleRetirement(
+      db,
+      c.env.TEMPORARY_DB,
+      c.get("owner"),
+      uuidSchema.parse(c.req.param("battleId")),
+    );
+    c.set("battleRetired", retired);
+    await next();
+  });
+  app.use("/api/temporary/:battleId", async (c, next) => {
+    if (!c.env?.TEMPORARY_DB) {
+      c.header("X-Temporary-Disabled", "true");
+      return error(c, 503, "unavailable");
+    }
+    if (c.env.TEMPORARY_DB === db) return error(c, 503, "unavailable");
+    const retired = await reconcileBattleRetirement(
+      db,
+      c.env.TEMPORARY_DB,
+      c.get("owner"),
+      uuidSchema.parse(c.req.param("battleId")),
+    );
+    c.set("battleRetired", retired);
+    await next();
+  });
   app.post("/api/temporary/:battleId/sync", async (c) => {
     if (!c.env?.TEMPORARY_DB || c.env.TEMPORARY_DB === db)
       return error(c, 503, "unavailable");
+    const input = await body(c);
     return c.json(
       await syncTemporary(
         c.env.TEMPORARY_DB,
         c.get("owner"),
         c.req.param("battleId"),
-        await body(c),
+        input,
         now,
+        () =>
+          assertTemporaryCreationAllowed(
+            c.get("owner"),
+            c.req.param("battleId"),
+          ),
       ),
     );
   });
@@ -154,6 +202,9 @@ export function createApi(
         throw new TypeError();
       if (!c.env?.TEMPORARY_DB || c.env.TEMPORARY_DB === db)
         return error(c, 503, "unavailable");
+      if (operation === "create") {
+        await assertTemporaryCreationAllowed(c.get("owner"), battleId);
+      }
       const result = await new TemporaryBattles(
         c.env.TEMPORARY_DB,
         now,
@@ -187,6 +238,8 @@ export function createApi(
       c.env.TEMPORARY_DB,
       now,
     ).readEnvelope(c.get("owner"), battleId);
+    if (!envelope && c.get("battleRetired"))
+      c.header("X-Battle-Retired", "true");
     return envelope ? c.json(envelope) : error(c, 404, "not_found");
   });
   app.post("/api/temporary/:battleId/finish", async (c) => {
@@ -345,9 +398,24 @@ export function createApi(
       ),
     );
   });
-  app.post("/api/sync", async (c) =>
-    c.json(await resources.mutate(c.get("owner"), await body(c))),
-  );
+  app.post("/api/sync", async (c) => {
+    const input = await body(c);
+    const result = await resources.mutate(c.get("owner"), input);
+    if (
+      input.payload?.kind === "battle" &&
+      input.payload.status === "finished" &&
+      c.env?.TEMPORARY_DB
+    ) {
+      if (c.env.TEMPORARY_DB === db) return error(c, 503, "unavailable");
+      await reconcileBattleRetirement(
+        db,
+        c.env.TEMPORARY_DB,
+        c.get("owner"),
+        input.resourceId,
+      );
+    }
+    return c.json(result);
+  });
   app.notFound((c) => error(c, 404, "not_found"));
   return app;
 }

@@ -199,7 +199,7 @@ export class TemporaryLocal {
   }
   // Local expiry selects candidates; only terminal server authority permits
   // retiring compatible bytes. A local clock or an ordinary 404 is insufficient.
-  async retireExpiredBattle(battleId) {
+  async retireExpiredBattle(battleId, confirmedRetired = false) {
     uuidSchema.parse(battleId);
     const previous = await this.transaction(
       "readonly",
@@ -259,7 +259,7 @@ export class TemporaryLocal {
       if (
         value.ownerId !== this.owner ||
         value.battleId !== battleId ||
-        (value.deletedAt === null && now < expiry)
+        (!confirmedRetired && value.deletedAt === null && now < expiry)
       )
         return false;
     }
@@ -343,8 +343,13 @@ export class TemporaryLocal {
       }
     }
   }
-  async refresh(battleId) {
-    const envelope = await this.authority(battleId);
+  async refresh(battleId, confirmed = null) {
+    const envelope =
+      confirmed === null
+        ? await this.authority(battleId)
+        : temporaryEnvelopeSchema.parse(confirmed);
+    if (envelope.ownerId !== this.owner || envelope.battleId !== battleId)
+      throw new Error("temporary identity mismatch");
     await this.transaction("readwrite", (store) => {
       const reading = store.get(battleId);
       reading.onsuccess = () => {
@@ -361,7 +366,14 @@ export class TemporaryLocal {
             )
               throw new Error("temporary cache changed");
           }
-          store.put(this.validate(envelope, battleId));
+          // Persist confirmed lifecycle even after local expiry so retirement
+          // can verify server authority against the shortened deadline.
+          store.put(
+            confirmed !== null &&
+              (envelope.finishedAt !== null || envelope.deletedAt !== null)
+              ? envelope
+              : this.validate(envelope, battleId),
+          );
         } catch {
           // Preserve incompatible bytes and a concurrent newer response.
           store.transaction.abort();
@@ -376,6 +388,8 @@ export class TemporaryLocal {
     });
     if (JSON.stringify(current) !== JSON.stringify(envelope))
       throw new Error("temporary cache changed");
+    if (confirmed !== null && (await this.retireExpiredBattle(battleId)))
+      return null;
     // Expiry/logout during either commit must not publish an invalid snapshot.
     await this.assertNotQuarantined(battleId, envelope);
     return this.validate(envelope, battleId);

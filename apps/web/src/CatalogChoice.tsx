@@ -29,14 +29,17 @@ export function CatalogChoice({
   value,
   onChange,
   empty,
+  keyboardSearch = false,
 }: {
   label: string;
   entries: NamedEntry[];
   value: string;
   onChange: (value: string) => void;
   empty?: string;
+  keyboardSearch?: boolean;
 }) {
   const [query, setQuery] = useState("");
+  const [highlight, setHighlight] = useState(0);
   const filtered = catalogChoices(entries, query);
   const selected = entries.find((entry) => entry.id === value);
   const options =
@@ -49,9 +52,34 @@ export function CatalogChoice({
         {label}を検索
         <input
           value={query}
-          onChange={(event) => setQuery(event.target.value)}
+          onChange={(event) => {
+            setQuery(event.target.value);
+            setHighlight(0);
+          }}
+          onKeyDown={(event) => {
+            if (!keyboardSearch || event.nativeEvent.isComposing) return;
+            if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+              event.preventDefault();
+              if (filtered.length)
+                setHighlight(
+                  (highlight +
+                    (event.key === "ArrowDown" ? 1 : -1) +
+                    filtered.length) %
+                    filtered.length,
+                );
+            } else if (event.key === "Enter" && filtered[highlight]) {
+              event.preventDefault();
+              onChange(filtered[highlight].id);
+            }
+          }}
         />
       </label>
+      {keyboardSearch && filtered[highlight] && (
+        <output>
+          登録候補: {filtered[highlight].nameJa ?? filtered[highlight].id}
+          （上下キーで変更、Enterで登録）
+        </output>
+      )}
       <label>
         {label}
         <select
