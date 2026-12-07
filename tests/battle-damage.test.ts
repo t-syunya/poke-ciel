@@ -17,6 +17,7 @@ import { bindPinnedEngine } from "../packages/battle-engine/src/pinned-engine";
 import * as statCalculation from "../packages/battle-engine/src/stats";
 import { calculateUnconditionalDamage } from "../packages/battle-engine/src/unconditional-damage";
 import { installCalculationWorker } from "../packages/battle-engine/src/worker-install";
+import { calculateDamage as calculateV1Damage } from "../packages/battle-engine/versions/v1/battle-engine/src/damage";
 import {
   type Context,
   calculationResultSchema,
@@ -97,6 +98,91 @@ const state = {
   abilityId: "pressure",
   itemId: null,
 };
+
+it("records applied corrections per branch without mistaking fixed damage or immunity for ordinary damage", () => {
+  const c = context();
+  c.attackerState.status = "brn";
+  c.attackerState.ranks.atk = -1;
+  c.defenderState.ranks.def = 1;
+  c.defenderScreens.reflect = true;
+  c.attackerState.itemId = showdownIdSchema.parse("lifeorb");
+  const explain = (input: Context, data = master) => {
+    const result = calculateDamage(data, versions, input);
+    if (result.status !== "partial")
+      throw new Error("Expected supported damage");
+    calculationResultSchema.parse(result);
+    return result.assumptions.filter((line) => line.startsWith("補正内訳（"));
+  };
+  const before = structuredClone(c);
+  const normal = explain(c).join(" / ");
+  expect(normal).toContain("通常・各打");
+  expect(normal).toContain("ランク -1 → -1");
+  expect(normal).toContain("ランク 1 → 1");
+  expect(normal).toContain("やけど ×0.5");
+  expect(normal).toContain("壁 ×0.5（重複なし）");
+  expect(normal).toContain("最終合成倍率 2662/4096");
+  const critical = explain({ ...c, critical: true }).join(" / ");
+  expect(critical).toContain("急所・各打");
+  expect(critical).toContain("ランク -1 → 0");
+  expect(critical).toContain("ランク 1 → 0");
+  expect(critical).toContain("壁 急所で無視");
+  expect(critical).toContain("最終合成倍率 5324/4096");
+  expect(c).toEqual(before);
+  const fixed = explain({
+    ...c,
+    moveId: showdownIdSchema.parse("seismictoss"),
+  });
+  expect(fixed).toHaveLength(1);
+  expect(fixed[0]).toContain("固定ダメージ");
+  const immune = structuredClone(master);
+  required(immune.species[1]).types = ["ghost"];
+  const immunity = explain(c, immune);
+  expect(immunity).toHaveLength(1);
+  expect(immunity[0]).toContain("タイプ無効: ダメージ0");
+  c.terrain = showdownIdSchema.parse("unknown");
+  expect(calculateDamage(master, versions, c)).toMatchObject({
+    status: "unsupported",
+  });
+  expect(calculateDamage(master, versions, c)).not.toHaveProperty(
+    "assumptions",
+  );
+});
+
+it("preserves branch-specific corrections in ordinary and multistrike unconditional distributions", () => {
+  const data = structuredClone(master);
+  data.moves.push({
+    id: "doublehit",
+    type: "normal",
+    category: "physical",
+    basePower: 35,
+    accuracy: 100,
+    critRatio: 1,
+  });
+  required(data.species[0]).learnset.push("doublehit");
+  for (const id of ["bodyslam", "doublehit"]) {
+    const c = context();
+    c.moveId = showdownIdSchema.parse(id);
+    c.attacker.moves = [c.moveId];
+    c.defenderScreens.reflect = true;
+    const result = calculateMoveDistribution(data, versions, c);
+    if (result.status !== "partial") throw new Error("Expected mixed result");
+    calculationResultSchema.parse(result);
+    expect(
+      result.assumptions.some(
+        (line) =>
+          line.startsWith("補正内訳（通常・各打）:") &&
+          line.includes("壁 ×0.5"),
+      ),
+    ).toBe(true);
+    expect(
+      result.assumptions.some(
+        (line) =>
+          line.startsWith("補正内訳（急所・各打）:") &&
+          line.includes("壁 急所で無視"),
+      ),
+    ).toBe(true);
+  }
+});
 
 it("rounds snow Defense before Fur Coat and keeps critical weather boosts", () => {
   const data = structuredClone(master);
@@ -2818,12 +2904,15 @@ it("pins unconditional selection at Worker initialization and rejects unknown mo
         await vi.runAllTimersAsync();
         const response = output.at(-1) as { kind: string; payload: unknown };
         expect(response.kind).toBe("result");
-        const expected = calculateDamage(master, versions, c, {
-          distribution: distribution as
-            | "conditional"
-            | "unconditional"
-            | undefined,
-        });
+        const expected =
+          engineVersion === "m02-v1"
+            ? calculateV1Damage(master, versions, c)
+            : calculateDamage(master, versions, c, {
+                distribution: distribution as
+                  | "conditional"
+                  | "unconditional"
+                  | undefined,
+              });
         expect(response.payload).toEqual(expected);
         expect(closed).toBe(false);
       }

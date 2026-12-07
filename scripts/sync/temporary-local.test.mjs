@@ -3215,3 +3215,31 @@ test("temporary outbox enqueuing uses the caller snapshot before authority waits
   assert.equal(f.pending.get(battleId).mutation.baseRevision, 0);
   assert.deepEqual(f.pending.get(battleId).authority.payload.moves, []);
 });
+
+test("confirmed finish persists shorter lifecycle before acknowledgement and retires expired cache", async () => {
+  for (const expired of [false, true]) {
+    const f = await retirementFixture();
+    f.pending.clear();
+    f.rows.set(battleId, { ...original, finishedAt: null });
+    const confirmed = { ...original, revision: 1 };
+    f.retirement.revision = 1;
+    f.state.time = expired ? 2000 + RETENTION_MS : 3000;
+    const result = await f.store.refresh(battleId, confirmed);
+    if (expired) {
+      assert.equal(result, null);
+      assert.equal(f.rows.has(battleId), false);
+    } else {
+      assert.deepEqual(result, confirmed);
+      assert.deepEqual(f.rows.get(battleId), confirmed);
+    }
+  }
+});
+
+test("retired response confirms deletion despite an old unfinished cache deadline", async () => {
+  const f = await retirementFixture();
+  f.pending.clear();
+  f.rows.set(battleId, { ...original, finishedAt: null });
+  assert.equal(await f.store.retireExpiredBattle(battleId), false);
+  assert.equal(await f.store.retireExpiredBattle(battleId, true), true);
+  assert.equal(f.rows.has(battleId), false);
+});

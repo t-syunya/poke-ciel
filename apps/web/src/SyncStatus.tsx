@@ -1,14 +1,191 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  type BattleOperationComparison,
   type BuildDraft,
+  type CollectionOperationComparison,
   type ConflictComparison,
+  type ResourceOperationComparison,
   type SyncStatus as Status,
   SyncSession,
 } from "../../../packages/sync/src/session.mjs";
 import { AuthControls } from "./AuthControls";
+import { BattleWorkspace } from "./BattleWorkspace";
+import { openBattleLocal } from "./battleLocal";
+import { recoverSavedBattles } from "./battleSync";
+import { CollectionFields, CollectionManager } from "./CollectionManager";
 import { DiscardTemporaryPending } from "./DiscardTemporaryPending";
+import { FreeCalculation } from "./FreeCalculation";
 import { MetaStatistics } from "./MetaStatistics";
 import { TemporaryInfo } from "./TemporaryInfo";
+
+function isBattleOperation(
+  operation: ResourceOperationComparison,
+): operation is BattleOperationComparison {
+  return operation.local.kind === "battle";
+}
+
+function BattleConflictNotice() {
+  return (
+    <p role="alert">
+      対戦の競合内容は保持しています。対戦ワークスペースで同じ対戦を開き、「この対戦の最新版と比較」から端末の最新編集の再送、または同じ開始時コピーのサーバー版採用を選べます。ゴミ箱の版を採用すると同期を停止します。開始時コピーが異なる作成競合やサーバー版消失時には、端末の編集を別IDに復旧できます。元の端末記録は読み取り専用で保持し、元IDの同期を停止します。
+    </p>
+  );
+}
+
+function CreateConflict({
+  operation,
+  disabled,
+  resolve,
+}: {
+  operation: ResourceOperationComparison;
+  disabled: boolean;
+  resolve: (input: unknown) => Promise<void>;
+}) {
+  const [value, setValue] = useState(() => structuredClone(operation.local));
+  const [confirmed, setConfirmed] = useState(false);
+  return (
+    <fieldset disabled={disabled}>
+      <legend>
+        {value.kind === "battle" ? "開始要求の確認" : "新規作成の修正"}
+      </legend>
+      <p>
+        {value.kind === "battle"
+          ? "開始コピーは保存されていません。内容を確認して要求を取り下げ、構築の最新版から開始し直せます。"
+          : operation.server
+            ? "同じIDの内容が存在します。保存した入力を修正し、別IDで作成できます。"
+            : "作成先を確認できません。所属ボックスや参照先のIDを確認・修正してください。"}
+      </p>
+      {value.kind !== "battle" && (
+        <CollectionFields value={value} change={setValue} />
+      )}
+      {value.kind !== "battle" && (
+        <button
+          type="button"
+          onClick={() => {
+            const id = operation.server ? crypto.randomUUID() : value.id;
+            void resolve({
+              ...value,
+              id,
+              ...(value.kind === "individual"
+                ? { build: { ...value.build, id } }
+                : {}),
+            });
+          }}
+        >
+          修正した内容を再作成
+        </button>
+      )}
+      <label>
+        <input
+          type="checkbox"
+          checked={confirmed}
+          onChange={(event) => setConfirmed(event.target.checked)}
+        />
+        この新規作成要求と端末の入力を取り下げることを確認しました
+      </label>
+      <button
+        type="button"
+        disabled={!confirmed}
+        onClick={() => void resolve(null)}
+      >
+        確認した要求を取り下げる
+      </button>
+    </fieldset>
+  );
+}
+
+function ConflictResolution({
+  comparison,
+  disabled,
+  retry,
+  adopt,
+}: {
+  comparison: ConflictComparison | CollectionOperationComparison;
+  disabled: boolean;
+  retry?: (input: unknown) => Promise<void>;
+  adopt: (input: unknown | null) => Promise<void>;
+}) {
+  const [input, setInput] = useState(() =>
+    JSON.stringify(comparison.local, null, 2),
+  );
+  const [confirmed, setConfirmed] = useState(false);
+  const [error, setError] = useState("");
+  async function apply(rescue: boolean) {
+    try {
+      setError("");
+      if (!rescue) return await adopt(null);
+      const payload = JSON.parse(input);
+      const id = crypto.randomUUID();
+      await adopt({
+        ...payload,
+        id,
+        revision: 0,
+        ...(payload.kind === "individual"
+          ? { build: { ...payload.build, id, revision: 0 } }
+          : {}),
+      });
+    } catch {
+      setError(
+        "入力または競合状態を確認してください。端末の内容は保持しています。",
+      );
+    }
+  }
+  if ((comparison.local as { kind?: string }).kind === "battle")
+    return <BattleConflictNotice />;
+  return (
+    <fieldset disabled={disabled}>
+      <legend>比較した競合の解消</legend>
+      <label>
+        修正する端末の内容（JSON）
+        <textarea
+          value={input}
+          onChange={(event) => setInput(event.target.value)}
+        />
+      </label>
+      {retry && (
+        <button
+          type="button"
+          disabled={!comparison.server || !!comparison.deleted}
+          onClick={async () => {
+            try {
+              setError("");
+              await retry(JSON.parse(input));
+            } catch {
+              setError("入力または競合状態を確認し、再比較してください。");
+            }
+          }}
+        >
+          修正した内容を比較した版へ再送
+        </button>
+      )}
+      <label>
+        <input
+          type="checkbox"
+          checked={confirmed}
+          onChange={(event) => setConfirmed(event.target.checked)}
+        />
+        確認したサーバー状態を採用し、この要求を取り下げます
+      </label>
+      <button
+        type="button"
+        disabled={!confirmed}
+        onClick={() => void apply(false)}
+      >
+        サーバー状態を採用して要求を取り下げる
+      </button>
+      {!!(comparison.local as { kind?: string }).kind && (
+        <button
+          type="button"
+          disabled={!confirmed}
+          onClick={() => void apply(true)}
+        >
+          端末の内容を別IDで救出してサーバー状態を採用する
+        </button>
+      )}
+      {error && <p role="alert">{error}</p>}
+    </fieldset>
+  );
+}
 
 export function SyncStatus({
   onUpdateSafety,
@@ -17,14 +194,45 @@ export function SyncStatus({
   onUpdateSafety: (safe: boolean) => void;
   onBattleState: (id: string, active: boolean) => void;
 }) {
+  const onWorkspaceBattleState = useCallback(
+    (id: string, active: boolean) => onBattleState(`workspace:${id}`, active),
+    [onBattleState],
+  );
+  const onTemporaryBattleState = useCallback(
+    (id: string, active: boolean) => onBattleState(`temporary:${id}`, active),
+    [onBattleState],
+  );
   const [state, setState] = useState<Status>({ status: "offline" });
+  const [authenticated, setAuthenticated] = useState(false);
   const [comparisons, setComparisons] = useState<ConflictComparison[]>([]);
+  const [operations, setOperations] = useState<ResourceOperationComparison[]>(
+    [],
+  );
   const [error, setError] = useState("");
   const [resourceId, setResourceId] = useState("");
   const [draft, setDraft] = useState<BuildDraft | null>(null);
   const [level, setLevel] = useState(50);
   const editing = useRef(false);
   const temporaryEditing = useRef(false);
+  const collectionEditing = useRef(false);
+  const battleEditing = useRef(false);
+  const battleRecovering = useRef(true);
+  const [battleRecoveryMessage, setBattleRecoveryMessage] = useState("");
+  const onBattleEditing = useCallback(
+    (value: boolean) => {
+      battleEditing.current = value;
+      if (value) onUpdateSafety(false);
+    },
+    [onUpdateSafety],
+  );
+  const calculationUnsaved = useRef(false);
+  const onCalculationUnsaved = useCallback(
+    (value: boolean) => {
+      calculationUnsaved.current = value;
+      if (value) onUpdateSafety(false);
+    },
+    [onUpdateSafety],
+  );
   const [resolving, setResolving] = useState(false);
   const current = useRef<SyncSession | null>(null);
   const loggedOut = useRef(false);
@@ -32,6 +240,13 @@ export function SyncStatus({
   const onTemporaryEditing = useCallback(
     (value: boolean) => {
       temporaryEditing.current = value;
+      if (value) onUpdateSafety(false);
+    },
+    [onUpdateSafety],
+  );
+  const onCollectionEditing = useCallback(
+    (value: boolean) => {
+      collectionEditing.current = value;
       if (value) onUpdateSafety(false);
     },
     [onUpdateSafety],
@@ -45,11 +260,19 @@ export function SyncStatus({
       notify: (value) => {
         if (!active) return;
         setState(value);
+        if (value.status === "ready") setAuthenticated(true);
         if (value.status === "signed_out") {
+          battleRecovering.current = true;
+          setBattleRecoveryMessage("");
+          setAuthenticated(false);
+          setResolving(false);
+          setError("");
           setComparisons([]);
+          setOperations([]);
           setDraft(null);
           setResourceId("");
           editing.current = false;
+          calculationUnsaved.current = false;
         }
         onUpdateSafety(
           value.status === "ready" &&
@@ -57,13 +280,52 @@ export function SyncStatus({
             value.conflicts === 0 &&
             value.blocked === 0 &&
             !editing.current &&
+            !collectionEditing.current &&
+            !battleEditing.current &&
+            !battleRecovering.current &&
+            !calculationUnsaved.current &&
             !temporaryEditing.current,
         );
       },
     });
     current.current = session;
-    const tick = () => {
-      if (!loggedOut.current) void session.tick();
+    let recovering = false;
+    const tick = async () => {
+      if (loggedOut.current || recovering) return;
+      recovering = true;
+      battleRecovering.current = true;
+      onUpdateSafety(false);
+      try {
+        await session.tick();
+        const owner = session.owner;
+        if (!owner || !active || loggedOut.current) return;
+        const local = await openBattleLocal(owner);
+        try {
+          if (!active || loggedOut.current || session.owner !== owner) return;
+          const result = await recoverSavedBattles(
+            session,
+            local,
+            () => active && !loggedOut.current,
+          );
+          if (!active || loggedOut.current || session.owner !== owner) return;
+          battleRecovering.current = result.unsynced;
+          setBattleRecoveryMessage(
+            result.unsynced
+              ? "対戦の端末編集・終了処理に送信待ちまたは競合があります。内容は保持しています。"
+              : "",
+          );
+          await session.tick();
+        } finally {
+          local.close();
+        }
+      } catch {
+        if (active && !loggedOut.current)
+          setBattleRecoveryMessage(
+            "対戦の保存・終了処理を確認できません。端末の内容を保持し、再接続時に再試行します。",
+          );
+      } finally {
+        recovering = false;
+      }
     };
     const channel =
       typeof BroadcastChannel === "undefined"
@@ -75,13 +337,14 @@ export function SyncStatus({
         loggedOut.current = true;
         session.hide();
       };
-    window.addEventListener("online", tick);
-    const timer = window.setInterval(tick, 5000);
-    tick();
+    const triggerTick = () => void tick();
+    window.addEventListener("online", triggerTick);
+    const timer = window.setInterval(triggerTick, 5000);
+    triggerTick();
     return () => {
       active = false;
       window.clearInterval(timer);
-      window.removeEventListener("online", tick);
+      window.removeEventListener("online", triggerTick);
       channel?.close();
       broadcast.current = null;
       current.current = null;
@@ -99,6 +362,28 @@ export function SyncStatus({
           broadcast.current?.postMessage("signed_out");
         }}
       />
+      {authenticated && current.current && (
+        <FreeCalculation
+          session={current.current}
+          onUnsaved={onCalculationUnsaved}
+        />
+      )}
+      {authenticated && current.current && (
+        <CollectionManager
+          session={current.current}
+          onEditing={onCollectionEditing}
+        />
+      )}
+      {authenticated && current.current?.owner && (
+        <BattleWorkspace
+          key={current.current.owner}
+          session={current.current}
+          owner={current.current.owner}
+          onEditing={onBattleEditing}
+          onBattleState={onWorkspaceBattleState}
+        />
+      )}
+      {battleRecoveryMessage && <output>{battleRecoveryMessage}</output>}
       {state.status === "signed_out" ? (
         <p>同期には承認済みアカウントでのログインが必要です。</p>
       ) : state.status === "offline" ? (
@@ -106,7 +391,7 @@ export function SyncStatus({
       ) : (
         <>
           <p>未同期 {state.pending} 件</p>
-          {!!state.conflicts && (
+          {!!(state.conflicts || state.blocked) && (
             <>
               <p role="alert">
                 競合 {state.conflicts} 件。端末の編集を保持しています。
@@ -118,17 +403,41 @@ export function SyncStatus({
                 onClick={async () => {
                   setResolving(true);
                   setError("");
+                  setComparisons([]);
+                  setOperations([]);
+                  const session = current.current;
+                  const generation = session?.generation;
+                  const owner = session?.owner;
+                  const active = () =>
+                    !!session &&
+                    current.current === session &&
+                    session.generation === generation &&
+                    session.owner === owner;
                   try {
-                    const session = current.current;
-                    const result = await session?.conflicts();
-                    if (current.current === session && session && result)
-                      setComparisons(result);
+                    const results = await Promise.allSettled([
+                      session?.conflicts(),
+                      session?.collectionOperationConflicts(),
+                    ]);
+                    if (active()) {
+                      const [edits, actions] = results;
+                      if (edits.status === "fulfilled")
+                        setComparisons(edits.value ?? []);
+                      if (actions.status === "fulfilled")
+                        setOperations(actions.value ?? []);
+                      if (
+                        results.some((result) => result.status === "rejected")
+                      )
+                        setError(
+                          "一部の最新版を取得できませんでした。取得できた競合は比較できます。",
+                        );
+                    }
                   } catch {
-                    setError(
-                      "最新版を取得できませんでした。端末の編集は保持しています。",
-                    );
+                    if (active())
+                      setError(
+                        "最新版を取得できませんでした。端末の編集は保持しています。",
+                      );
                   } finally {
-                    setResolving(false);
+                    if (active()) setResolving(false);
                   }
                 }}
               >
@@ -140,28 +449,148 @@ export function SyncStatus({
             <div key={comparison.mutationId}>
               <p>端末の編集</p>
               <pre>{JSON.stringify(comparison.local, null, 2)}</pre>
-              <p>サーバー revision {comparison.server.revision}</p>
-              <pre>{JSON.stringify(comparison.server.payload, null, 2)}</pre>
-              <button
-                type="button"
+              <p>
+                サーバー revision {comparison.server?.revision ?? "なし"} /{" "}
+                {comparison.deleted
+                  ? "ゴミ箱内"
+                  : comparison.server
+                    ? "保存中"
+                    : "削除済み・参照不可"}
+              </p>
+              <pre>{JSON.stringify(comparison.server?.payload, null, 2)}</pre>
+              <ConflictResolution
+                comparison={comparison}
                 disabled={resolving}
-                onClick={async () => {
+                retry={async (input) => {
                   setResolving(true);
-                  setError("");
                   try {
-                    await current.current?.retryConflict(comparison);
+                    await current.current?.retryConflict(comparison, input);
                     setComparisons([]);
-                  } catch {
-                    setError(
-                      "再送できませんでした。再比較してください。端末の編集は保持しています。",
-                    );
                   } finally {
                     setResolving(false);
                   }
                 }}
-              >
-                比較した版に端末の編集を再送
-              </button>
+                adopt={async (input) => {
+                  setResolving(true);
+                  try {
+                    await current.current?.adoptConflict(comparison, input);
+                    setComparisons([]);
+                  } finally {
+                    setResolving(false);
+                  }
+                }}
+              />
+            </div>
+          ))}
+          {operations.map((operation) => (
+            <div key={operation.mutationId}>
+              <p>
+                保存操作の競合:{" "}
+                {
+                  {
+                    create: "新規作成",
+                    trash: "ゴミ箱へ移動",
+                    restore: "復元",
+                  }[operation.operation]
+                }
+              </p>
+              <p>端末に保持した内容</p>
+              <pre>{JSON.stringify(operation.local, null, 2)}</pre>
+              {operation.server ? (
+                <>
+                  <p>クラウドの現在の内容</p>
+                  <p>
+                    revision {operation.server.revision} /{" "}
+                    {operation.deleted ? "ゴミ箱内" : "保存中"}
+                  </p>
+                  <pre>{JSON.stringify(operation.server.payload, null, 2)}</pre>
+                </>
+              ) : (
+                <p>
+                  クラウドの内容を読み取れません（HTTP {operation.httpStatus}
+                  ）。削除状態や復元期限の判定はサーバーが行います。
+                </p>
+              )}
+              {isBattleOperation(operation) &&
+              !(
+                operation.operation === "create" &&
+                !operation.server &&
+                operation.httpStatus === 404 &&
+                operation.local.revision === 0 &&
+                operation.local.status === "preparing"
+              ) ? (
+                <BattleConflictNotice />
+              ) : operation.operation === "create" ? (
+                <CreateConflict
+                  operation={operation}
+                  disabled={resolving}
+                  resolve={async (input) => {
+                    setResolving(true);
+                    setError("");
+                    try {
+                      await current.current?.resolveCreateConflict(
+                        operation,
+                        input,
+                      );
+                      setOperations((rows) =>
+                        rows.filter((row) => row !== operation),
+                      );
+                    } catch {
+                      setError(
+                        "要求を変更できませんでした。入力・競合状態を確認してください。保存内容は保持しています。",
+                      );
+                    } finally {
+                      setResolving(false);
+                    }
+                  }}
+                />
+              ) : (
+                <button
+                  type="button"
+                  disabled={
+                    resolving ||
+                    !operation.server ||
+                    (operation.operation === "restore" && !operation.deleted)
+                  }
+                  onClick={async () => {
+                    setResolving(true);
+                    setError("");
+                    try {
+                      if (isBattleOperation(operation)) return;
+                      await current.current?.retryCollectionOperation(
+                        operation,
+                      );
+                      setOperations([]);
+                    } catch {
+                      setError(
+                        "保存操作を再送できませんでした。再比較してください。端末の内容は保持しています。",
+                      );
+                    } finally {
+                      setResolving(false);
+                    }
+                  }}
+                >
+                  {operation.operation === "trash"
+                    ? "比較したクラウドの版をゴミ箱へ移動する"
+                    : "確認した削除状態の版で復元を再試行する"}
+                </button>
+              )}
+              {!isBattleOperation(operation) &&
+                operation.operation !== "create" && (
+                  <ConflictResolution
+                    comparison={operation}
+                    disabled={resolving}
+                    adopt={async (input) => {
+                      setResolving(true);
+                      try {
+                        await current.current?.adoptConflict(operation, input);
+                        setOperations([]);
+                      } finally {
+                        setResolving(false);
+                      }
+                    }}
+                  />
+                )}
             </div>
           ))}
           {!!state.blocked && (
@@ -181,7 +610,7 @@ export function SyncStatus({
           available={state.status === "ready"}
           session={current.current}
           onEditing={onTemporaryEditing}
-          onBattleState={onBattleState}
+          onBattleState={onTemporaryBattleState}
         />
       )}
       {state.status === "ready" && (

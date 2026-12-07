@@ -38,6 +38,7 @@ it("bounds meta JSON token scanning with many escaped quotes", async () => {
     api.request(
       "https://example.test/api/temporary/00000000-0000-4000-8000-000000000001/meta",
       { method: "POST", headers: { origin: "https://example.test" }, body },
+      { TEMPORARY_DB: {} },
     );
   const body = JSON.stringify({ speciesId: '"'.repeat(32_000), revision: 0 });
   expect(new TextEncoder().encode(body).length).toBeLessThan(PAYLOAD_BYTES);

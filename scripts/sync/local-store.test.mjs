@@ -8,6 +8,107 @@ import {
   sameOutboxEntry,
 } from "../../packages/sync/src/index.mjs";
 import { SyncSession } from "../../packages/sync/src/session.mjs";
+import { battleResource } from "../../tests/fixtures/battle-resource.mjs";
+
+test("reviewed trashed battle adoption installs a tombstone without queuing a restoration", async () => {
+  for (const operation of ["edit", "create", "trash", "restore"]) {
+    const battle = battleResource();
+    const entry = {
+      schemaVersion: ["create", "trash"].includes(operation) ? 2 : 3,
+      operation,
+      resourceId: battle.id,
+      mutationId: crypto.randomUUID(),
+      baseRevision: 0,
+      leaseToken: operation === "create" ? null : crypto.randomUUID(),
+      payload: battle,
+      status: "conflict",
+      attempts: 0,
+      nextAttemptAt: 0,
+    };
+    const f = transactionHarness([
+      { resourceId: battle.id, payload: battle, status: "conflict", operation },
+    ]);
+    const server = {
+      resourceId: battle.id,
+      revision: 4,
+      payload: { ...battle, revision: 4 },
+    };
+    const saving = f.store.adoptConflict(entry, server, true, null);
+    f.requests[0].result = [entry];
+    f.requests[0].onsuccess();
+    assert.ok(
+      f.calls.some(
+        ([name, method, row]) =>
+          name === "state" &&
+          method === "put" &&
+          row.status === "trashed" &&
+          JSON.stringify(row.payload) === JSON.stringify(server.payload),
+      ),
+    );
+    assert.ok(
+      f.calls.some(
+        ([name, method, id]) =>
+          name === "outbox" && method === "delete" && id === entry.mutationId,
+      ),
+    );
+    assert.equal(
+      f.calls.some(([, method]) => method === "add"),
+      false,
+    );
+    f.tx.oncomplete();
+    await saving;
+  }
+});
+
+test("cloud battle restore resumes a synced baseline and preserves pending edits", async () => {
+  const battle = battleResource();
+  const row = { resourceId: battle.id, status: "synced", payload: battle };
+  for (const states of [
+    [],
+    [row],
+    [{ ...row, payload: { ...battle, revision: 1 } }],
+  ]) {
+    const f = transactionHarness(states);
+    const saving = f.store.rememberBattle(battle);
+    f.requests[0].result = [];
+    f.requests[0].onsuccess();
+    assert.equal(
+      f.calls.some((call) => call[0] === "state" && call[1] === "put"),
+      states.length === 0,
+    );
+    f.tx.oncomplete();
+    assert.deepEqual(await saving, states[0]?.payload ?? battle);
+  }
+  for (const mode of ["pending", "trashed", "queue"]) {
+    const pending = {
+      schemaVersion: 2,
+      operation: "create",
+      resourceId: battle.id,
+      baseRevision: 0,
+      mutationId: crypto.randomUUID(),
+      leaseToken: null,
+      payload: battle,
+      status: "pending",
+      attempts: 0,
+      nextAttemptAt: 0,
+    };
+    const states =
+      mode === "queue" || mode === "pending"
+        ? [{ ...row, status: "pending", operation: "create" }]
+        : [{ ...row, status: "trashed" }];
+    const f = transactionHarness(states);
+    const saving = f.store.rememberBattle(battle);
+    f.requests[0].result =
+      mode === "queue" || mode === "pending" ? [pending] : [];
+    f.requests[0].onsuccess();
+    await assert.rejects(saving);
+    assert.equal(
+      f.calls.some((call) => call[0] === "state" && call[1] === "put"),
+      false,
+    );
+  }
+  assert.throws(() => transactionHarness().store.rememberBattle(payload));
+});
 
 const payload = JSON.parse(
   readFileSync(
@@ -24,6 +125,655 @@ function mutation() {
     payload: structuredClone(payload),
   };
 }
+
+test("adoption atomically withdraws a reviewed conflict, installs server state and optionally rescues input", async () => {
+  for (const deleted of [false, true, null]) {
+    for (const mode of ["adopt", "rescue", "changed", "collision"]) {
+      const entry = {
+        ...creation(),
+        schemaVersion: 3,
+        operation: "restore",
+        status: "conflict",
+        attempts: 0,
+        nextAttemptAt: 0,
+      };
+      const rescue = { ...entry.payload, id: crypto.randomUUID() };
+      const states = [
+        {
+          resourceId: entry.resourceId,
+          payload: entry.payload,
+          status: "conflict",
+          operation: "restore",
+        },
+      ];
+      if (mode === "collision")
+        states.push({
+          resourceId: rescue.id,
+          payload: rescue,
+          status: "synced",
+        });
+      const f = transactionHarness(states);
+      const server =
+        deleted === null
+          ? null
+          : {
+              resourceId: entry.resourceId,
+              revision: 4,
+              payload: { ...entry.payload, revision: 4 },
+            };
+      const pending = f.store.adoptConflict(
+        entry,
+        server,
+        deleted,
+        mode === "adopt" ? null : rescue,
+      );
+      const rejected = ["changed", "collision"].includes(mode)
+        ? assert.rejects(pending, /transaction aborted/)
+        : null;
+      f.requests[0].result = [
+        { ...entry, attempts: mode === "changed" ? 1 : 0 },
+      ];
+      f.requests[0].onsuccess();
+      if (rejected) {
+        await rejected;
+        assert.equal(
+          f.calls.some(([, method]) =>
+            ["delete", "put", "add"].includes(method),
+          ),
+          false,
+        );
+      } else {
+        assert.ok(
+          f.calls.some(
+            ([name, method, id]) =>
+              name === "outbox" &&
+              method === "delete" &&
+              id === entry.mutationId,
+          ),
+        );
+        if (server)
+          assert.ok(
+            f.calls.some(
+              ([name, method, row]) =>
+                name === "state" &&
+                method === "put" &&
+                row.status === (deleted ? "trashed" : "synced"),
+            ),
+          );
+        else
+          assert.ok(
+            f.calls.some(
+              ([name, method, id]) =>
+                name === "state" &&
+                method === "delete" &&
+                id === entry.resourceId,
+            ),
+          );
+        assert.equal(
+          f.calls.filter(
+            ([name, method]) => name === "outbox" && method === "add",
+          ).length,
+          mode === "rescue" ? 1 : 0,
+        );
+        f.tx.oncomplete();
+        await pending;
+      }
+    }
+  }
+});
+
+test("malformed party references are blocked before dependency traversal without discarding the input", async () => {
+  const entry = {
+    ...mutation(),
+    payload: { kind: "party", schemaVersion: 1, slots: null },
+    status: "pending",
+    attempts: 0,
+    nextAttemptAt: 0,
+  };
+  const settled = [];
+  await flush(
+    {
+      entries: async () => [entry],
+      settle: async (row, outcome) => settled.push({ row, outcome }),
+    },
+    async () => {
+      throw new Error("must not send");
+    },
+  );
+  assert.deepEqual(settled, [
+    { row: entry, outcome: { status: "blocked", httpStatus: 400 } },
+  ]);
+  assert.equal(entry.payload.slots, null);
+});
+
+test("creation conflict withdrawal compares durable state and never removes a changed request", async () => {
+  for (const scenario of [
+    "conflict-ok",
+    "conflict-fail",
+    "blocked-ok",
+    "blocked-fail",
+  ]) {
+    const changed = scenario.endsWith("fail");
+    const status = scenario.startsWith("blocked") ? "blocked" : "conflict";
+    const entry = {
+      ...creation(),
+      status,
+      attempts: 0,
+      nextAttemptAt: 0,
+    };
+    const f = transactionHarness([
+      {
+        resourceId: entry.resourceId,
+        payload: entry.payload,
+        status,
+      },
+    ]);
+    const pending = f.store.discardCreateConflict(entry);
+    const rejected = changed
+      ? assert.rejects(pending, /transaction aborted/)
+      : null;
+    f.requests[0].result = [{ ...entry, attempts: changed ? 1 : 0 }];
+    f.requests[0].onsuccess();
+    if (changed) {
+      await rejected;
+      assert.equal(
+        f.calls.some(([, method]) => method === "delete"),
+        false,
+      );
+    } else {
+      assert.deepEqual(
+        f.calls.filter(([, method]) => method === "delete"),
+        [
+          ["outbox", "delete", entry.mutationId],
+          ["state", "delete", entry.resourceId],
+        ],
+      );
+      f.tx.oncomplete();
+      await pending;
+    }
+  }
+});
+
+test("creation repair can change identity without overwriting an existing local resource", async () => {
+  for (const scenario of [
+    "conflict-ok",
+    "conflict-fail",
+    "blocked-ok",
+    "blocked-fail",
+  ]) {
+    const collision = scenario.endsWith("fail");
+    const status = scenario.startsWith("blocked") ? "blocked" : "conflict";
+    const old = {
+      ...creation(),
+      status,
+      attempts: 0,
+      nextAttemptAt: 0,
+    };
+    const next = creation();
+    const states = [
+      { resourceId: old.resourceId, payload: old.payload, status },
+    ];
+    if (collision)
+      states.push({
+        resourceId: next.resourceId,
+        payload: next.payload,
+        status: "synced",
+      });
+    const f = transactionHarness(states);
+    const pending = f.store.replaceConflict(old.mutationId, next, old);
+    const rejected = collision
+      ? assert.rejects(pending, /transaction aborted/)
+      : null;
+    f.requests[0].result = old;
+    f.requests[0].onsuccess();
+    f.requests[1].result = [old];
+    f.requests[1].onsuccess();
+    if (collision) await rejected;
+    else {
+      assert.ok(
+        f.calls.some(
+          ([store, method, id]) =>
+            store === "state" && method === "delete" && id === old.resourceId,
+        ),
+      );
+      f.tx.oncomplete();
+      await pending;
+    }
+  }
+});
+
+test("collection flush respects references rather than UUID order and retains dependents of unsent creations", async () => {
+  for (const delayed of [false, true]) {
+    const box = creation();
+    const individual = creation("individual");
+    individual.payload.boxId = box.resourceId;
+    const partyId = crypto.randomUUID();
+    const party = {
+      ...creation(),
+      resourceId: partyId,
+      payload: {
+        schemaVersion: 1,
+        revision: 0,
+        id: partyId,
+        kind: "party",
+        name: "Party",
+        rulesetId: "r",
+        dataVersion: "d",
+        engineVersion: "e",
+        slots: [individual.resourceId, null, null, null, null, null],
+      },
+    };
+    const rows = [party, individual, box].map((entry) => ({
+      ...entry,
+      status: "pending",
+      attempts: 0,
+      nextAttemptAt: delayed && entry === box ? 100 : 0,
+    }));
+    const sent = [];
+    const settled = [];
+    await flush(
+      {
+        entries: async () => rows,
+        settle: async (entry) => settled.push(entry.resourceId),
+      },
+      async (entry) => {
+        sent.push(entry.resourceId);
+        return Response.json(
+          { resourceId: entry.resourceId, revision: 0 },
+          { status: 201 },
+        );
+      },
+      () => 0,
+    );
+    assert.deepEqual(
+      sent,
+      delayed ? [] : [box.resourceId, individual.resourceId, party.resourceId],
+    );
+    assert.deepEqual(settled, sent);
+    assert.equal(rows[0].payload.slots[0], individual.resourceId);
+  }
+});
+
+test("collection conflict replacement keeps the operation and refuses switching trash into restore", async () => {
+  for (const version of [2, 3]) {
+    for (const changed of [false, true]) {
+      const old = {
+        ...creation("individual"),
+        schemaVersion: version,
+        operation: "trash",
+        leaseToken: crypto.randomUUID(),
+        status: "conflict",
+        attempts: 0,
+        nextAttemptAt: 0,
+      };
+      const next = {
+        ...old,
+        mutationId: crypto.randomUUID(),
+        operation: changed ? "restore" : "trash",
+      };
+      const f = transactionHarness([
+        {
+          resourceId: old.resourceId,
+          payload: old.payload,
+          status: "conflict",
+        },
+      ]);
+      const pending = f.store.replaceConflict(old.mutationId, next, old);
+      const rejected = changed
+        ? assert.rejects(pending, /transaction aborted/)
+        : null;
+      f.requests[0].result = old;
+      f.requests[0].onsuccess();
+      if (changed) {
+        await rejected;
+        continue;
+      }
+      f.requests[1].result = [old];
+      f.requests[1].onsuccess();
+      assert.equal(
+        f.calls.find(
+          ([store, method]) => store === "outbox" && method === "add",
+        )[2].operation,
+        "trash",
+      );
+      assert.equal(
+        f.calls.find(
+          ([store, method]) => store === "state" && method === "put",
+        )[2].operation,
+        "trash",
+      );
+      f.tx.oncomplete();
+      await pending;
+    }
+  }
+});
+
+test("deferred collection edits prepare the token atomically and reject stale queue snapshots", async () => {
+  for (const changed of [false, true]) {
+    const entry = {
+      ...creation("individual"),
+      schemaVersion: 3,
+      operation: "edit",
+      status: "pending",
+      attempts: 0,
+      nextAttemptAt: 0,
+    };
+    const state = {
+      resourceId: entry.resourceId,
+      payload: entry.payload,
+      status: "pending",
+    };
+    const f = transactionHarness([state]);
+    const token = crypto.randomUUID();
+    const pending = f.store.prepareCollectionEdit(entry, token);
+    const rejected = changed
+      ? assert.rejects(pending, /transaction aborted/)
+      : null;
+    f.requests[0].result = [{ ...entry, ...(changed ? { attempts: 1 } : {}) }];
+    f.requests[0].onsuccess();
+    if (changed) {
+      await rejected;
+      assert.equal(
+        f.calls.some(
+          ([store, method]) => store === "outbox" && method === "put",
+        ),
+        false,
+      );
+    } else {
+      const written = f.calls.find(
+        ([store, method]) => store === "outbox" && method === "put",
+      )[2];
+      assert.deepEqual(written, { ...entry, leaseToken: token });
+      assert.equal(entry.leaseToken, null);
+      f.tx.oncomplete();
+      await pending;
+      const sent = [];
+      const settled = [];
+      await flush(
+        {
+          entries: async () => [written],
+          settle: async (row, result) => settled.push({ row, result }),
+        },
+        async (edit) => {
+          sent.push(edit);
+          return Response.json({ resourceId: entry.resourceId, revision: 1 });
+        },
+      );
+      assert.equal(sent[0].leaseToken, token);
+      assert.deepEqual(settled[0].result, { status: "synced", revision: 1 });
+    }
+  }
+  const entry = { ...creation(), schemaVersion: 3, operation: "edit" };
+  const f = transactionHarness();
+  assert.throws(() => f.store.prepareCollectionEdit(entry, "bad"));
+  assert.throws(
+    () =>
+      f.store.prepareCollectionEdit(
+        { ...entry, leaseToken: crypto.randomUUID() },
+        crypto.randomUUID(),
+      ),
+    /unprepared/,
+  );
+  for (const operation of ["create", "unknown"]) {
+    assert.throws(
+      () => f.store.enqueue({ ...entry, operation }),
+      /invalid local collection operation/,
+    );
+  }
+});
+
+function creation(kind = "box") {
+  const id = crypto.randomUUID();
+  return {
+    schemaVersion: 2,
+    operation: "create",
+    resourceId: id,
+    baseRevision: 0,
+    mutationId: crypto.randomUUID(),
+    leaseToken: null,
+    payload:
+      kind === "box"
+        ? { schemaVersion: 1, revision: 0, id, kind, name: "Box" }
+        : {
+            schemaVersion: 1,
+            revision: 0,
+            id,
+            kind: "individual",
+            build: { ...payload, id },
+            memo: "original",
+            boxId: null,
+          },
+  };
+}
+
+test("trash and restore settle atomically as tombstone and live state, retaining the operation on retry", async () => {
+  for (const operation of ["trash", "restore"]) {
+    const entry = {
+      ...creation("individual"),
+      operation,
+      leaseToken: crypto.randomUUID(),
+      status: "pending",
+      attempts: 0,
+      nextAttemptAt: 0,
+    };
+    const before = structuredClone(entry);
+    const f = transactionHarness([
+      {
+        resourceId: entry.resourceId,
+        payload: entry.payload,
+        status: "pending",
+      },
+    ]);
+    assert.throws(
+      () => f.store.settle(entry, { status: "synced", revision: 0 }),
+      /invalid local settlement/,
+    );
+    const pending = f.store.settle(entry, { status: "synced", revision: 1 });
+    f.requests[0].result = entry;
+    f.requests[0].onsuccess();
+    f.requests[1].result = [entry];
+    f.requests[1].onsuccess();
+    const state = f.calls.find(
+      ([store, method]) => store === "state" && method === "put",
+    )[2];
+    assert.equal(state.status, operation === "trash" ? "trashed" : "synced");
+    assert.equal(state.payload.revision, 1);
+    assert.equal(state.payload.build.revision, 1);
+    f.tx.oncomplete();
+    await pending;
+    const reload = transactionHarness([state]);
+    const rows = reload.store.collectionEntries("individual");
+    reload.tx.oncomplete();
+    assert.equal((await rows)[0].status, state.status);
+    const read = reload.store.entries();
+    reload.requests[0].result = [];
+    reload.requests[0].onsuccess();
+    reload.tx.oncomplete();
+    assert.deepEqual(await read, []);
+    const queued = { ...before };
+    const store = {
+      entries: async () => [queued],
+      settle: async (_, result) => Object.assign(queued, result),
+    };
+    const sent = [];
+    await flush(
+      store,
+      async (request) => {
+        sent.push(request);
+        throw new Error("lost");
+      },
+      () => 0,
+    );
+    await flush(
+      store,
+      async (request) => {
+        sent.push(request);
+        return Response.json({ resourceId: entry.resourceId, revision: 1 });
+      },
+      () => 1000,
+    );
+    assert.deepEqual(sent[0], sent[1]);
+    assert.equal(queued.status, "synced");
+    assert.deepEqual(entry, before);
+    assert.equal(
+      sameOutboxEntry(entry, { ...entry, operation: "create" }),
+      false,
+    );
+  }
+});
+
+test("creation atomically adds immutable outbox and local state, rejects existing identities", async () => {
+  const input = creation();
+  const f = transactionHarness();
+  const pending = f.store.enqueue(input);
+  input.payload.name = "changed after enqueue";
+  f.requests[0].result = [];
+  f.requests[0].onsuccess();
+  const entry = f.calls.find(
+    ([store, method]) => store === "outbox" && method === "add",
+  )[2];
+  const state = f.calls.find(
+    ([store, method]) => store === "state" && method === "put",
+  )[2];
+  assert.equal(entry.payload.name, "Box");
+  assert.equal(entry.schemaVersion, 2);
+  assert.equal(entry.status, "pending");
+  assert.deepEqual(state.payload, entry.payload);
+  f.tx.oncomplete();
+  await pending;
+  const existing = transactionHarness([
+    { ...state, status: "synced", revision: 0 },
+  ]);
+  const duplicate = existing.store.enqueue(input);
+  existing.requests[0].result = [];
+  existing.requests[0].onsuccess();
+  await assert.rejects(duplicate, /transaction aborted/);
+  assert.equal(
+    existing.calls.some(([, method]) => ["put", "add"].includes(method)),
+    false,
+  );
+});
+
+test("creation settlements require revision zero and preserve both individual revisions", async () => {
+  const entry = {
+    ...creation("individual"),
+    status: "pending",
+    attempts: 0,
+    nextAttemptAt: 0,
+  };
+  const states = [
+    { resourceId: entry.resourceId, payload: entry.payload, status: "pending" },
+  ];
+  const f = transactionHarness(states);
+  assert.throws(
+    () => f.store.settle(entry, { status: "synced", revision: 1 }),
+    /invalid local settlement/,
+  );
+  const pending = f.store.settle(entry, { status: "synced", revision: 0 });
+  f.requests[0].result = entry;
+  f.requests[0].onsuccess();
+  f.requests[1].result = [entry];
+  f.requests[1].onsuccess();
+  assert.deepEqual(
+    f.calls
+      .find(([store, method]) => store === "outbox" && method === "delete")
+      .slice(2),
+    [entry.mutationId],
+  );
+  const state = f.calls.find(
+    ([store, method]) => store === "state" && method === "put",
+  )[2];
+  assert.equal(state.status, "synced");
+  assert.equal(state.payload.revision, 0);
+  assert.equal(state.payload.build.revision, 0);
+  f.tx.oncomplete();
+  await pending;
+});
+
+test("creation retry retains identity and payload; rejects malformed or edit-shaped acknowledgements", async () => {
+  for (const mode of [
+    "lost",
+    "200",
+    "revision",
+    "identity",
+    "extra",
+    "409",
+    "410",
+    "success",
+  ]) {
+    const entry = {
+      ...creation(),
+      status: "pending",
+      attempts: 0,
+      nextAttemptAt: 0,
+    };
+    const original = structuredClone(entry);
+    const settlements = [];
+    const sent = [];
+    const store = {
+      entries: async () => [entry],
+      settle: async (_entry, outcome) => {
+        settlements.push(outcome);
+        Object.assign(entry, outcome);
+      },
+    };
+    const send = async (input) => {
+      sent.push(input);
+      if (mode === "lost") throw new Error("lost");
+      return Response.json(
+        {
+          resourceId:
+            mode === "identity" ? crypto.randomUUID() : entry.resourceId,
+          revision: mode === "revision" ? 1 : 0,
+          ...(mode === "extra" ? { extra: 1 } : {}),
+        },
+        {
+          status:
+            mode === "200"
+              ? 200
+              : mode === "409"
+                ? 409
+                : mode === "410"
+                  ? 410
+                  : 201,
+        },
+      );
+    };
+    await flush(store, send, () => 0);
+    assert.equal(
+      settlements[0].status,
+      mode === "success"
+        ? "synced"
+        : ["409", "410"].includes(mode)
+          ? "conflict"
+          : "pending",
+    );
+    assert.deepEqual(entry.payload, original.payload);
+    assert.equal(entry.mutationId, original.mutationId);
+    if (entry.status === "pending") {
+      await flush(store, send, () => 1000);
+      assert.deepEqual(sent[1], sent[0]);
+    }
+  }
+  for (const change of [
+    { operation: "edit" },
+    { baseRevision: 1 },
+    { leaseToken: crypto.randomUUID() },
+    { resourceId: crypto.randomUUID() },
+  ]) {
+    const entry = {
+      ...creation(),
+      ...change,
+      status: "pending",
+      attempts: 0,
+      nextAttemptAt: 0,
+    };
+    await assert.rejects(
+      flush({ entries: async () => [entry], settle: assert.fail }, assert.fail),
+      /incompatible local outbox/,
+    );
+  }
+});
 
 const legacy = JSON.parse(
   readFileSync(
@@ -730,6 +1480,8 @@ test("enqueue accepts current queue states and propagates queue read failure", a
       { resourceId: existing.resourceId, payload: existing.payload, status },
     ]);
     const input = mutation();
+    input.resourceId = crypto.randomUUID();
+    input.payload.id = input.resourceId;
     const pending = f.store.enqueue(input);
     f.requests[0].result = [
       { ...existing, status, attempts: 0, nextAttemptAt: 0 },
@@ -1187,6 +1939,65 @@ test("settlement accepts an identical mutation with reordered payload keys", asy
   assert.equal(f.calls.at(-1)[0], "state");
   f.tx.oncomplete();
   await pending;
+});
+
+test("collection acknowledgement keeps outer and nested revisions together and reloads as synced", async () => {
+  for (const kind of ["individual", "box", "party"]) {
+    const wrapped =
+      kind === "individual"
+        ? {
+            schemaVersion: 1,
+            revision: 0,
+            id: payload.id,
+            kind,
+            build: payload,
+            memo: "メモ",
+            boxId: null,
+          }
+        : {
+            schemaVersion: 1,
+            revision: 0,
+            id: payload.id,
+            kind,
+            name: "保存",
+            ...(kind === "party"
+              ? {
+                  rulesetId: "r",
+                  dataVersion: "v",
+                  engineVersion: "e",
+                  slots: Array(6).fill(null),
+                }
+              : {}),
+          };
+    const entry = {
+      ...mutation(),
+      payload: wrapped,
+      status: "pending",
+      attempts: 0,
+      nextAttemptAt: 0,
+    };
+    const f = transactionHarness([structuredClone(entry)]);
+    const pending = f.store.settle(entry, { status: "synced", revision: 1 });
+    f.requests[0].result = structuredClone(entry);
+    f.requests[0].onsuccess();
+    f.requests[1].result = [entry];
+    f.requests[1].onsuccess();
+    const saved = f.calls.find(
+      ([name, method]) => name === "state" && method === "put",
+    )[2];
+    assert.equal(saved.payload.revision, 1);
+    if (kind === "individual") assert.equal(saved.payload.build.revision, 1);
+    assert.deepEqual(entry.payload, wrapped);
+    f.tx.oncomplete();
+    await pending;
+    // Exercise the production reader's compatibility checks on a fresh store.
+    const reloaded = transactionHarness([saved]);
+    const entries = reloaded.store.entries();
+    reloaded.requests[0].result = [];
+    reloaded.requests[0].onsuccess();
+    reloaded.tx.oncomplete();
+    assert.deepEqual(await entries, []);
+  }
 });
 
 test("an unchanged malformed payload can be blocked without discarding its bytes", async () => {
@@ -1695,4 +2506,84 @@ test("local open creates unique resource outbox index and reports open failure",
   request.error = new Error("open denied");
   request.onerror();
   await assert.rejects(pending, /open denied/);
+});
+
+test("local collection reads validate all kinds, retain sync state and never write", async () => {
+  const box = {
+    schemaVersion: 1,
+    revision: 0,
+    id: crypto.randomUUID(),
+    kind: "box",
+    name: "Box",
+  };
+  const individual = {
+    schemaVersion: 1,
+    revision: 0,
+    id: payload.id,
+    kind: "individual",
+    build: payload,
+    memo: "local",
+    boxId: null,
+  };
+  const party = {
+    ...box,
+    id: crypto.randomUUID(),
+    kind: "party",
+    name: "Party",
+    rulesetId: "single",
+    dataVersion: "v1",
+    engineVersion: "m02-v2",
+    slots: Array(6).fill(null),
+  };
+  for (const resource of [box, individual, party]) {
+    for (const status of ["synced", "pending", "conflict", "blocked"]) {
+      const row = { resourceId: resource.id, status, payload: resource };
+      const original = structuredClone(row);
+      const f = transactionHarness([
+        row,
+        { resourceId: payload.id, status: "synced", payload },
+      ]);
+      const read = f.store.collectionEntries(resource.kind);
+      f.tx.oncomplete();
+      assert.deepEqual(await read, [row]);
+      assert.deepEqual(row, original);
+      assert.deepEqual(f.calls, [["transaction", "readonly"]]);
+    }
+  }
+  for (const resource of [
+    { ...box, id: crypto.randomUUID() },
+    { ...box, name: "" },
+  ]) {
+    const f = transactionHarness([
+      { resourceId: box.id, status: "pending", payload: resource },
+    ]);
+    await assert.rejects(f.store.collectionEntries("box"));
+    assert.deepEqual(f.calls, [["transaction", "readonly"], ["abort"]]);
+  }
+  const f = transactionHarness();
+  assert.throws(() => f.store.collectionEntries("build"), /invalid kind/);
+  const read = f.store.collectionEntries("box");
+  f.tx.oncomplete();
+  assert.deepEqual(await read, []);
+});
+
+test("enqueue rejects a second tab edit of the same resource before either write", async () => {
+  for (const status of ["pending", "conflict", "blocked"]) {
+    const old = { ...mutation(), status, attempts: 0, nextAttemptAt: 0 };
+    const state = { resourceId: old.resourceId, payload: old.payload, status };
+    const f = transactionHarness([state]);
+    const input = {
+      ...mutation(),
+      payload: { ...old.payload, level: 49 },
+    };
+    const pending = f.store.enqueue(input);
+    f.requests[0].result = [old];
+    f.requests[0].onsuccess();
+    await assert.rejects(pending, /transaction aborted/);
+    assert.deepEqual(f.calls, [
+      ["transaction", "readwrite"],
+      ["outbox", "getAll", undefined],
+      ["abort"],
+    ]);
+  }
 });

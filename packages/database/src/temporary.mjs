@@ -376,19 +376,32 @@ export class TemporaryBattles {
     }
   }
 
-  async *listMetadata() {
+  async *listMetadata({ expiredAt, limit = 100 } = {}) {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
+      throw new TypeError("invalid temporary metadata limit");
+    if (
+      expiredAt !== undefined &&
+      (!Number.isSafeInteger(expiredAt) || expiredAt < 0)
+    )
+      throw new TypeError("invalid retention timestamp");
     let cursor = "";
     while (true) {
       const page = await this.db
         .prepare(
-          "SELECT id,owner_id,revision,last_accepted_edit_at,finished_at,deleted_at FROM temporary_battles WHERE deleted_at IS NULL AND id>? ORDER BY id LIMIT 100",
+          expiredAt === undefined
+            ? `SELECT id,owner_id,revision,last_accepted_edit_at,finished_at,deleted_at FROM temporary_battles WHERE deleted_at IS NULL AND id>? ORDER BY id LIMIT ${limit}`
+            : `SELECT id,owner_id,revision,last_accepted_edit_at,finished_at,deleted_at FROM temporary_battles WHERE deleted_at IS NULL AND id>? AND COALESCE(finished_at,last_accepted_edit_at+${ABANDONED_MS})<=? ORDER BY id LIMIT ${limit}`,
         )
-        .bind(cursor)
+        .bind(
+          ...(expiredAt === undefined
+            ? [cursor]
+            : [cursor, expiredAt - TEMPORARY_MS]),
+        )
         .all();
       if (
         page?.success !== true ||
         !Array.isArray(page?.results) ||
-        page.results.length > 100
+        page.results.length > limit
       )
         throw new Error("temporary metadata scan failed");
       const { results } = page;
@@ -421,6 +434,9 @@ export class TemporaryBattles {
       }
       if (!results.length) return;
       for (const row of results) yield metadata(row);
+      // Tombstones durably exclude completed work on the next invocation. The
+      // expiry predicate prevents live rows from blocking the remaining work.
+      if (expiredAt !== undefined) return;
       cursor = results.at(-1).id;
     }
   }

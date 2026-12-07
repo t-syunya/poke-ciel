@@ -85,14 +85,18 @@ for (const change of ["tombstone", "unknown", "newer"] as const) {
       .getByLabel("新規一時情報の個体ID", { exact: true })
       .fill(battleId);
     await page.getByRole("button", { name: "一時情報を新規作成" }).click();
-    await expect(page.getByRole("alert")).toBeVisible();
+    await expect(
+      page.getByLabel("対戦の一時情報", { exact: true }).getByRole("alert"),
+    ).toBeVisible();
     await expect(page.getByText("未同期 1 件", { exact: true })).toBeVisible();
     expect(requests).toHaveLength(1);
     await page
       .getByRole("button", { name: "保存済み要求の競合を確認" })
       .click();
     await expect.poll(() => requests.length).toBe(2);
-    await expect(page.getByRole("alert")).toBeVisible();
+    await expect(
+      page.getByLabel("対戦の一時情報", { exact: true }).getByRole("alert"),
+    ).toBeVisible();
     await expect(page.getByLabel("一時情報の競合比較")).toHaveCount(0);
     await expect(page.getByLabel("確認済み一時情報")).toHaveCount(0);
     await expect(page.getByText("未同期 1 件", { exact: true })).toBeVisible();

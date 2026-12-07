@@ -4,6 +4,10 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { createApi } from "../../apps/api/src/app.mjs";
 import { createWorker } from "../../apps/api/src/worker.mjs";
+import {
+  reconcileBattleRetirement,
+  reconcileBattleRetirements,
+} from "../../packages/database/src/battle-retirement.mjs";
 import { TemporaryBattles } from "../../packages/database/src/temporary.mjs";
 import { syncTemporary } from "../../packages/database/src/temporary-sync.mjs";
 import {
@@ -451,6 +455,8 @@ test("product temporary read uses session ownership, independent binding and val
   let now = 2000;
   const productDb = {
     prepare(query) {
+      if (query.includes("FROM resource_mutations"))
+        return { bind: () => ({ first: async () => ({ finished_at: null }) }) };
       assert.equal(query, "SELECT status FROM resource_access WHERE user_id=?");
       return { bind: () => ({ first: async () => ({ status }) }) };
     },
@@ -706,6 +712,9 @@ test("envelope read checks nested deadlines and monotonic time without rewriting
 function fixture() {
   const sql = new DatabaseSync(":memory:");
   sql.exec(
+    "CREATE TABLE resource_mutations(owner_id TEXT,resource_id TEXT,request TEXT,created_at INTEGER,mutation_id TEXT DEFAULT 'finish',retirement_applied INTEGER DEFAULT 0)",
+  );
+  sql.exec(
     readFileSync(
       new URL(
         "../../packages/database/temporary-migrations/0000_temporary.sql",
@@ -727,6 +736,9 @@ function fixture() {
                 success: true,
                 results: sql.prepare(query).all(...args),
               };
+            },
+            async run() {
+              return { success: true, ...sql.prepare(query).run(...args) };
             },
           };
         },
@@ -1390,13 +1402,163 @@ test("scheduled cleanup uses actual UTC time and the independent binding only", 
     assert.deepEqual(
       await worker.scheduled(
         { cron: "*/5 * * * *" },
-        { TEMPORARY_DB: temporary.db, TEMPORARY_CLEANUP_CRON: "*/5 * * * *" },
+        {
+          DB: permanent.db,
+          TEMPORARY_DB: temporary.db,
+          TEMPORARY_CLEANUP_CRON: "*/5 * * * *",
+        },
       ),
       { expired: 0 },
     );
   } finally {
     temporary.sql.close();
     permanent.sql.close();
+  }
+});
+
+test("scheduled retirement and cleanup share 50 queries and resume durable remaining work", async (t) => {
+  const permanent = fixture();
+  const temporary = fixture();
+  let queries = 0;
+  const budgeted = (db) => ({
+    prepare(query) {
+      const statement = db.prepare(query);
+      return {
+        bind(...args) {
+          const bound = statement.bind(...args);
+          return Object.fromEntries(
+            ["first", "all", "run"].map((method) => [
+              method,
+              async () => {
+                assert.ok(
+                  ++queries <= 50,
+                  "D1 invocation query limit exceeded",
+                );
+                return bound[method]();
+              },
+            ]),
+          );
+        },
+      };
+    },
+  });
+  try {
+    // Live rows sort first but must never starve the expired work.
+    temporary.insert("aaa-live", 2001);
+    temporary.insert("aaa-active", null);
+    for (let index = 0; index < 21; index++) {
+      const id = `battle-${String(index).padStart(2, "0")}`;
+      temporary.insert(id, null);
+      permanent.sql
+        .prepare(
+          "INSERT INTO resource_mutations(owner_id,resource_id,mutation_id,request,created_at) VALUES (?,?,?,?,?)",
+        )
+        .run(
+          "owner",
+          id,
+          id,
+          JSON.stringify({ payload: { kind: "battle", status: "finished" } }),
+          2000,
+        );
+    }
+    // Include an abandoned battle, which must use the same expiry predicate.
+    temporary.insert("abandoned", null);
+    temporary.sql
+      .prepare(
+        "UPDATE temporary_battles SET last_accepted_edit_at=0 WHERE id='abandoned'",
+      )
+      .run();
+    const now = 2000 + TEMPORARY_MS;
+    t.mock.method(Date, "now", () => now);
+    const env = {
+      DB: budgeted(permanent.db),
+      TEMPORARY_DB: budgeted(temporary.db),
+      TEMPORARY_CLEANUP_CRON: "*/5 * * * *",
+    };
+    for (const [expired, expectedQueries] of [
+      [8, 50],
+      [8, 50],
+      [5, 11],
+      [0, 2],
+    ]) {
+      queries = 0;
+      // Recreate the worker: continuation must survive process restarts.
+      assert.deepEqual(
+        await createWorker().scheduled(
+          { cron: env.TEMPORARY_CLEANUP_CRON },
+          env,
+        ),
+        { expired },
+      );
+      assert.equal(queries, expectedQueries);
+    }
+    assert.equal(
+      permanent.sql
+        .prepare(
+          "SELECT COUNT(*) AS n FROM resource_mutations WHERE retirement_applied=0",
+        )
+        .get().n,
+      0,
+    );
+    assert.equal(
+      temporary.sql
+        .prepare(
+          "SELECT COUNT(*) AS n FROM temporary_battles WHERE id LIKE 'battle-%' AND payload IS NOT NULL",
+        )
+        .get().n,
+      0,
+    );
+    assert.equal(
+      temporary.sql
+        .prepare(
+          "SELECT COUNT(*) AS n FROM temporary_battles WHERE id LIKE 'aaa-%' AND payload IS NOT NULL",
+        )
+        .get().n,
+      2,
+    );
+    t.mock.method(Date, "now", () => ABANDONED_MS + TEMPORARY_MS);
+    queries = 0;
+    assert.deepEqual(
+      await createWorker().scheduled({ cron: env.TEMPORARY_CLEANUP_CRON }, env),
+      { expired: 2 },
+    );
+  } finally {
+    permanent.sql.close();
+    temporary.sql.close();
+  }
+});
+
+test("scheduled cleanup erases expired payloads even when retirement handoff fails", async (t) => {
+  const temporary = fixture();
+  const failure = new Error("permanent database unavailable");
+  try {
+    temporary.insert("expired");
+    temporary.insert("live", 2001);
+    t.mock.method(Date, "now", () => 2000 + TEMPORARY_MS);
+    await assert.rejects(
+      worker.scheduled(
+        { cron: "*/5 * * * *" },
+        {
+          DB: {
+            prepare() {
+              throw failure;
+            },
+          },
+          TEMPORARY_DB: temporary.db,
+          TEMPORARY_CLEANUP_CRON: "*/5 * * * *",
+        },
+      ),
+      (error) => error === failure,
+    );
+    assert.equal(
+      temporary.sql
+        .prepare("SELECT payload FROM temporary_battles WHERE id='expired'")
+        .get().payload,
+      null,
+    );
+    assert.ok(await temporary.store.read("owner", "live", Date.now()));
+  } finally {
+    temporary.sql.close();
   }
 });
 
@@ -1425,6 +1587,7 @@ test("scheduled cleanup fails closed for missing/shared bindings and storage err
       worker.scheduled(
         { cron: "*/5 * * * *" },
         {
+          DB: f.db,
           TEMPORARY_CLEANUP_CRON: "*/5 * * * *",
           TEMPORARY_DB: {
             prepare() {
@@ -1832,5 +1995,191 @@ test("invalid lifecycle anywhere in a page prevents all cleanup in that page", a
       /metadata/,
     );
     assert.equal(expired, 0);
+  }
+});
+
+test("accepted battle finish survives failed propagation and clamps concurrent edits on retry", async () => {
+  const permanent = fixture();
+  const temporary = fixture();
+  try {
+    const id = "00000000-0000-4000-8000-000000000001";
+    temporary.insert(id, null);
+    // Simulate an edit accepted while the two databases were being updated.
+    temporary.sql
+      .prepare("UPDATE temporary_battles SET last_accepted_edit_at=3000")
+      .run();
+    permanent.sql
+      .prepare(
+        "INSERT INTO resource_mutations(owner_id,resource_id,request,created_at) VALUES (?,?,?,?)",
+      )
+      .run(
+        "owner",
+        id,
+        JSON.stringify({ payload: { kind: "battle", status: "finished" } }),
+        2000,
+      );
+    await assert.rejects(
+      reconcileBattleRetirement(
+        permanent.db,
+        {
+          prepare() {
+            throw new Error("offline");
+          },
+        },
+        "owner",
+        id,
+      ),
+      /offline/,
+    );
+    await reconcileBattleRetirements(permanent.db, temporary.db);
+    const row = temporary.sql.prepare("SELECT * FROM temporary_battles").get();
+    assert.equal(row.finished_at, 2000);
+    assert.equal(row.revision, 1);
+    assert.equal(row.last_accepted_edit_at, 2000);
+    await reconcileBattleRetirement(permanent.db, temporary.db, "owner", id);
+    await reconcileBattleRetirements(permanent.db, temporary.db);
+    assert.deepEqual(
+      temporary.sql.prepare("SELECT * FROM temporary_battles").get(),
+      row,
+    );
+    const store = new TemporaryBattles(temporary.db, () => 2000 + TEMPORARY_MS);
+    assert.equal(await store.read("owner", id), null);
+    assert.equal(await store.edit("owner", id, 0, {}), null);
+    assert.deepEqual(await sweepTemporary(store, 2000 + TEMPORARY_MS), {
+      expired: 1,
+    });
+    assert.equal(
+      temporary.sql.prepare("SELECT payload FROM temporary_battles").get()
+        .payload,
+      null,
+    );
+  } finally {
+    permanent.sql.close();
+    temporary.sql.close();
+  }
+});
+
+test("temporary API enforces the durable long-term finish on reads and both edit paths", async () => {
+  const f = fixture();
+  f.sql.exec(
+    readFileSync(
+      new URL(
+        "../../packages/database/temporary-migrations/0001_mutations.sql",
+        import.meta.url,
+      ),
+      "utf8",
+    ),
+  );
+  const id = "00000000-0000-4000-8000-000000000001";
+  let now = 1000;
+  const product = {
+    prepare(query) {
+      return {
+        bind: () => ({
+          first: async () =>
+            query.includes("resource_mutations")
+              ? { finished_at: 2000 }
+              : { status: "approved" },
+        }),
+      };
+    },
+  };
+  const app = createApi(
+    product,
+    { origin: "https://example.test" },
+    {
+      api: { getSession: async () => ({ user: { id: "owner" } }) },
+    },
+    () => now,
+  );
+  const payload = {
+    schemaVersion: 1,
+    revision: 0,
+    pokemonId: id,
+    moves: [],
+    abilityId: null,
+    itemId: { kind: "unknown" },
+  };
+  try {
+    await new TemporaryBattles(f.db, () => now).writeEnvelope(
+      "owner",
+      id,
+      payload,
+    );
+    now = 3000;
+    const request = (path = "", body) =>
+      app.request(
+        "https://example.test/api/temporary/" + id + path,
+        body
+          ? {
+              method: "POST",
+              headers: {
+                origin: "https://example.test",
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify(body),
+            }
+          : {},
+        { TEMPORARY_DB: f.db },
+      );
+    const response = await request();
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).finishedAt, 2000);
+    assert.equal(
+      (await request("/edit", { revision: 0, payload })).status,
+      409,
+    );
+    assert.equal(
+      (
+        await request("/sync", {
+          schemaVersion: 1,
+          mutationId: crypto.randomUUID(),
+          operation: "edit",
+          baseRevision: 0,
+          payload,
+        })
+      ).status,
+      409,
+    );
+    now = 2000 + TEMPORARY_MS;
+    assert.equal((await request()).status, 404);
+  } finally {
+    f.sql.close();
+  }
+});
+
+test("absent retirement closes delayed creation before acknowledgement", async () => {
+  const f = fixture();
+  try {
+    f.sql
+      .prepare(
+        "INSERT INTO resource_mutations(owner_id,resource_id,request,created_at) VALUES (?,?,?,?)",
+      )
+      .run(
+        "owner",
+        "late",
+        JSON.stringify({ payload: { kind: "battle", status: "finished" } }),
+        2000,
+      );
+    await reconcileBattleRetirements(f.db, f.db);
+    assert.equal(
+      f.sql.prepare("SELECT retirement_applied FROM resource_mutations").get()
+        .retirement_applied,
+      1,
+    );
+    assert.equal(
+      await new TemporaryBattles(f.db, () => 2001).create("owner", "late", {}),
+      null,
+    );
+    assert.equal(
+      f.sql.prepare("SELECT payload FROM temporary_battles").get().payload,
+      null,
+    );
+    assert.equal(
+      await reconcileBattleRetirement(f.db, f.db, "owner", "late"),
+      true,
+    );
+  } finally {
+    f.sql.close();
   }
 });

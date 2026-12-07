@@ -1,26 +1,15 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
-import ts from "typescript";
 import legacy from "../fixtures/domain/build-v0.json";
+import { routeDomainModules } from "./helpers/domain-modules";
 
 test("旧版の未送信構築は応答不明とIDB abortを越えて同じ要求を再送する", async ({
   page,
 }) => {
-  const domain = ts.transpileModule(
-    readFileSync("packages/domain/src/index.ts", "utf8"),
-    {
-      compilerOptions: {
-        target: ts.ScriptTarget.ES2022,
-        module: ts.ModuleKind.ESNext,
-      },
-    },
-  ).outputText;
+  await routeDomainModules(page);
   const local = readFileSync("packages/sync/src/index.mjs", "utf8").replace(
     '"../../domain/src/index.ts"',
     '"/__test/domain.js"',
-  );
-  await page.route("**/__test/domain.js", (route) =>
-    route.fulfill({ contentType: "text/javascript", body: domain }),
   );
   await page.route("**/__test/sync.js", (route) =>
     route.fulfill({ contentType: "text/javascript", body: local }),

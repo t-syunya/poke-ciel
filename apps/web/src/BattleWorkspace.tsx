@@ -1,0 +1,1553 @@
+import {
+  type ChangeEvent,
+  type InputHTMLAttributes,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
+import {
+  activateBattle,
+  type Battle,
+  type BattleResult,
+  type BattleState,
+  battleSchema,
+  finishBattle,
+  revealBattleInfo,
+  setLatestState,
+  setOpponent,
+  setSelection,
+} from "../../../packages/domain/src/battle";
+import {
+  adoptBattleEditor,
+  type BattleEditor,
+  compareBattleState,
+  createBattleEditor,
+  editBattle,
+  moveBattleHistory,
+} from "../../../packages/domain/src/battle-editor";
+import {
+  type Party,
+  partySchema,
+  showdownIdSchema,
+} from "../../../packages/domain/src/index";
+import type {
+  ConflictComparison,
+  SyncSession,
+} from "../../../packages/sync/src/session.mjs";
+import { BattleCalculation, type BattleCatalog } from "./BattleCalculation";
+import { BattleColumns } from "./BattleColumns";
+import {
+  type BattleLocal,
+  type LocalBattle,
+  openBattleLocal,
+} from "./battleLocal";
+import { prepareSessionBattle } from "./battlePreparation";
+import {
+  battleConflictActions,
+  canRecoverBattleConflict,
+  synchronizeSavedBattle,
+} from "./battleSync";
+import { CatalogChoice, type NamedEntry } from "./CatalogChoice";
+
+function StateInput({
+  value,
+  onChange,
+  ...props
+}: Omit<InputHTMLAttributes<HTMLInputElement>, "onChange"> & {
+  onChange?: (event: ChangeEvent<HTMLInputElement>) => boolean | void;
+}) {
+  const [draft, setDraft] = useState(value);
+  useEffect(() => setDraft(value), [value]);
+  return (
+    <input
+      {...props}
+      value={draft}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={(event) => {
+        if (
+          String(value ?? "") !== event.target.value &&
+          onChange?.(event as unknown as ChangeEvent<HTMLInputElement>) ===
+            false
+        )
+          setDraft(value);
+      }}
+    />
+  );
+}
+
+export function BattleStateFields({
+  state,
+  change,
+  facts,
+}: {
+  state: BattleState;
+  change: (state: BattleState) => boolean | void;
+  facts?: { abilities: NamedEntry[]; items: NamedEntry[] };
+}) {
+  const inputPrefix = useId();
+  const update = (
+    index: number,
+    patch: Partial<BattleState["pokemon"][number]>,
+  ) =>
+    change({
+      ...state,
+      pokemon: state.pokemon.map((row, i) =>
+        i === index ? { ...row, ...patch } : row,
+      ),
+    });
+  return (
+    <>
+      {state.pokemon.map((row, index) => (
+        <fieldset key={row.pokemonId}>
+          <legend>{row.pokemonId}</legend>
+          <label htmlFor={`${inputPrefix}-${index}-max`}>
+            最大HP
+            <StateInput
+              id={`${inputPrefix}-${index}-max`}
+              type="number"
+              min={1}
+              value={row.maxHp ?? ""}
+              onChange={(e) =>
+                update(index, {
+                  maxHp: e.target.value === "" ? null : Number(e.target.value),
+                })
+              }
+            />
+          </label>
+          {facts && (
+            <>
+              <CatalogChoice
+                label="現在の特性"
+                entries={facts.abilities}
+                value={row.state.abilityId ?? ""}
+                empty="不明（計算用値を使用）"
+                onChange={(value) =>
+                  update(index, {
+                    state: {
+                      ...row.state,
+                      abilityId: value ? showdownIdSchema.parse(value) : null,
+                    },
+                  })
+                }
+              />
+              <CatalogChoice
+                label="現在の持ち物"
+                entries={facts.items}
+                value={
+                  typeof row.state.itemId === "string" ? row.state.itemId : ""
+                }
+                empty={
+                  row.state.itemId === null ? "なし" : "不明（計算用値を使用）"
+                }
+                onChange={(value) =>
+                  update(index, {
+                    state: {
+                      ...row.state,
+                      itemId: value
+                        ? showdownIdSchema.parse(value)
+                        : { kind: "unknown" },
+                    },
+                  })
+                }
+              />
+              <button
+                type="button"
+                onClick={() =>
+                  update(index, { state: { ...row.state, itemId: null } })
+                }
+              >
+                現在の持ち物をなしにする
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  update(index, {
+                    state: { ...row.state, itemId: { kind: "unknown" } },
+                  })
+                }
+              >
+                現在の持ち物を不明に戻す
+              </button>
+            </>
+          )}
+          <label htmlFor={`${inputPrefix}-${index}-exact`}>
+            正確HP
+            <StateInput
+              id={`${inputPrefix}-${index}-exact`}
+              type="number"
+              min={0}
+              max={row.maxHp ?? undefined}
+              value={
+                row.state.currentHp?.kind === "exact"
+                  ? row.state.currentHp.value
+                  : ""
+              }
+              onChange={(e) =>
+                update(index, {
+                  state: {
+                    ...row.state,
+                    currentHp:
+                      e.target.value === ""
+                        ? null
+                        : {
+                            kind: "exact",
+                            value: Number(e.target.value),
+                            full: null,
+                            fainted: null,
+                          },
+                  },
+                })
+              }
+            />
+          </label>
+          <label htmlFor={`${inputPrefix}-${index}-percent`}>
+            割合HP（%）
+            <StateInput
+              id={`${inputPrefix}-${index}-percent`}
+              type="number"
+              min={0}
+              max={100}
+              value={
+                row.state.currentHp?.kind === "rounded-percent"
+                  ? row.state.currentHp.value
+                  : ""
+              }
+              onChange={(e) =>
+                update(index, {
+                  state: {
+                    ...row.state,
+                    currentHp:
+                      e.target.value === ""
+                        ? null
+                        : {
+                            kind: "rounded-percent",
+                            value: Number(e.target.value),
+                            full: null,
+                            fainted: null,
+                          },
+                  },
+                })
+              }
+            />
+          </label>
+          {(row.state.currentHp?.kind === "rounded-percent" ||
+            (row.maxHp !== null && row.state.currentHp?.kind === "exact")) && (
+            <label htmlFor={`${inputPrefix}-${index}-gauge`}>
+              {row.state.currentHp.kind === "exact"
+                ? "HPゲージ"
+                : "割合HPゲージ（%）"}
+              <StateInput
+                id={`${inputPrefix}-${index}-gauge`}
+                type="range"
+                min={0}
+                max={
+                  row.state.currentHp.kind === "exact"
+                    ? (row.maxHp ?? undefined)
+                    : 100
+                }
+                value={row.state.currentHp.value}
+                onChange={(e) =>
+                  update(index, {
+                    state: {
+                      ...row.state,
+                      currentHp: {
+                        kind:
+                          row.state.currentHp?.kind === "exact"
+                            ? "exact"
+                            : "rounded-percent",
+                        full: null,
+                        fainted: null,
+                        value: Number(e.target.value),
+                      },
+                    },
+                  })
+                }
+              />
+            </label>
+          )}
+          <label>
+            状態異常
+            <select
+              value={row.state.status ?? ""}
+              onChange={(e) =>
+                update(index, {
+                  state: {
+                    ...row.state,
+                    status: (e.target.value || null) as typeof row.state.status,
+                  },
+                })
+              }
+            >
+              <option value="">不明</option>
+              {["healthy", "brn", "par", "psn", "tox", "slp", "frz"].map(
+                (s) => (
+                  <option key={s}>{s}</option>
+                ),
+              )}
+            </select>
+          </label>
+          {Object.keys(row.state.ranks).map((key) => (
+            <label key={key} htmlFor={`${inputPrefix}-${index}-${key}`}>
+              {key}ランク
+              <StateInput
+                id={`${inputPrefix}-${index}-${key}`}
+                type="number"
+                min={-6}
+                max={6}
+                value={
+                  row.state.ranks[key as keyof typeof row.state.ranks] ?? ""
+                }
+                onChange={(e) =>
+                  update(index, {
+                    state: {
+                      ...row.state,
+                      ranks: {
+                        ...row.state.ranks,
+                        [key]:
+                          e.target.value === "" ? null : Number(e.target.value),
+                      },
+                    },
+                  })
+                }
+              />
+            </label>
+          ))}
+        </fieldset>
+      ))}
+      {(["weather", "terrain"] as const).map((key) => (
+        <label key={key} htmlFor={`${inputPrefix}-${key}`}>
+          {key === "weather" ? "天候" : "フィールド"}
+          <StateInput
+            id={`${inputPrefix}-${key}`}
+            value={state[key] ?? ""}
+            onChange={(e) =>
+              change({ ...state, [key]: e.target.value || null })
+            }
+          />
+        </label>
+      ))}
+      {(["own", "opponent"] as const).map((side) => (
+        <fieldset key={side}>
+          <legend>{side === "own" ? "自分の壁" : "相手の壁"}</legend>
+          {(["reflect", "lightScreen", "auroraVeil"] as const).map((key) => (
+            <label key={key}>
+              {key}
+              <select
+                value={
+                  state.screens[side][key] === null
+                    ? "unknown"
+                    : String(state.screens[side][key])
+                }
+                onChange={(e) =>
+                  change({
+                    ...state,
+                    screens: {
+                      ...state.screens,
+                      [side]: {
+                        ...state.screens[side],
+                        [key]:
+                          e.target.value === "unknown"
+                            ? null
+                            : e.target.value === "true",
+                      },
+                    },
+                  })
+                }
+              >
+                <option value="unknown">不明</option>
+                <option value="true">あり</option>
+                <option value="false">なし</option>
+              </select>
+            </label>
+          ))}
+        </fieldset>
+      ))}
+    </>
+  );
+}
+
+export function BattleSummary({
+  battle,
+  species,
+  facts,
+}: {
+  battle: Battle;
+  species: NamedEntry[];
+  facts?: { moves: NamedEntry[]; abilities: NamedEntry[]; items: NamedEntry[] };
+}) {
+  const name = (entries: NamedEntry[] | undefined, id: string) =>
+    entries?.find((entry) => entry.id === id)?.nameJa ?? id;
+  return (
+    <section aria-label="保存した対戦結果">
+      <p>
+        終了: {battle.result?.outcome} / {battle.result?.reason} /{" "}
+        {battle.result?.memo}
+      </p>
+      <p>終了日時: {battle.result?.finishedAt}</p>
+      <p>タグ: {battle.result?.tags.join("、") || "なし"}</p>
+      {(["own", "opponent"] as const).map((side) => (
+        <section
+          key={side}
+          aria-label={
+            side === "own" ? "保存した自分の構築" : "保存した相手の構築"
+          }
+        >
+          <h3>{side === "own" ? "自分" : "相手"}</h3>
+          <ol>
+            {battle[side].map((member, slot) => (
+              <li key={member?.id ?? `empty-${slot}`}>
+                {member ? (
+                  <>
+                    <p>{name(species, member.speciesId)}</p>
+                    <p>
+                      選出:{" "}
+                      {member.selection.status === "unknown"
+                        ? "不明"
+                        : member.selection.status === "selected"
+                          ? "選出"
+                          : "非選出"}
+                      {member.selection.order !== null &&
+                        `（${member.selection.order}番目）`}
+                    </p>
+                    {member.startBuild && (
+                      <p>
+                        開始時の技:{" "}
+                        {member.startBuild.moves
+                          .map((id) => name(facts?.moves, id))
+                          .join("、")}
+                      </p>
+                    )}
+                    <p>
+                      判明技:{" "}
+                      {member.revealed.moves
+                        .map((id) => name(facts?.moves, id))
+                        .join("、") || "不明"}
+                    </p>
+                    <p>
+                      判明特性:{" "}
+                      {member.revealed.abilityId
+                        ? name(facts?.abilities, member.revealed.abilityId)
+                        : "不明"}
+                    </p>
+                    <p>
+                      判明持ち物:{" "}
+                      {member.revealed.itemId === null
+                        ? "なし"
+                        : typeof member.revealed.itemId === "string"
+                          ? name(facts?.items, member.revealed.itemId)
+                          : "不明"}
+                    </p>
+                  </>
+                ) : (
+                  "未入力"
+                )}
+              </li>
+            ))}
+          </ol>
+        </section>
+      ))}
+    </section>
+  );
+}
+
+export function BattleEditorView({
+  editor,
+  change,
+  species,
+  facts,
+  master,
+  dispatch,
+}: {
+  editor: BattleEditor;
+  change: (editor: BattleEditor) => void;
+  dispatch?: (action: (editor: BattleEditor) => BattleEditor) => void;
+  species: NamedEntry[];
+  facts?: { moves: NamedEntry[]; abilities: NamedEntry[]; items: NamedEntry[] };
+  master?: BattleCatalog;
+}) {
+  const battle = editor.battle;
+  const [error, setError] = useState("");
+  const [outcome, setOutcome] = useState<BattleResult["outcome"]>("unknown");
+  const [reason, setReason] = useState("");
+  const [memo, setMemo] = useState("");
+  const [tags, setTags] = useState("");
+  const apply = (action: (editor: BattleEditor) => BattleEditor) => {
+    try {
+      const next = action(editor);
+      if (dispatch) dispatch(action);
+      else change(next);
+      setError("");
+      return true;
+    } catch {
+      setError("入力を確認してください。変更は採用していません。");
+      return false;
+    }
+  };
+  return (
+    <section aria-label="対戦編集">
+      <p>
+        対戦ID: {battle.id} / {battle.status}
+      </p>
+      {error && <p role="alert">{error}</p>}
+      {battle.status === "finished" ? (
+        <BattleSummary
+          battle={battle}
+          species={species}
+          {...(facts ? { facts } : {})}
+        />
+      ) : (
+        <>
+          <button
+            type="button"
+            disabled={!editor.undo.length}
+            onClick={() => apply((editor) => moveBattleHistory(editor, "undo"))}
+          >
+            Undo
+          </button>
+          <button
+            type="button"
+            disabled={!editor.redo.length}
+            onClick={() => apply((editor) => moveBattleHistory(editor, "redo"))}
+          >
+            Redo
+          </button>
+          <button
+            type="button"
+            disabled={battle.status === "active"}
+            onClick={() =>
+              apply((editor) =>
+                editBattle(editor, activateBattle(editor.battle)),
+              )
+            }
+          >
+            対戦開始
+          </button>
+          <BattleColumns>
+            {(["own", "opponent"] as const).map((side) => (
+              <section
+                key={side}
+                style={{ gridColumn: side === "own" ? 1 : 3, gridRow: 1 }}
+                aria-label={side === "own" ? "自分の6枠" : "相手の6枠"}
+              >
+                <h3>{side === "own" ? "自分" : "相手"}</h3>
+                {battle[side].map((member, slot) => (
+                  <fieldset key={member?.id ?? `empty-${slot}`}>
+                    <legend>枠{slot + 1}</legend>
+                    {side === "opponent" && (
+                      <CatalogChoice
+                        label={`相手枠${slot + 1}`}
+                        entries={species}
+                        value={member?.speciesId ?? ""}
+                        empty="未入力"
+                        keyboardSearch
+                        onChange={(id) => {
+                          if ((member?.speciesId ?? "") === id) return;
+                          const pokemonId = crypto.randomUUID();
+                          apply((editor) =>
+                            editBattle(
+                              editor,
+                              setOpponent(
+                                editor.battle,
+                                slot,
+                                id || null,
+                                pokemonId,
+                              ),
+                            ),
+                          );
+                        }}
+                      />
+                    )}
+                    {member && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            apply((editor) => {
+                              const latest = structuredClone(
+                                editor.battle.latest,
+                              );
+                              if (!latest) throw new Error("Finished");
+                              latest.activeSlots[side] = [member.id];
+                              return editBattle(
+                                editor,
+                                setLatestState(editor.battle, latest),
+                              );
+                            })
+                          }
+                        >
+                          {species.find((s) => s.id === member.speciesId)
+                            ?.nameJa ?? member.speciesId}
+                          を場に出す
+                        </button>
+                        <label>
+                          選出
+                          <select
+                            value={member.selection.status}
+                            onChange={(e) => {
+                              const value = e.target.value;
+                              apply((editor) =>
+                                editBattle(
+                                  editor,
+                                  setSelection(editor.battle, side, member.id, {
+                                    status:
+                                      value as typeof member.selection.status,
+                                    order: null,
+                                  }),
+                                ),
+                              );
+                            }}
+                          >
+                            <option value="unknown">不明</option>
+                            <option value="selected">選出</option>
+                            <option value="not-selected">非選出</option>
+                          </select>
+                        </label>
+                        <label>
+                          選出順
+                          <select
+                            disabled={member.selection.status !== "selected"}
+                            value={member.selection.order ?? ""}
+                            onChange={(e) => {
+                              const value = e.target.value;
+                              apply((editor) =>
+                                editBattle(
+                                  editor,
+                                  setSelection(editor.battle, side, member.id, {
+                                    ...member.selection,
+                                    order: value ? Number(value) : null,
+                                  }),
+                                ),
+                              );
+                            }}
+                          >
+                            <option value="">未指定</option>
+                            {[1, 2, 3].map((n) => (
+                              <option key={n}>{n}</option>
+                            ))}
+                          </select>
+                        </label>
+                        <p>
+                          判明技: {member.revealed.moves.join("、") || "不明"}
+                        </p>
+                        {facts && (
+                          <>
+                            {[0, 1, 2, 3].map((index) => (
+                              <CatalogChoice
+                                key={index}
+                                label={`枠${slot + 1}の判明技${index + 1}`}
+                                entries={facts.moves}
+                                value={member.revealed.moves[index] ?? ""}
+                                empty="不明"
+                                onChange={(value) =>
+                                  apply((editor) => {
+                                    const moves = [...member.revealed.moves];
+                                    moves[index] =
+                                      value as (typeof moves)[number];
+                                    return editBattle(
+                                      editor,
+                                      revealBattleInfo(editor.battle, {
+                                        ...member.revealed,
+                                        moves: moves.filter(Boolean),
+                                      }),
+                                    );
+                                  })
+                                }
+                              />
+                            ))}
+                            <CatalogChoice
+                              label={`枠${slot + 1}の判明特性`}
+                              entries={facts.abilities}
+                              value={member.revealed.abilityId ?? ""}
+                              empty="不明"
+                              onChange={(value) =>
+                                apply((editor) =>
+                                  editBattle(
+                                    editor,
+                                    revealBattleInfo(editor.battle, {
+                                      ...member.revealed,
+                                      abilityId: (value ||
+                                        null) as typeof member.revealed.abilityId,
+                                    }),
+                                  ),
+                                )
+                              }
+                            />
+                            <CatalogChoice
+                              label={`枠${slot + 1}の判明持ち物`}
+                              entries={facts.items}
+                              value={
+                                typeof member.revealed.itemId === "string"
+                                  ? member.revealed.itemId
+                                  : ""
+                              }
+                              empty={
+                                member.revealed.itemId === null
+                                  ? "なし"
+                                  : "不明"
+                              }
+                              onChange={(value) =>
+                                apply((editor) =>
+                                  editBattle(
+                                    editor,
+                                    revealBattleInfo(editor.battle, {
+                                      ...member.revealed,
+                                      itemId: value
+                                        ? (value as typeof member.speciesId)
+                                        : { kind: "unknown" },
+                                    }),
+                                  ),
+                                )
+                              }
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                apply((editor) =>
+                                  editBattle(
+                                    editor,
+                                    revealBattleInfo(editor.battle, {
+                                      ...member.revealed,
+                                      itemId: null,
+                                    }),
+                                  ),
+                                )
+                              }
+                            >
+                              持ち物なしを確認
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                apply((editor) =>
+                                  editBattle(
+                                    editor,
+                                    revealBattleInfo(editor.battle, {
+                                      ...member.revealed,
+                                      itemId: { kind: "unknown" },
+                                    }),
+                                  ),
+                                )
+                              }
+                            >
+                              判明持ち物を不明に戻す
+                            </button>
+                          </>
+                        )}
+                      </>
+                    )}
+                  </fieldset>
+                ))}
+              </section>
+            ))}
+            <section
+              style={{ gridColumn: 2, gridRow: 1 }}
+              aria-label="実際と仮想の手動状態"
+            >
+              <h3>実際</h3>
+              {master && <BattleCalculation editor={editor} master={master} />}
+              {battle.latest && (
+                <BattleStateFields
+                  state={battle.latest}
+                  {...(facts ? { facts } : {})}
+                  change={(state) =>
+                    apply((editor) =>
+                      editBattle(editor, setLatestState(editor.battle, state)),
+                    )
+                  }
+                />
+              )}
+              <h3>仮想</h3>
+              <p>仮想の変更は実際の状態・判明情報へ反映されません。</p>
+              <button
+                type="button"
+                onClick={() =>
+                  apply((editor) =>
+                    compareBattleState(editor, editor.battle.latest),
+                  )
+                }
+              >
+                実際から仮想を作成
+              </button>
+              <button
+                type="button"
+                disabled={!editor.virtual}
+                onClick={() =>
+                  apply((editor) => compareBattleState(editor, null))
+                }
+              >
+                仮想を閉じる
+              </button>
+              {editor.virtual && (
+                <BattleStateFields
+                  state={editor.virtual}
+                  {...(facts ? { facts } : {})}
+                  change={(state) =>
+                    apply((editor) => compareBattleState(editor, state))
+                  }
+                />
+              )}
+            </section>
+          </BattleColumns>
+          <fieldset>
+            <legend>対戦終了</legend>
+            <label>
+              勝敗
+              <select
+                value={outcome}
+                onChange={(e) => setOutcome(e.target.value as typeof outcome)}
+              >
+                <option value="unknown">不明</option>
+                <option value="win">勝ち</option>
+                <option value="loss">負け</option>
+                <option value="draw">引き分け</option>
+              </select>
+            </label>
+            <label>
+              理由
+              <input
+                maxLength={500}
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+              />
+            </label>
+            <label>
+              タグ（カンマ区切り）
+              <input value={tags} onChange={(e) => setTags(e.target.value)} />
+            </label>
+            <label>
+              メモ
+              <textarea
+                maxLength={2000}
+                value={memo}
+                onChange={(e) => setMemo(e.target.value)}
+              />
+            </label>
+            <button
+              type="button"
+              onClick={() =>
+                apply((editor) =>
+                  editBattle(
+                    editor,
+                    finishBattle(editor.battle, {
+                      outcome,
+                      reason,
+                      memo,
+                      tags: tags
+                        .split(",")
+                        .map((s) => s.trim())
+                        .filter(Boolean),
+                      finishedAt: new Date().toISOString(),
+                    }),
+                  ),
+                )
+              }
+            >
+              結果を保存して終了
+            </button>
+          </fieldset>
+        </>
+      )}
+    </section>
+  );
+}
+
+/** IndexedDB completion is explicitly separate from cloud synchronization. */
+export function BattleWorkspace({
+  session,
+  owner,
+  onEditing,
+  onBattleState,
+}: {
+  session: SyncSession;
+  owner: string;
+  onEditing: (value: boolean) => void;
+  onBattleState: (id: string, active: boolean) => void;
+}) {
+  const [db, setDb] = useState<BattleLocal | null>(null);
+  const [saved, setSaved] = useState<LocalBattle | null>(null);
+  const [partyId, setPartyId] = useState("");
+  const [parties, setParties] = useState<Party[]>([]);
+  const [partyCursor, setPartyCursor] = useState<string | null>(null);
+  const [listedParties, setListedParties] = useState(false);
+  const [battleId, setBattleId] = useState("");
+  const [species, setSpecies] = useState<NamedEntry[]>([]);
+  const [master, setMaster] = useState<BattleCatalog>();
+  const [facts, setFacts] = useState<{
+    moves: NamedEntry[];
+    abilities: NamedEntry[];
+    items: NamedEntry[];
+  }>();
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [candidate, setCandidate] = useState<BattleEditor | null>(null);
+  const [localReview, setLocalReview] = useState<LocalBattle | null>(null);
+  const [localConflict, setLocalConflict] = useState(false);
+  const [cloudMessage, setCloudMessage] = useState("");
+  const [review, setReview] = useState<{
+    comparison: ConflictComparison;
+    sequence: number;
+    battleId: string;
+  } | null>(null);
+  const [localBattles, setLocalBattles] = useState<LocalBattle[]>([]);
+  const [listedLocalBattles, setListedLocalBattles] = useState(false);
+  const generation = useRef(0);
+  const locked = useRef(false);
+  const editQueue = useRef<Promise<void>>(Promise.resolve());
+  const latestSaved = useRef(saved);
+  latestSaved.current = saved;
+  const [savingEdits, setSavingEdits] = useState(false);
+  const pendingEdits = useRef(0);
+  const editFailed = useRef(false);
+  const displayedEditor = useRef<BattleEditor | null>(null);
+  displayedEditor.current = candidate ?? saved?.editor ?? null;
+  const pendingStart = useRef<{ id: string; complete: () => void } | null>(
+    null,
+  );
+  useEffect(() => {
+    let active = true;
+    let opened: BattleLocal | null = null;
+    void openBattleLocal(owner)
+      .then((value) => {
+        opened = value;
+        if (active) setDb(value);
+        else value.close();
+      })
+      .catch(() => {
+        if (active)
+          setMessage("端末保存を開けません。対戦操作は開始していません。");
+      });
+    return () => {
+      active = false;
+      generation.current++;
+      opened?.close();
+    };
+  }, [owner]);
+  useEffect(() => {
+    const battle = saved?.editor.battle;
+    if (!battle || !saved) return;
+    onBattleState(
+      battle.id,
+      !saved.recoveredAs && battle.status !== "finished",
+    );
+    return () => onBattleState(battle.id, false);
+  }, [saved, onBattleState]);
+  useEffect(() => {
+    onEditing(busy || candidate !== null);
+    return () => onEditing(false);
+  }, [busy, candidate, onEditing]);
+  useEffect(() => {
+    if (!saved || !db) return;
+    let active = true;
+    let running = false;
+    const sync = async () => {
+      if (!active || running) return;
+      running = true;
+      try {
+        const status = await synchronizeSavedBattle(
+          session,
+          db,
+          saved.id,
+          () => active,
+        );
+        if (active)
+          setCloudMessage(
+            status === "synced"
+              ? "クラウド保存済み"
+              : status === "pending"
+                ? "クラウド送信待ち（端末保存済み）"
+                : "クラウド同期を停止しました。同期欄で競合・権限・ゴミ箱を確認してください。端末の編集は保持しています。",
+          );
+      } catch {
+        if (active)
+          setCloudMessage(
+            "クラウド未保存。接続・権限・競合を確認してください。端末の編集は保持しています。",
+          );
+      } finally {
+        running = false;
+      }
+    };
+    void sync();
+    const timer = setInterval(() => void sync(), 3000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [saved, session, db]);
+  async function perform(action: (active: () => boolean) => Promise<void>) {
+    if (locked.current || !db) return;
+    locked.current = true;
+    setBusy(true);
+    const token = generation.current;
+    const active = () => generation.current === token;
+    try {
+      await action(active);
+    } catch {
+      if (active())
+        setMessage(
+          "操作・保存に失敗しました。未保存の入力は画面に保持しています。ID・合法性・接続・別タブとの競合を確認してください。",
+        );
+    } finally {
+      if (active()) {
+        locked.current = false;
+        setBusy(false);
+      }
+    }
+  }
+  async function save(
+    editor: BattleEditor,
+    active: () => boolean,
+    expected = saved?.sequence ?? null,
+    adoption = false,
+  ) {
+    if (!db) throw new Error("Database unavailable");
+    if (adoption && expected === null) throw new Error("Saved battle required");
+    // Adoption retries must repeat the reviewed session operation, including
+    // outbox resolution, rather than enter the ordinary editor save path.
+    if (!adoption && pendingEdits.current === 0) setCandidate(editor);
+    let row: LocalBattle;
+    try {
+      row = adoption
+        ? await db.adopt(editor.battle.id, expected as number, editor)
+        : await db.save(editor.battle.id, expected, editor);
+    } catch (error) {
+      if (
+        !adoption &&
+        error instanceof Error &&
+        error.message === "Local battle conflict" &&
+        active()
+      ) {
+        setLocalConflict(true);
+        setLocalReview(null);
+      }
+      throw error;
+    }
+    if (!active()) return;
+    if (pendingStart.current?.id === row.id) {
+      pendingStart.current.complete();
+      pendingStart.current = null;
+    }
+    latestSaved.current = row;
+    setSaved(row);
+    if (pendingEdits.current === 0) setCandidate(null);
+    setLocalConflict(false);
+    setLocalReview(null);
+    setMessage("端末に保存しました。");
+  }
+  function dispatchEdit(action: (editor: BattleEditor) => BattleEditor) {
+    const token = generation.current;
+    const id = latestSaved.current?.id;
+    if (!id || (locked.current && pendingEdits.current === 0)) return;
+    if (pendingEdits.current === 0) editFailed.current = false;
+    if (!displayedEditor.current || editFailed.current) return;
+    // Keep the optimistic view stable while durable writes run in order.
+    const next = action(displayedEditor.current);
+    displayedEditor.current = next;
+    setCandidate(next);
+    pendingEdits.current++;
+    setSavingEdits(true);
+    editQueue.current = editQueue.current
+      .then(async () => {
+        const row = latestSaved.current;
+        if (
+          generation.current !== token ||
+          !row ||
+          row.id !== id ||
+          editFailed.current
+        )
+          return;
+        let success = false;
+        await perform(async (active) => {
+          await save(action(row.editor), active, row.sequence);
+          success = true;
+        });
+        if (!success) editFailed.current = true;
+      })
+      .finally(() => {
+        pendingEdits.current--;
+        if (generation.current === token && pendingEdits.current === 0) {
+          setSavingEdits(false);
+          if (!editFailed.current) setCandidate(null);
+        }
+      });
+  }
+  const conflictActions =
+    saved && review
+      ? battleConflictActions(saved.editor, review.comparison)
+      : null;
+  return (
+    <section aria-label="対戦ワークスペース">
+      <h2>対戦ワークスペース</h2>
+      <p>手動編集を端末へ保存し、認証後にクラウドへ非同期送信します。</p>
+      <p>手動状態の文字・数値入力は、入力欄を離れると保存します。</p>
+      <output aria-live="polite">{cloudMessage}</output>
+      {saved?.recoveredAs && (
+        <output>
+          この端末記録は読み取り専用で、同期を停止しています。復旧先ID:
+          {saved.recoveredAs}
+          。競合解消が途中で失敗した場合は再比較し、同じ復旧先への保存を再試行してください。
+        </output>
+      )}
+      {saved && (
+        <fieldset disabled={!db || busy || candidate !== null}>
+          <legend>対戦の編集競合</legend>
+          <button
+            type="button"
+            onClick={() =>
+              void perform(async (active) => {
+                setReview(null);
+                const comparisons = await session.conflicts();
+                if (!active()) return;
+                const comparison = comparisons.find((row) => {
+                  try {
+                    return battleSchema.parse(row.local).id === saved.id;
+                  } catch {
+                    return false;
+                  }
+                });
+                if (!comparison) {
+                  setMessage("再送できる編集競合はありません。");
+                  return;
+                }
+                setReview({
+                  comparison,
+                  sequence: saved.sequence,
+                  battleId: saved.id,
+                });
+              })
+            }
+          >
+            この対戦の最新版と比較
+          </button>
+          {review &&
+            review.battleId === saved.id &&
+            review.sequence === saved.sequence && (
+              <>
+                <p>
+                  端末の最新編集とサーバーの内容を確認してください。再送すると端末の実際の状態を採用します。Undo/Redoと仮想状態は端末に保持します。
+                </p>
+                <section aria-label="再送する端末の対戦">
+                  <pre>{JSON.stringify(saved.editor.battle, null, 2)}</pre>
+                </section>
+                <section aria-label="比較したサーバーの対戦">
+                  <pre>{JSON.stringify(review.comparison.server, null, 2)}</pre>
+                </section>
+                {conflictActions?.reason && (
+                  <output>{conflictActions.reason}</output>
+                )}
+                {review.comparison.operation && (
+                  <p>
+                    保存操作が競合しています。同じ開始時コピーのサーバー版を採用し、競合した保存操作を取り下げられます。ゴミ箱状態の採用では同期を停止し、サーバーの復元は行いません。別の開始時コピーは採用できません。
+                  </p>
+                )}
+                <button
+                  type="button"
+                  disabled={!!saved.recoveredAs || !conflictActions?.canAdopt}
+                  onClick={() =>
+                    void perform(async (active) => {
+                      const latest = await db?.load(saved.id);
+                      if (!active()) return;
+                      if (!latest || latest.sequence !== review.sequence)
+                        throw new Error("Local comparison changed");
+                      await session.adoptBattleConflict(
+                        review.comparison,
+                        latest.editor.battle,
+                        async (server) => {
+                          if (!active()) throw new Error("Session changed");
+                          await save(
+                            adoptBattleEditor(latest.editor, server),
+                            active,
+                            latest.sequence,
+                            true,
+                          );
+                        },
+                      );
+                      if (!active()) return;
+                      setReview(null);
+                      setMessage(
+                        review.comparison.deleted
+                          ? "確認したゴミ箱の版を端末へ保存しました。同期は停止中です。サーバーの復元は行っていません。"
+                          : "確認したサーバー版を端末へ保存しました。",
+                      );
+                    })
+                  }
+                >
+                  確認したサーバー版を採用
+                </button>
+                <p>
+                  サーバー版の採用は実際の状態を置き換えます。未終了ならUndoで端末の状態へ戻せます。終了済みのサーバー版ではUndo/Redoと仮想状態を破棄します。端末も終了済みの場合は終了結果だけを採用でき、対戦を再開しません。
+                </p>
+                <button
+                  type="button"
+                  disabled={!!saved.recoveredAs || !conflictActions?.canRetry}
+                  onClick={() =>
+                    void perform(async (active) => {
+                      const latest = await db?.load(saved.id);
+                      if (!active()) return;
+                      if (!latest || latest.sequence !== review.sequence)
+                        throw new Error("Local comparison changed");
+                      await session.retryBattleConflict(
+                        review.comparison,
+                        latest.editor.battle,
+                      );
+                      if (!active()) return;
+                      setReview(null);
+                      setMessage("比較した版への再送を保存しました。");
+                    })
+                  }
+                >
+                  確認した端末の最新編集を再送
+                </button>
+                <p>
+                  別IDへの復旧では、端末の最新編集・Undo/Redo・仮想状態をコピーします。元の端末記録は読み取り専用で保持し、元IDの同期を停止します。比較したサーバー版と一時情報は変更・コピーしません。
+                </p>
+                <button
+                  type="button"
+                  disabled={
+                    !canRecoverBattleConflict(saved.editor, review.comparison)
+                  }
+                  onClick={() =>
+                    void perform(async (active) => {
+                      const latest = await db?.load(saved.id);
+                      if (!active()) return;
+                      if (!latest || latest.sequence !== review.sequence || !db)
+                        throw new Error("Local comparison changed");
+                      const id = latest.recoveredAs ?? crypto.randomUUID();
+                      await session.recoverBattleConflict(
+                        review.comparison,
+                        latest.editor.battle,
+                        id,
+                        async () => {
+                          if (!active()) throw new Error("Session changed");
+                          const source = await db.recover(
+                            latest.id,
+                            latest.sequence,
+                            id,
+                          );
+                          if (!active()) throw new Error("Session changed");
+                          setSaved(source);
+                        },
+                      );
+                      if (!active()) return;
+                      const copy = await db.load(id);
+                      if (!active()) return;
+                      if (!copy) throw new Error("Recovery copy unavailable");
+                      setSaved(copy);
+                      setBattleId(id);
+                      setReview(null);
+                      setMessage(
+                        "端末の編集を別IDに復旧しました。元の記録は保持しています。クラウド保存は非同期で確認します。",
+                      );
+                    })
+                  }
+                >
+                  確認した端末の編集を別IDに復旧
+                </button>
+              </>
+            )}
+        </fieldset>
+      )}
+      <fieldset disabled={!db || busy || candidate !== null}>
+        <legend>対戦を開く</legend>
+        <button
+          type="button"
+          onClick={() =>
+            void perform(async (active) => {
+              const rows = await db?.list();
+              if (!active() || !rows) return;
+              setLocalBattles(
+                rows.sort((a, b) =>
+                  b.editor.battle.startedAt.localeCompare(
+                    a.editor.battle.startedAt,
+                  ),
+                ),
+              );
+              setListedLocalBattles(true);
+              setMessage("このアカウントの端末保存対戦を読み込みました。");
+            })
+          }
+        >
+          端末の保存対戦を表示
+        </button>
+        {listedLocalBattles && (
+          <label>
+            端末の保存対戦
+            <select
+              value={battleId}
+              onChange={(e) => {
+                setBattleId(e.target.value);
+                setPartyId("");
+              }}
+            >
+              <option value="">対戦を選択</option>
+              {battleId && !localBattles.some((row) => row.id === battleId) && (
+                <option value={battleId}>{battleId}</option>
+              )}
+              {localBattles.map(({ id, editor }) => (
+                <option key={id} value={id}>
+                  {editor.battle.startedAt} / {editor.battle.status} / {id}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {listedLocalBattles && !localBattles.length && (
+          <p>このアカウントの端末保存対戦はありません。</p>
+        )}
+        <button
+          type="button"
+          onClick={() =>
+            void perform(async (active) => {
+              const page = await session.listCollection("party");
+              const rows = page.items.map((row) =>
+                partySchema.parse(row.payload),
+              );
+              if (!active()) return;
+              setParties(rows);
+              setPartyCursor(page.nextCursor);
+              setListedParties(true);
+              setMessage(
+                "構築一覧を読み込みました。開始時に合法性と最新版を確認します。",
+              );
+            })
+          }
+        >
+          構築一覧を更新
+        </button>
+        {listedParties && (
+          <label>
+            保存済み構築
+            <select
+              value={partyId}
+              onChange={(e) => setPartyId(e.target.value)}
+            >
+              <option value="">構築を選択</option>
+              {partyId && !parties.some((party) => party.id === partyId) && (
+                <option value={partyId}>{partyId}</option>
+              )}
+              {parties.map((party) => (
+                <option key={party.id} value={party.id}>
+                  {party.name} / {party.rulesetId} / {party.dataVersion}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {partyCursor && (
+          <button
+            type="button"
+            onClick={() =>
+              void perform(async (active) => {
+                const page = await session.listCollection("party", partyCursor);
+                const rows = page.items.map((row) =>
+                  partySchema.parse(row.payload),
+                );
+                if (!active()) return;
+                const merged = new Map(
+                  parties.map((party) => [party.id, party]),
+                );
+                for (const party of rows) merged.set(party.id, party);
+                setParties([...merged.values()]);
+                setPartyCursor(page.nextCursor);
+              })
+            }
+          >
+            次の構築を表示
+          </button>
+        )}
+        <label>
+          構築ID（空欄なら保存対戦を復元）
+          <input value={partyId} onChange={(e) => setPartyId(e.target.value)} />
+        </label>
+        <label>
+          保存対戦ID
+          <input
+            value={battleId}
+            onChange={(e) => setBattleId(e.target.value)}
+          />
+        </label>
+        <button
+          type="button"
+          onClick={() =>
+            void perform(async (active) => {
+              if (partyId) {
+                const prepared = await prepareSessionBattle(session, partyId, {
+                  id: crypto.randomUUID(),
+                  startedAt: new Date().toISOString(),
+                  nextPokemonId: () => crypto.randomUUID(),
+                });
+                if (!active()) return;
+                setSpecies(
+                  (prepared.catalog.master as { species: NamedEntry[] })
+                    .species,
+                );
+                setSaved(null);
+                setFacts(prepared.catalog.master as NonNullable<typeof facts>);
+                setMaster(prepared.catalog.master as BattleCatalog);
+                const existing = await db?.load(prepared.battle.id);
+                if (!active()) return;
+                pendingStart.current = {
+                  id: prepared.battle.id,
+                  complete: prepared.complete,
+                };
+                if (existing) {
+                  prepared.complete();
+                  pendingStart.current = null;
+                  setSaved(existing);
+                } else
+                  await save(createBattleEditor(prepared.battle), active, null);
+              } else {
+                let row = await db?.load(battleId);
+                if (!row) {
+                  const cloud = await session.restoreCloudBattle(battleId);
+                  if (!active()) return;
+                  row = await db?.save(
+                    battleId,
+                    null,
+                    createBattleEditor(cloud.payload),
+                  );
+                }
+                if (!row) throw new Error("Missing battle");
+                if (!active()) return;
+                setSaved(row);
+                setSpecies([]);
+                setFacts(undefined);
+                setMaster(undefined);
+                setMessage(
+                  "保存内容を復元しました。端末に記録がない対戦はクラウドから取得します。",
+                );
+                try {
+                  const catalog = await session.loadCatalog(
+                    row.editor.battle.versions.dataVersion,
+                  );
+                  if (
+                    catalog.dataVersion !==
+                    row.editor.battle.versions.dataVersion
+                  )
+                    throw new Error("Version mismatch");
+                  if (!active()) return;
+                  setSpecies(
+                    (catalog.master as { species: NamedEntry[] }).species,
+                  );
+                  setFacts(catalog.master as NonNullable<typeof facts>);
+                  setMaster(catalog.master as BattleCatalog);
+                } catch {
+                  if (active())
+                    setMessage(
+                      "端末の保存内容を復元しました。検索カタログを取得できないため、日本語検索・判明情報入力は利用できません。",
+                    );
+                }
+              }
+            })
+          }
+        >
+          開く
+        </button>
+      </fieldset>
+      <output>{message}</output>
+      {candidate && localConflict && !busy && (
+        <section aria-label="別タブとの保存競合">
+          <p>
+            別タブの保存と競合しました。未保存入力を保持しています。最新版を比較して再適用するか、入力を明示的に破棄してください。
+          </p>
+          <button
+            type="button"
+            onClick={() =>
+              void perform(async (active) => {
+                const latest = await db?.load(candidate.battle.id);
+                if (!latest) throw new Error("Saved battle unavailable");
+                if (active()) setLocalReview(latest);
+              })
+            }
+          >
+            最新の端末記録と比較
+          </button>
+          {localReview && (
+            <>
+              <h4>未保存入力</h4>
+              <pre>{JSON.stringify(candidate, null, 2)}</pre>
+              <h4>最新の端末記録</h4>
+              <pre>{JSON.stringify(localReview.editor, null, 2)}</pre>
+              <button
+                type="button"
+                disabled={!!localReview.recoveredAs}
+                onClick={() =>
+                  void perform((active) =>
+                    save(
+                      candidate.battle.status === "finished"
+                        ? editBattle(localReview.editor, {
+                            ...candidate.battle,
+                            revision: localReview.editor.battle.revision,
+                          })
+                        : compareBattleState(
+                            editBattle(localReview.editor, {
+                              ...candidate.battle,
+                              revision: localReview.editor.battle.revision,
+                            }),
+                            candidate.virtual,
+                          ),
+                      active,
+                      localReview.sequence,
+                    ),
+                  )
+                }
+              >
+                未保存入力を最新版へ再適用
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  void perform(async (active) => {
+                    const latest = await db?.load(candidate.battle.id);
+                    if (!latest || latest.sequence !== localReview.sequence) {
+                      setLocalReview(null);
+                      throw new Error("Local battle conflict");
+                    }
+                    if (!active()) return;
+                    setSaved(latest);
+                    setCandidate(null);
+                    setLocalConflict(false);
+                    setLocalReview(null);
+                    setReview(null);
+                    setMessage(
+                      "未保存入力を破棄し、最新の端末記録を開きました。",
+                    );
+                  })
+                }
+              >
+                未保存入力を破棄して最新版を開く
+              </button>
+            </>
+          )}
+        </section>
+      )}
+      {candidate && !localConflict && !busy && (
+        <button
+          type="button"
+          onClick={() => void perform((active) => save(candidate, active))}
+        >
+          端末保存を再試行
+        </button>
+      )}
+      {(candidate ?? saved?.editor) && (
+        <fieldset
+          disabled={
+            (!savingEdits && (busy || candidate !== null)) ||
+            !!saved?.recoveredAs
+          }
+        >
+          <legend>手動操作</legend>
+          <BattleEditorView
+            key={(candidate ?? saved?.editor)?.battle.id}
+            editor={(candidate ?? saved?.editor) as BattleEditor}
+            species={species}
+            {...(master ? { master } : {})}
+            {...(facts ? { facts } : {})}
+            change={(editor) => dispatchEdit(() => editor)}
+            dispatch={dispatchEdit}
+          />
+        </fieldset>
+      )}
+    </section>
+  );
+}

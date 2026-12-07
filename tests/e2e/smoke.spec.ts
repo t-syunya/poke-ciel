@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
-import ts from "typescript";
 import { contextSchema } from "../../packages/domain/src/index";
 import build from "../fixtures/domain/build-v1.json";
+import { routeDomainModules } from "./helpers/domain-modules";
 
 test("観測HP・採用・信頼度は実outboxで再送しofflineで下書きを破棄する", async ({
   page,
@@ -164,13 +164,17 @@ test("観測HP・採用・信頼度は実outboxで再送しofflineで下書き�
   await attackerBuild.getByLabel("HP実数値", { exact: true }).fill("200");
   await attackerBuild.getByLabel("攻撃実数値", { exact: true }).fill("");
   await page.getByRole("button", { name: "観測の設定を保存して同期" }).click();
-  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(
+    page.getByLabel("対戦の一時情報", { exact: true }).getByRole("alert"),
+  ).toBeVisible();
   expect(requests).toHaveLength(0);
   await attackerBuild.getByLabel("攻撃実数値", { exact: true }).fill("0");
   await attackerBuild.getByLabel("配分を指定する").check();
   await attackerBuild.getByLabel("攻撃配分", { exact: true }).fill("33");
   await page.getByRole("button", { name: "観測の設定を保存して同期" }).click();
-  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(
+    page.getByLabel("対戦の一時情報", { exact: true }).getByRole("alert"),
+  ).toBeVisible();
   expect(requests).toHaveLength(0);
   await attackerBuild.getByLabel("攻撃配分", { exact: true }).fill("32");
   await defenderBuild.getByLabel("防御実数値", { exact: true }).fill("150");
@@ -219,20 +223,24 @@ test("観測HP・採用・信頼度は実outboxで再送しofflineで下書き�
   await page.getByLabel("変化後HPの種類").selectOption("rounded-percent");
   await page.getByLabel("変化後HPの値（概算は下限）").fill("101");
   await page.getByRole("button", { name: "観測の設定を保存して同期" }).click();
-  await expect(page.getByRole("alert")).toContainText("表示割合は0〜100");
+  await expect(
+    page.getByLabel("対戦の一時情報", { exact: true }).getByRole("alert"),
+  ).toContainText("表示割合は0〜100");
   expect(requests).toHaveLength(0);
   await page.getByLabel("変化後HPの値（概算は下限）").fill("25");
   await page.getByLabel("観測した技ID").fill("Bad Move");
   await page.getByRole("button", { name: "観測の設定を保存して同期" }).click();
-  await expect(page.getByRole("alert")).toContainText("文脈の入力");
+  await expect(
+    page.getByLabel("対戦の一時情報", { exact: true }).getByRole("alert"),
+  ).toContainText("文脈の入力");
   expect(requests).toHaveLength(0);
   await expect(page.getByLabel("観測した技ID")).toHaveValue("Bad Move");
   await expect(page.getByLabel("変化後HPの値（概算は下限）")).toHaveValue("25");
   await page.getByLabel("観測した技ID").fill("protect");
   await page.getByRole("button", { name: "観測の設定を保存して同期" }).click();
-  await expect(page.getByRole("alert")).toContainText(
-    "保存済みの要求がある場合は再送してください。",
-  );
+  await expect(
+    page.getByLabel("対戦の一時情報", { exact: true }).getByRole("alert"),
+  ).toContainText("保存済みの要求がある場合は再送してください。");
   await expect(page.getByLabel("観測の信頼度")).toHaveCount(0);
   await page.getByRole("button", { name: "保存済みの要求を再送" }).click();
   await expect(page.getByLabel("観測の信頼度")).toHaveValue("verified");
@@ -367,7 +375,9 @@ test("判明情報編集は実outboxを経由し応答消失後も同じ要求�
     .getByLabel("判明した技ID（空白または改行区切り）")
     .fill("protect INVALID!");
   await page.getByRole("button", { name: "判明情報を保存して同期" }).click();
-  await expect(page.getByRole("alert")).toContainText("入力を確認してください");
+  await expect(
+    page.getByLabel("対戦の一時情報", { exact: true }).getByRole("alert"),
+  ).toContainText("入力を確認してください");
   await expect(page.getByLabel("特性ID", { exact: true })).toHaveValue(
     "intimidate",
   );
@@ -380,9 +390,9 @@ test("判明情報編集は実outboxを経由し応答消失後も同じ要求�
     .fill("protect\n tackle");
   await page.getByLabel("持ち物の判明状態").selectOption("unknown");
   await page.getByRole("button", { name: "判明情報を保存して同期" }).click();
-  await expect(page.getByRole("alert")).toContainText(
-    "保存済みの要求がある場合は再送してください。",
-  );
+  await expect(
+    page.getByLabel("対戦の一時情報", { exact: true }).getByRole("alert"),
+  ).toContainText("保存済みの要求がある場合は再送してください。");
   await expect(page.getByLabel("特性ID", { exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "保存済みの要求を再送" }).click();
   await expect(page.getByLabel("特性ID", { exact: true })).toHaveValue(
@@ -458,9 +468,9 @@ test("一時対戦の終了応答消失後に画面から同一要求を再送�
     .click();
   await expect(page.getByLabel("確認済み一時情報")).toBeVisible();
   await finish.click();
-  await expect(page.getByRole("alert")).toContainText(
-    "保存済みの要求がある場合は再送してください。",
-  );
+  await expect(
+    page.getByLabel("対戦の一時情報", { exact: true }).getByRole("alert"),
+  ).toContainText("保存済みの要求がある場合は再送してください。");
   await expect(finish).toBeDisabled();
   await expect(page.getByLabel("確認済み一時情報")).toHaveCount(0);
   await page.getByRole("button", { name: "保存済みの要求を再送" }).click();
@@ -539,9 +549,9 @@ test("再接続後の起動は一時outboxを自動再送し同じ要求で終�
     .click();
   await expect(page.getByLabel("確認済み一時情報")).toBeVisible();
   await page.getByRole("button", { name: "対戦を終了する" }).click();
-  await expect(page.getByRole("alert")).toContainText(
-    "保存済みの要求がある場合は再送してください。",
-  );
+  await expect(
+    page.getByLabel("対戦の一時情報", { exact: true }).getByRole("alert"),
+  ).toContainText("保存済みの要求がある場合は再送してください。");
   await expect.poll(pendingCount).toBe(1);
   connected = true;
   await page.reload();
@@ -617,7 +627,9 @@ test("新規一時情報の応答不明原本は再起動後も隔離し明示�
     .fill(battleId);
   await page.getByLabel("新規一時情報の個体ID").fill("invalid");
   await page.getByRole("button", { name: "一時情報を新規作成" }).click();
-  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(
+    page.getByLabel("対戦の一時情報", { exact: true }).getByRole("alert"),
+  ).toBeVisible();
   expect(requests).toHaveLength(0);
   await page.getByLabel("新規一時情報の個体ID").fill(battleId);
   await page.getByRole("button", { name: "一時情報を新規作成" }).click();
@@ -634,7 +646,9 @@ test("新規一時情報の応答不明原本は再起動後も隔離し明示�
   await page
     .getByRole("button", { name: "一時情報を確認", exact: true })
     .click();
-  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(
+    page.getByLabel("対戦の一時情報", { exact: true }).getByRole("alert"),
+  ).toBeVisible();
   await expect(page.getByLabel("確認済み一時情報")).toHaveCount(0);
   await page.getByLabel("破棄する保留要求の対戦ID").fill(battleId);
   await page
@@ -643,28 +657,23 @@ test("新規一時情報の応答不明原本は再起動後も隔離し明示�
   await page
     .getByRole("button", { name: "確認した保留要求をこの端末から破棄" })
     .click();
-  await expect(page.getByText("未同期 0 件", { exact: true })).toBeVisible();
+  await expect(
+    page.getByText("この端末の保留要求を破棄しました", { exact: false }),
+  ).toBeVisible();
+  // The pending count refreshes on a five-second poll after local discard.
+  await expect(page.getByText("未同期 0 件", { exact: true })).toBeVisible({
+    timeout: 10_000,
+  });
   expect(requests).toHaveLength(1);
 });
 
 test("期限情報のない端末一時情報は再送・更新許可を止め原本を保持する", async ({
   page,
 }) => {
-  const domain = ts.transpileModule(
-    readFileSync("packages/domain/src/index.ts", "utf8"),
-    {
-      compilerOptions: {
-        target: ts.ScriptTarget.ES2022,
-        module: ts.ModuleKind.ESNext,
-      },
-    },
-  ).outputText;
+  await routeDomainModules(page);
   const local = readFileSync("packages/sync/src/index.mjs", "utf8").replace(
     '"../../domain/src/index.ts"',
     '"/__test/domain.js"',
-  );
-  await page.route("**/__test/domain.js", (route) =>
-    route.fulfill({ contentType: "text/javascript", body: domain }),
   );
   await page.route("**/__test/sync.js", (route) =>
     route.fulfill({ contentType: "text/javascript", body: local }),
@@ -813,21 +822,10 @@ test("構築編集を端末に保存し通信断でも同じmutationを保持す
 test("IndexedDB saves state/outbox atomically and replaces only a current conflict", async ({
   page,
 }) => {
-  const domain = ts.transpileModule(
-    readFileSync("packages/domain/src/index.ts", "utf8"),
-    {
-      compilerOptions: {
-        target: ts.ScriptTarget.ES2022,
-        module: ts.ModuleKind.ESNext,
-      },
-    },
-  ).outputText;
+  await routeDomainModules(page);
   const local = readFileSync("packages/sync/src/index.mjs", "utf8").replace(
     '"../../domain/src/index.ts"',
     '"/__test/domain.js"',
-  );
-  await page.route("**/__test/domain.js", (route) =>
-    route.fulfill({ contentType: "text/javascript", body: domain }),
   );
   await page.route("**/__test/sync.js", (route) =>
     route.fulfill({ contentType: "text/javascript", body: local }),
@@ -1167,7 +1165,10 @@ test("ビルドした画面がJavaScriptエラーなく起動する", async ({ p
   await expect(page).toHaveTitle("PokéCiel");
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("PokéCiel");
   await expect(
-    page.getByText("計算・推定機能はまだ利用できません。", { exact: false }),
+    page.getByText(
+      "承認済みアカウントでログインすると自由計算を利用できます。",
+      { exact: false },
+    ),
   ).toBeVisible();
   await expect(page.locator("html")).toHaveAttribute("lang", "ja");
   await page.reload();
@@ -1237,13 +1238,13 @@ test("同期競合を表示し利用者切替で未同期情報を隔離する",
   expect(sends).toBe(1);
   await page.getByRole("button", { name: "最新版と比較" }).click();
   await expect(
-    page.getByText("サーバー revision 1", { exact: true }),
+    page.getByText("サーバー revision 1 / 保存中", { exact: true }),
   ).toBeVisible();
   await page
-    .getByRole("button", { name: "比較した版に端末の編集を再送" })
+    .getByRole("button", { name: "修正した内容を比較した版へ再送" })
     .click();
   await expect(page.getByLabel("保存と同期")).toContainText(
-    "再送できませんでした",
+    "入力または競合状態を確認し、再比較してください。",
   );
   await expect(page.getByLabel("保存と同期")).toContainText("競合 1 件");
   expect(sends).toBe(1);
@@ -1251,7 +1252,7 @@ test("同期競合を表示し利用者切替で未同期情報を隔離する",
   await page.evaluate(() => window.dispatchEvent(new Event("online")));
   await expect(page.getByLabel("保存と同期")).not.toContainText("競合 1 件");
   await expect(
-    page.getByText("サーバー revision 1", { exact: true }),
+    page.getByText("サーバー revision 1 / 保存中", { exact: true }),
   ).not.toBeVisible();
   await page.evaluate(() => window.dispatchEvent(new Event("online")));
   await expect(page.getByLabel("保存と同期")).toContainText("未同期 0 件");

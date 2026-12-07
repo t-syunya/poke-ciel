@@ -908,3 +908,99 @@ test("temporary import preserves abandoned metadata and refuses exact inferred e
     assert.deepEqual(row(), committed);
   });
 });
+
+test("create replay validates hash and expiry before retirement rejection", async () => {
+  await fixture(async ({ db, sql }) => {
+    const id = crypto.randomUUID();
+    const input = {
+      ...edit(),
+      operation: "create",
+      payload: structuredClone(payload),
+    };
+    const accepted = await syncTemporary(db, "owner", id, input, () => 2000);
+    sql
+      .prepare("UPDATE temporary_battles SET finished_at=2001 WHERE id=?")
+      .run(id);
+    let checks = 0;
+    const rejectCreation = async () => {
+      checks++;
+      throw new Error("retired");
+    };
+    assert.deepEqual(
+      await syncTemporary(db, "owner", id, input, () => 2002, rejectCreation),
+      accepted,
+    );
+    assert.equal(checks, 0);
+    const product = {
+      prepare(query) {
+        return {
+          bind: () => ({
+            first: async () =>
+              query.includes("MIN(created_at)")
+                ? { finished_at: 2001 }
+                : { status: "approved" },
+          }),
+        };
+      },
+    };
+    const origin = "https://example.test";
+    const app = createApi(
+      product,
+      { origin },
+      {
+        api: { getSession: async () => ({ user: { id: "owner" } }) },
+      },
+      () => 2002,
+    );
+    const response = await app.request(
+      `${origin}/api/temporary/${id}/sync`,
+      {
+        method: "POST",
+        headers: { origin },
+        body: JSON.stringify(input),
+      },
+      { TEMPORARY_DB: db },
+    );
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), accepted);
+    const missing = await app.request(
+      `${origin}/api/temporary/${crypto.randomUUID()}`,
+      {},
+      { TEMPORARY_DB: db },
+    );
+    assert.equal(missing.status, 404);
+    assert.equal(missing.headers.get("X-Battle-Retired"), "true");
+    await assert.rejects(
+      syncTemporary(
+        db,
+        "owner",
+        id,
+        { ...input, payload: { ...payload, moves: ["tackle"] } },
+        () => 2002,
+        rejectCreation,
+      ),
+    );
+    await assert.rejects(
+      syncTemporary(
+        db,
+        "owner",
+        id,
+        { ...input, mutationId: crypto.randomUUID() },
+        () => 2002,
+        rejectCreation,
+      ),
+      /retired/,
+    );
+    assert.equal(checks, 1);
+    await assert.rejects(
+      syncTemporary(
+        db,
+        "owner",
+        id,
+        input,
+        () => 2001 + TEMPORARY_MS,
+        rejectCreation,
+      ),
+    );
+  });
+});

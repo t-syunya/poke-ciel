@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import {
-  buildSchema,
   compatibleMutationSchema,
+  longTermResourceSchema,
   migrateBuild,
+  uuidSchema,
 } from "../../domain/src/index.ts";
 
 // Operator-only. OAuth credentials, sessions and temporary data are excluded.
@@ -284,14 +285,56 @@ function validateArchiveReferences({ data }) {
 function validateLongTermPayloads(data) {
   try {
     for (const row of data.resources)
-      buildSchema.parse(JSON.parse(row.payload));
+      longTermResourceSchema.parse(JSON.parse(row.payload));
     for (const row of data.resource_mutations) {
-      const request = compatibleMutationSchema.parse(JSON.parse(row.request));
-      buildSchema.parse(
-        request.payload.schemaVersion === 0
-          ? migrateBuild(request.payload)
-          : request.payload,
-      );
+      const raw = JSON.parse(row.request);
+      let request;
+      if (raw?.requestHash !== undefined) {
+        if (
+          Object.keys(raw).sort().join(",") !==
+            "baseRevision,payload,requestHash,resourceId" ||
+          !/^[a-f0-9]{64}$/.test(raw.requestHash) ||
+          Object.keys(raw.payload).sort().join(",") !== "kind,status" ||
+          raw.payload.kind !== "battle" ||
+          !["preparing", "active", "finished"].includes(raw.payload.status) ||
+          !Number.isSafeInteger(raw.baseRevision) ||
+          raw.baseRevision < -1 ||
+          raw.resourceId !== row.resource_id
+        )
+          throw new Error("invalid battle replay record");
+        uuidSchema.parse(raw.resourceId);
+        request = raw;
+      } else if (raw?.operation === "create") {
+        const payload = longTermResourceSchema.parse(raw.payload);
+        if (
+          Object.keys(raw).sort().join(",") !== "operation,payload" ||
+          payload.kind !== "battle" ||
+          payload.status !== "finished" ||
+          payload.revision !== 0 ||
+          payload.id !== row.resource_id
+        )
+          throw new Error("invalid finished creation record");
+        request = { resourceId: payload.id, baseRevision: -1 };
+      } else if (raw && ["trash", "restore"].includes(raw.operation)) {
+        if (
+          Object.keys(raw).sort().join(",") !==
+            "baseRevision,leaseToken,mutationId,operation,resourceId" ||
+          !Number.isSafeInteger(raw.baseRevision) ||
+          raw.baseRevision < 0 ||
+          raw.baseRevision >= Number.MAX_SAFE_INTEGER
+        )
+          throw new Error("invalid lifecycle request");
+        for (const field of ["resourceId", "mutationId", "leaseToken"])
+          uuidSchema.parse(raw[field]);
+        request = raw;
+      } else {
+        request = compatibleMutationSchema.parse(raw);
+        longTermResourceSchema.parse(
+          request.payload.schemaVersion === 0
+            ? migrateBuild(request.payload)
+            : request.payload,
+        );
+      }
       const response = JSON.parse(row.response);
       if (
         !response ||

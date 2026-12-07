@@ -6,17 +6,12 @@ import {
 } from "./multistrike-distribution";
 import { calculateUnconditionalDamage } from "./unconditional-damage";
 
-export function calculateMoveDistribution(
+/** Shared ordinary rates; a supported damage result is also required before
+ * displaying them. Rates alone do not establish support for move modifiers. */
+export function ordinaryMoveRates(
   master: Parameters<typeof calculateDamage>[0],
-  versions: Parameters<typeof calculateDamage>[1],
-  input: unknown,
-): ReturnType<typeof calculateDamage> {
-  let context: Context;
-  try {
-    context = contextSchema.parse(input);
-  } catch {
-    return calculateDamage(master, versions, input);
-  }
+  context: Context,
+) {
   const move = master.moves.find((entry) => entry.id === context.moveId);
   const baseAccuracy = move?.accuracy;
   // A known rank distinguishes normalized data from legacy unknown defaults.
@@ -46,15 +41,7 @@ export function calculateMoveDistribution(
     criticalRate === undefined ||
     (baseAccuracy !== true && (attackRank === null || defenseRank === null))
   ) {
-    // Preserve the existing version/input checks and their pinned result header.
-    const checked = calculateDamage(master, versions, context);
-    if (checked.status === "unsupported") return checked;
-    return {
-      status: "unsupported",
-      versions: checked.versions,
-      reason:
-        "Unknown accuracy/evasion rank or unsupported move rate mechanics",
-    };
+    return null;
   }
   const rank = Math.max(
     -6,
@@ -69,6 +56,32 @@ export function calculateMoveDistribution(
           100,
           Math.floor(((baseAccuracy as number) * numerator) / denominator),
         ) / 100;
+  return { hitProbability: hit, criticalGivenHit: criticalRate };
+}
+
+export function calculateMoveDistribution(
+  master: Parameters<typeof calculateDamage>[0],
+  versions: Parameters<typeof calculateDamage>[1],
+  input: unknown,
+): ReturnType<typeof calculateDamage> {
+  let context: Context;
+  try {
+    context = contextSchema.parse(input);
+  } catch {
+    return calculateDamage(master, versions, input);
+  }
+  const rates = ordinaryMoveRates(master, context);
+  if (!rates) {
+    const checked = calculateDamage(master, versions, context);
+    if (checked.status === "unsupported") return checked;
+    return {
+      status: "unsupported",
+      versions: checked.versions,
+      reason:
+        "Unknown accuracy/evasion rank or unsupported move rate mechanics",
+    };
+  }
+  const { hitProbability: hit, criticalGivenHit: criticalRate } = rates;
   if (isOrdinaryMultistrike(context.moveId))
     return calculateMultistrikeDistribution(
       master,

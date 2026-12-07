@@ -1,9 +1,12 @@
 import {
   buildSchema,
+  managedResourceSchema as collectionResourceSchema,
   compatibleMutationSchema,
+  longTermResourceSchema,
   migrateBuild,
   mutationSchema,
   revealedInfoSchema,
+  uuidSchema,
 } from "../../domain/src/index.ts";
 
 // This database has no authoritative battle lifetime. Retain old temporary
@@ -20,6 +23,8 @@ function assertLongTermPayload(payload) {
 }
 
 function mutationSnapshot(entry) {
+  if ([2, 3].includes(entry.schemaVersion))
+    return collectionOperationSnapshot(entry);
   return compatibleMutationSchema.parse(
     Object.fromEntries(
       [
@@ -32,6 +37,36 @@ function mutationSnapshot(entry) {
       ].map((key) => [key, entry[key]]),
     ),
   );
+}
+
+// A distinct envelope version makes older shells fail closed rather than
+// sending collection lifecycle operations through the build edit endpoint.
+function collectionOperationSnapshot(entry) {
+  const payload = collectionResourceSchema.parse(entry.payload);
+  if (
+    ![2, 3].includes(entry.schemaVersion) ||
+    (entry.schemaVersion === 3
+      ? !["edit", "trash", "restore"].includes(entry.operation)
+      : !["create", "trash", "restore"].includes(entry.operation)) ||
+    (entry.operation === "create" && payload.revision !== 0) ||
+    entry.resourceId !== payload.id ||
+    entry.baseRevision !== payload.revision ||
+    (entry.operation === "create" && entry.leaseToken !== null)
+  )
+    throw new TypeError("invalid local collection operation");
+  return {
+    schemaVersion: entry.schemaVersion,
+    operation: entry.operation,
+    resourceId: payload.id,
+    baseRevision: payload.revision,
+    mutationId: uuidSchema.parse(entry.mutationId),
+    leaseToken:
+      entry.operation === "create" ||
+      (entry.schemaVersion === 3 && entry.leaseToken === null)
+        ? null
+        : uuidSchema.parse(entry.leaseToken),
+    payload,
+  };
 }
 
 // IDB also accepts values JSON would silently discard or coerce. Such values
@@ -84,7 +119,7 @@ function rawJsonFingerprint(value) {
 
 function payloadFingerprint(payload) {
   try {
-    return JSON.stringify(buildSchema.parse(payload));
+    return JSON.stringify(longTermResourceSchema.parse(payload));
   } catch {
     try {
       return JSON.stringify(revealedInfoSchema.parse(payload));
@@ -97,6 +132,8 @@ function payloadFingerprint(payload) {
 
 function sameMutation(left, right) {
   if (
+    left.schemaVersion !== right.schemaVersion ||
+    left.operation !== right.operation ||
     left.mutationId !== right.mutationId ||
     left.baseRevision !== right.baseRevision ||
     left.leaseToken !== right.leaseToken
@@ -227,15 +264,17 @@ export class LocalStore {
               (row.payload?.schemaVersion !== undefined &&
                 row.payload.schemaVersion !== 1 &&
                 row.payload.schemaVersion !== 0) ||
-              !["synced", "pending", "conflict", "blocked"].includes(row.status)
+              !["synced", "trashed", "pending", "conflict", "blocked"].includes(
+                row.status,
+              )
             )
               throw new Error("incompatible local state");
             // A drained queue is not proof that its saved state is understood
             // by this release. Unlike pending corrupt edits, synced payloads
             // have no outbox entry that flush can validate and mark blocked.
             // Validate without migrating or rewriting the original bytes.
-            if (row.status === "synced") {
-              const payload = buildSchema.parse(row.payload);
+            if (["synced", "trashed"].includes(row.status)) {
+              const payload = longTermResourceSchema.parse(row.payload);
               if (payload.id !== row.resourceId)
                 throw new Error("incompatible local state identity");
               // Current settlements persist the acknowledgement twice. If a
@@ -265,7 +304,9 @@ export class LocalStore {
   }
   enqueue(input) {
     assertLongTermPayload(input?.payload);
-    const mutation = mutationSchema.parse(input);
+    const mutation = [2, 3].includes(input?.schemaVersion)
+      ? collectionOperationSnapshot(input)
+      : mutationSchema.parse(input);
     return this.transact("readwrite", (tx, _result, states) => {
       const outbox = tx.objectStore("outbox");
       const request = outbox.getAll();
@@ -278,6 +319,16 @@ export class LocalStore {
         try {
           assertCompatibleOutbox(request.result);
           assertLocalCorrespondence(states, request.result);
+          if (
+            request.result.some((row) => row.resourceId === mutation.resourceId)
+          )
+            throw new Error("local resource has unsynced request");
+          if (
+            mutation.schemaVersion === 2 &&
+            mutation.operation === "create" &&
+            states.some((row) => row.resourceId === mutation.resourceId)
+          )
+            throw new Error("local identity already exists");
         } catch {
           tx.abort();
           return;
@@ -293,7 +344,100 @@ export class LocalStore {
           resourceId: mutation.resourceId,
           payload: mutation.payload,
           status: "pending",
+          ...([2, 3].includes(mutation.schemaVersion)
+            ? { operation: mutation.operation }
+            : {}),
         });
+      };
+    });
+  }
+  // Store the capability before the first send, keeping retries identical
+  // under the same mutation ID even after the browser restarts.
+  prepareCollectionEdit(expected, leaseToken) {
+    expected = structuredClone(expected);
+    uuidSchema.parse(leaseToken);
+    if (
+      expected.schemaVersion !== 3 ||
+      expected.leaseToken !== null ||
+      expected.status !== "pending"
+    )
+      throw new TypeError("unprepared collection edit required");
+    collectionOperationSnapshot(expected);
+    return this.transact("readwrite", (tx, _result, states) => {
+      const outbox = tx.objectStore("outbox");
+      const request = outbox.getAll();
+      request.onsuccess = () => {
+        if (this.closed) return;
+        try {
+          assertCompatibleOutbox(request.result);
+          assertLocalCorrespondence(states, request.result);
+          const current = request.result.find(
+            (row) => row.mutationId === expected.mutationId,
+          );
+          if (!sameOutboxEntry(current, expected))
+            throw new Error("local edit changed");
+          outbox.put({ ...current, leaseToken });
+        } catch {
+          tx.abort();
+        }
+      };
+    });
+  }
+  collectionEntries(kind) {
+    if (!["individual", "box", "party", "battle"].includes(kind))
+      throw new TypeError("invalid kind");
+    return this.transact("readonly", (_tx, result, states) => {
+      result(
+        states
+          .filter((row) => row.payload?.kind === kind)
+          .map((row) => {
+            const payload = collectionResourceSchema.parse(row.payload);
+            if (payload.id !== row.resourceId)
+              throw new Error("invalid local collection identity");
+            return { resourceId: row.resourceId, status: row.status, payload };
+          })
+          .sort((left, right) =>
+            left.resourceId.localeCompare(right.resourceId),
+          ),
+      );
+    });
+  }
+  rememberBattle(input) {
+    const payload = collectionResourceSchema.parse(input);
+    if (payload.kind !== "battle") throw new TypeError("battle required");
+    return this.transact("readwrite", (tx, result, states) => {
+      const request = tx.objectStore("outbox").getAll();
+      request.onsuccess = () => {
+        if (this.closed) return;
+        try {
+          assertCompatibleOutbox(request.result);
+          assertLocalCorrespondence(states, request.result);
+          const existing = states.find((row) => row.resourceId === payload.id);
+          if (
+            request.result.some((row) => row.resourceId === payload.id) ||
+            (existing &&
+              (existing.status !== "synced" ||
+                existing.payload.kind !== "battle"))
+          )
+            throw new Error(
+              "Local battle must be reviewed before cloud restore",
+            );
+          // Resume an interrupted editor restore from the committed baseline.
+          // Keep later server changes available for explicit comparison.
+          if (existing) {
+            result(collectionResourceSchema.parse(existing.payload));
+            return;
+          }
+          result(payload);
+          tx.objectStore("state").put({
+            resourceId: payload.id,
+            revision: payload.revision,
+            payload,
+            status: "synced",
+          });
+        } catch {
+          tx.abort();
+        }
       };
     });
   }
@@ -317,7 +461,9 @@ export class LocalStore {
   }
   replaceConflict(mutationId, input, expected) {
     assertLongTermPayload(input?.payload);
-    const mutation = mutationSchema.parse(input);
+    const mutation = [2, 3].includes(input?.schemaVersion)
+      ? collectionOperationSnapshot(input)
+      : mutationSchema.parse(input);
     // The state read and IDB write lock can wait behind another tab. Keep the
     // reviewed comparison independent of caller changes during that wait.
     expected = structuredClone(expected);
@@ -329,9 +475,11 @@ export class LocalStore {
         const old = request.result;
         if (
           !sameOutboxEntry(old, expected) ||
-          old?.status !== "conflict" ||
+          !["conflict", "blocked"].includes(old?.status) ||
           old.schemaVersion !== mutation.schemaVersion ||
-          old.resourceId !== mutation.resourceId ||
+          old.operation !== mutation.operation ||
+          (old.resourceId !== mutation.resourceId &&
+            old.operation !== "create") ||
           old.mutationId === mutation.mutationId
         ) {
           tx.abort();
@@ -345,6 +493,11 @@ export class LocalStore {
           try {
             assertCompatibleOutbox(queue.result);
             assertLocalCorrespondence(states, queue.result);
+            if (
+              old.resourceId !== mutation.resourceId &&
+              states.some((row) => row.resourceId === mutation.resourceId)
+            )
+              throw new Error("replacement identity already exists locally");
             // Lease acquisition can outlive changes to state alone. The
             // reviewed outbox must still represent the saved local edit.
             if (
@@ -362,6 +515,8 @@ export class LocalStore {
             return;
           }
           outbox.delete(mutationId);
+          if (old.resourceId !== mutation.resourceId)
+            tx.objectStore("state").delete(old.resourceId);
           outbox.add({
             ...mutation,
             status: "pending",
@@ -372,8 +527,116 @@ export class LocalStore {
             resourceId: mutation.resourceId,
             payload: mutation.payload,
             status: "pending",
+            ...([2, 3].includes(mutation.schemaVersion)
+              ? { operation: mutation.operation }
+              : {}),
           });
         };
+      };
+    });
+  }
+  adoptConflict(expected, server, deleted, rescue = null) {
+    expected = structuredClone(expected);
+    server = structuredClone(server);
+    if (server) {
+      const payload = longTermResourceSchema.parse(server.payload);
+      if (
+        server.resourceId !== expected.resourceId ||
+        payload.id !== expected.resourceId ||
+        payload.revision !== server.revision ||
+        payload.kind !== expected.payload.kind ||
+        typeof deleted !== "boolean"
+      )
+        throw new Error("invalid server comparison");
+    }
+    const creation =
+      rescue === null
+        ? null
+        : collectionOperationSnapshot({
+            schemaVersion: 2,
+            operation: "create",
+            resourceId: rescue.id,
+            mutationId: crypto.randomUUID(),
+            baseRevision: 0,
+            leaseToken: null,
+            payload: rescue,
+          });
+    if (
+      creation &&
+      (creation.resourceId === expected.resourceId ||
+        creation.payload.kind !== expected.payload.kind ||
+        creation.payload.revision !== 0)
+    )
+      throw new Error("invalid rescue creation");
+    return this.transact("readwrite", (tx, _result, states) => {
+      const outbox = tx.objectStore("outbox");
+      const request = outbox.getAll();
+      request.onsuccess = () => {
+        try {
+          assertCompatibleOutbox(request.result);
+          assertLocalCorrespondence(states, request.result);
+          const row = request.result.find(
+            (e) => e.mutationId === expected.mutationId,
+          );
+          if (
+            !sameOutboxEntry(row, expected) ||
+            !["conflict", "blocked"].includes(row.status) ||
+            (creation &&
+              states.some((state) => state.resourceId === creation.resourceId))
+          )
+            throw new Error("conflict changed");
+          outbox.delete(row.mutationId);
+          const state = tx.objectStore("state");
+          if (server)
+            state.put({
+              resourceId: row.resourceId,
+              payload: server.payload,
+              status: deleted ? "trashed" : "synced",
+            });
+          else state.delete(row.resourceId);
+          if (creation) {
+            outbox.add({
+              ...creation,
+              status: "pending",
+              attempts: 0,
+              nextAttemptAt: 0,
+            });
+            state.put({
+              resourceId: creation.resourceId,
+              payload: creation.payload,
+              status: "pending",
+              operation: "create",
+            });
+          }
+        } catch {
+          tx.abort();
+        }
+      };
+    });
+  }
+  discardCreateConflict(expected) {
+    expected = structuredClone(expected);
+    return this.transact("readwrite", (tx, _result, states) => {
+      const outbox = tx.objectStore("outbox");
+      const request = outbox.getAll();
+      request.onsuccess = () => {
+        try {
+          assertCompatibleOutbox(request.result);
+          assertLocalCorrespondence(states, request.result);
+          const row = request.result.find(
+            (e) => e.mutationId === expected.mutationId,
+          );
+          if (
+            !sameOutboxEntry(row, expected) ||
+            !["conflict", "blocked"].includes(row.status) ||
+            row.operation !== "create"
+          )
+            throw new Error("conflict changed");
+          outbox.delete(row.mutationId);
+          tx.objectStore("state").delete(row.resourceId);
+        } catch {
+          tx.abort();
+        }
       };
     });
   }
@@ -412,7 +675,8 @@ export class LocalStore {
         ? !Number.isSafeInteger(entry.baseRevision) ||
           entry.baseRevision < 0 ||
           !Number.isSafeInteger(outcome.revision) ||
-          outcome.revision !== entry.baseRevision + 1
+          outcome.revision !==
+            (entry.operation === "create" ? 0 : entry.baseRevision + 1)
         : Object.hasOwn(outcome, "revision"))
     )
       throw new TypeError("invalid local settlement");
@@ -469,9 +733,20 @@ export class LocalStore {
                         ? migrateBuild(entry.payload)
                         : entry.payload),
                       revision: outcome.revision,
+                      ...(entry.payload.kind === "individual"
+                        ? {
+                            build: {
+                              ...entry.payload.build,
+                              revision: outcome.revision,
+                            },
+                          }
+                        : {}),
                     }
                   : entry.payload,
               ...outcome,
+              ...(outcome.status === "synced" && entry.operation === "trash"
+                ? { status: "trashed" }
+                : {}),
             });
         };
       };
@@ -500,7 +775,7 @@ function assertLocalCorrespondence(states, entries) {
   // state. Keep it intact and withhold both sending and update consent.
   for (const row of states) {
     if (
-      row.status !== "synced" &&
+      !["synced", "trashed"].includes(row.status) &&
       !entries.some(
         (entry) =>
           entry.resourceId === row.resourceId &&
@@ -535,6 +810,13 @@ function retryTime(now) {
 function assertCompatibleOutbox(entries) {
   for (const entry of entries) {
     assertLongTermPayload(entry?.payload);
+    if ([2, 3].includes(entry?.schemaVersion)) {
+      try {
+        collectionOperationSnapshot(entry);
+      } catch {
+        throw new Error("incompatible local outbox");
+      }
+    }
     if (entry?.payload?.schemaVersion === 0) {
       try {
         mutationSnapshot(entry);
@@ -544,7 +826,8 @@ function assertCompatibleOutbox(entries) {
     }
     if (
       !entry ||
-      entry.schemaVersion !== 1 ||
+      ![1, 2, 3].includes(entry.schemaVersion) ||
+      (entry.schemaVersion === 1 && Object.hasOwn(entry, "operation")) ||
       // Payload versions evolve independently of the mutation envelope. An
       // older shell cannot mark a newer (or unmigrated older) payload blocked:
       // that would overwrite its state using a contract it does not understand.
@@ -561,7 +844,13 @@ function assertCompatibleOutbox(entries) {
   }
 }
 // One flush per store. A network failure retains the exact mutation and backs off.
-export async function flush(store, send, now = Date.now, active = () => true) {
+export async function flush(
+  store,
+  send,
+  now = Date.now,
+  active = () => true,
+  prepare = async (entry) => entry,
+) {
   if (running.has(store)) return;
   running.add(store);
   try {
@@ -572,26 +861,80 @@ export async function flush(store, send, now = Date.now, active = () => true) {
     // An older shell must not rewrite a newer shell's queue format. Check the
     // entire snapshot before sending or settling even its first known entry.
     assertCompatibleOutbox(entries);
-    for (const entry of entries) {
+    // UUID order is unrelated to reference dependencies. Restore/create
+    // containers before members and parties; unlink edits precede trash.
+    const order = (entry) => {
+      const kind = ["box", "individual", "party"].indexOf(entry.payload?.kind);
+      if (kind < 0) return 6;
+      if (entry.operation === "restore") return kind;
+      if (entry.operation === "create") return 3 + kind;
+      if (entry.operation === "trash") return 9 - kind;
+      return 6;
+    };
+    entries.sort((left, right) => order(left) - order(right));
+    const acknowledged = new Set();
+    for (let entry of entries) {
       if (!active()) break;
       if (entry.status !== "pending" || retryTime(now) < entry.nextAttemptAt)
         continue;
-      let response;
-      let mutation;
+      // Validate references before traversing them or acquiring a lease.
       try {
-        mutation = mutationSnapshot(entry);
+        mutationSnapshot(entry);
       } catch {
         await store.settle(entry, { status: "blocked", httpStatus: 400 });
         break;
       }
+      const references =
+        entry.payload?.kind === "individual"
+          ? [entry.payload.boxId]
+          : entry.payload?.kind === "party"
+            ? entry.payload.slots
+            : entry.payload?.kind === "battle" && entry.operation === "create"
+              ? [
+                  entry.payload.partyId,
+                  ...entry.payload.own.flatMap((member) =>
+                    member ? [member.startBuild.id] : [],
+                  ),
+                ]
+              : [];
+      if (
+        entry.operation !== "trash" &&
+        references.some(
+          (id) =>
+            id &&
+            entries.some(
+              (dependency) =>
+                dependency.resourceId === id &&
+                ["create", "restore"].includes(dependency.operation) &&
+                !acknowledged.has(dependency.mutationId),
+            ),
+        )
+      )
+        continue;
+      let response;
+      let mutation;
       try {
-        response = await send(mutation);
+        const prepared = await prepare(entry);
+        if (!active()) break;
+        if (!prepared) continue;
+        if (prepared.response) response = prepared.response;
+        else {
+          entry = prepared;
+          if (entry.schemaVersion === 3 && entry.leaseToken === null) continue;
+          try {
+            mutation = mutationSnapshot(entry);
+          } catch {
+            await store.settle(entry, { status: "blocked", httpStatus: 400 });
+            break;
+          }
+          response = await send(mutation);
+        }
       } catch {
         response = { status: 0 };
       }
       // A late acknowledgement from a logged-out session must not touch local DB.
       if (!active()) break;
-      if (response.status === 200) {
+      if (response.status === (entry.operation === "create" ? 201 : 200)) {
         const result = await response.json().catch(() => null);
         // Reading the body is asynchronous too: logout can happen after the
         // headers arrive but before JSON completes. Never settle a sealed DB.
@@ -603,18 +946,28 @@ export async function flush(store, send, now = Date.now, active = () => true) {
           Object.keys(result).sort().join(",") === "resourceId,revision" &&
           result.resourceId === entry.resourceId &&
           Number.isSafeInteger(result.revision) &&
-          result.revision === entry.baseRevision + 1
+          result.revision ===
+            (entry.operation === "create" ? 0 : entry.baseRevision + 1)
         ) {
           await store.settle(entry, {
             status: "synced",
             revision: result.revision,
           });
+          acknowledged.add(entry.mutationId);
           continue;
         }
       }
       if ([400, 401, 403, 404, 409, 410].includes(response.status)) {
         await store.settle(entry, {
-          status: response.status === 409 ? "conflict" : "blocked",
+          status:
+            response.status === 409 ||
+            (([2, 3].includes(entry.schemaVersion) ||
+              ["individual", "box", "party", "battle"].includes(
+                entry.payload?.kind,
+              )) &&
+              [404, 410].includes(response.status))
+              ? "conflict"
+              : "blocked",
           httpStatus: response.status,
         });
       } else {

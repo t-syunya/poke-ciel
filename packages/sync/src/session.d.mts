@@ -1,4 +1,20 @@
-import type { Build, TemporaryEnvelope } from "../../domain/src/index.ts";
+import type {
+  Build,
+  CollectionResource,
+  Context,
+  TemporaryEnvelope,
+} from "../../domain/src/index.ts";
+import type { Battle } from "../../domain/src/battle.ts";
+export type BattleDraft = {
+  resourceId: string;
+  revision: number;
+  payload: Battle;
+};
+export type CollectionDraft = {
+  resourceId: string;
+  revision: number;
+  payload: CollectionResource;
+};
 export type BuildDraft = {
   resourceId: string;
   revision: number;
@@ -12,9 +28,31 @@ export type SyncStatus = {
 };
 export type ConflictComparison = {
   mutationId: string;
+  operation?: "create" | "trash" | "restore";
   local: unknown;
-  server: { resourceId: string; revision: number; payload: unknown };
+  server: { resourceId: string; revision: number; payload: unknown } | null;
+  deleted: boolean | null;
+  httpStatus: number;
 };
+export type CollectionOperationComparison = {
+  mutationId: string;
+  operation: "create" | "trash" | "restore";
+  local: CollectionResource;
+  server: CollectionDraft | BuildDraft | null;
+  httpStatus: number;
+  deleted: boolean | null;
+};
+export type BattleOperationComparison = {
+  mutationId: string;
+  operation: "create" | "trash" | "restore";
+  local: Battle;
+  server: BattleDraft | null;
+  httpStatus: number;
+  deleted: boolean | null;
+};
+export type ResourceOperationComparison =
+  | CollectionOperationComparison
+  | BattleOperationComparison;
 export type TemporaryConflictComparison = {
   token: string;
   baseline: TemporaryEnvelope;
@@ -23,14 +61,72 @@ export type TemporaryConflictComparison = {
   payload: TemporaryEnvelope["payload"];
 };
 export class SyncSession {
+  readonly generation: number;
+  readonly owner: string | null;
   constructor(options?: {
     notify?: (state: SyncStatus) => void;
     onUnsafe?: () => void;
   });
   hide(): void;
   tick(): Promise<void>;
+  loadCatalog(version?: string | null): Promise<{
+    status: "fresh" | "stale";
+    schemaVersion: 1;
+    dataVersion: string;
+    sha256: string;
+    master: unknown;
+  }>;
+  loadCalculationDraft(dataVersion: string): {
+    schemaVersion: 1;
+    context: Context;
+    defenderMoveId: string;
+  } | null;
+  saveCalculationDraft(input: unknown): void;
   enqueue(mutation: unknown): Promise<void>;
   loadBuild(resourceId: string): Promise<BuildDraft>;
+  loadBattle(resourceId: string): Promise<BattleDraft>;
+  restoreCloudBattle(resourceId: string): Promise<BattleDraft>;
+  loadLocalBattle(resourceId: string): Promise<BattleDraft>;
+  listLocalBattles(): Promise<
+    {
+      resourceId: string;
+      status: "synced" | "trashed" | "pending" | "conflict" | "blocked";
+      payload: Battle;
+    }[]
+  >;
+  createBattle(input: unknown): Promise<void>;
+  confirmBattleStart(input: unknown): Promise<void>;
+  saveBattleLocally(draft: BattleDraft, input: unknown): Promise<void>;
+  finishBattleTemporary(resourceId: string): Promise<boolean>;
+  loadCollection(resourceId: string): Promise<CollectionDraft>;
+  listLocalCollection(kind: CollectionResource["kind"]): Promise<
+    {
+      resourceId: string;
+      status: "synced" | "trashed" | "pending" | "conflict" | "blocked";
+      payload: CollectionResource;
+    }[]
+  >;
+  listCollection(
+    kind: CollectionResource["kind"],
+    cursor?: string | null,
+  ): Promise<{ items: CollectionDraft[]; nextCursor: string | null }>;
+  saveCollection(draft: CollectionDraft, input: unknown): Promise<void>;
+  loadLocalCollection(
+    resourceId: string,
+    kind: CollectionResource["kind"],
+  ): Promise<CollectionDraft>;
+  saveCollectionLocally(draft: CollectionDraft, input: unknown): Promise<void>;
+  trashCollectionLocally(draft: CollectionDraft): Promise<void>;
+  restoreCollectionLocally(
+    resourceId: string,
+    kind: CollectionResource["kind"],
+  ): Promise<void>;
+  createCollection(input: unknown): Promise<void>;
+  trashCollection(draft: CollectionDraft): Promise<void>;
+  restoreCollection(
+    resourceId: string,
+    kind: CollectionResource["kind"],
+  ): Promise<void>;
   loadTemporary(battleId: string): Promise<TemporaryEnvelope>;
   saveTemporary(
     battleId: string,
@@ -62,5 +158,32 @@ export class SyncSession {
   discardTemporaryPending(battleId: string, token: string): Promise<void>;
   saveBuild(draft: BuildDraft, input: unknown): Promise<void>;
   conflicts(): Promise<ConflictComparison[]>;
-  retryConflict(comparison: ConflictComparison): Promise<void>;
+  retryConflict(comparison: ConflictComparison, input?: unknown): Promise<void>;
+  retryBattleConflict(
+    comparison: ConflictComparison,
+    input: unknown,
+  ): Promise<void>;
+  adoptBattleConflict(
+    comparison: ConflictComparison,
+    input: unknown,
+    persist: (server: Battle) => Promise<void>,
+  ): Promise<void>;
+  recoverBattleConflict(
+    comparison: ConflictComparison,
+    input: unknown,
+    recoveredAs: string,
+    persist: (copy: Battle) => Promise<void>,
+  ): Promise<void>;
+  adoptConflict(
+    comparison: ConflictComparison | ResourceOperationComparison,
+    rescue?: unknown,
+  ): Promise<void>;
+  collectionOperationConflicts(): Promise<ResourceOperationComparison[]>;
+  resolveCreateConflict(
+    comparison: ResourceOperationComparison,
+    input?: unknown,
+  ): Promise<void>;
+  retryCollectionOperation(
+    comparison: CollectionOperationComparison,
+  ): Promise<void>;
 }

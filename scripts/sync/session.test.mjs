@@ -1,7 +1,1770 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { createDeploymentWorker } from "../../apps/api/src/worker.mjs";
+import { finishBattle } from "../../packages/domain/src/battle.ts";
 import { SyncSession } from "../../packages/sync/src/session.mjs";
+import { battleResource } from "../../tests/fixtures/battle-resource.mjs";
+import { encode, generate, hash } from "../master/catalog.mjs";
+
+test("battle recovery persists a separate identity before retiring only the reviewed conflict", async () => {
+  for (const mode of [
+    "missing",
+    "collision",
+    "finished",
+    "persist-failure",
+    "store-failure",
+    "logout",
+    "stale",
+    "unreviewed",
+    "forbidden",
+  ]) {
+    const f = fixture();
+    await f.session.tick();
+    const battle = battleResource();
+    const store = f.stores[0];
+    const entry = {
+      ...f.entry,
+      schemaVersion: 2,
+      operation: "create",
+      resourceId: battle.id,
+      payload: battle,
+      leaseToken: null,
+      status: "conflict",
+    };
+    store.items = [entry];
+    const server = {
+      ...battle,
+      revision: 4,
+      partyRevision: battle.partyRevision + 1,
+    };
+    f.session.request = async () =>
+      mode === "collision"
+        ? Response.json({
+            resourceId: battle.id,
+            revision: 4,
+            payload: server,
+            deleted: false,
+          })
+        : new Response(null, { status: 404 });
+    const [reviewed] = await f.session.conflicts();
+    const comparison =
+      mode === "unreviewed"
+        ? structuredClone(reviewed)
+        : mode === "forbidden"
+          ? { ...reviewed, httpStatus: 403 }
+          : reviewed;
+    if (mode === "stale") store.items = [{ ...entry, attempts: 99 }];
+    const input =
+      mode === "finished"
+        ? finishBattle(battle, {
+            outcome: "win",
+            reason: "手動",
+            tags: [],
+            memo: "",
+            finishedAt: "2026-12-06T01:00:00.000Z",
+          })
+        : battle;
+    const destination = crypto.randomUUID();
+    const calls = [];
+    store.adoptConflict = async (expected, adopted, deleted, rescue) => {
+      calls.push("retire");
+      assert.deepEqual(expected, entry);
+      assert.equal(rescue, null);
+      assert.deepEqual(adopted, comparison.server);
+      assert.equal(deleted, comparison.deleted);
+      if (mode === "store-failure") throw new Error("store failed");
+      store.items = [];
+    };
+    const persist = async (copy) => {
+      calls.push("persist");
+      assert.deepEqual(copy, { ...input, id: destination, revision: 0 });
+      if (mode === "persist-failure") throw new Error("editor failed");
+      if (mode === "logout") f.session.hide();
+    };
+    if (["missing", "collision", "finished"].includes(mode)) {
+      await f.session.recoverBattleConflict(
+        comparison,
+        input,
+        destination,
+        persist,
+      );
+      assert.deepEqual(calls, ["persist", "retire"]);
+      await assert.rejects(
+        f.session.recoverBattleConflict(
+          comparison,
+          input,
+          destination,
+          persist,
+        ),
+        /comparison required/,
+      );
+    } else {
+      await assert.rejects(
+        f.session.recoverBattleConflict(
+          comparison,
+          input,
+          destination,
+          persist,
+        ),
+      );
+      assert.deepEqual(
+        calls,
+        mode === "store-failure"
+          ? ["persist", "retire"]
+          : ["persist-failure", "logout"].includes(mode)
+            ? ["persist"]
+            : [],
+      );
+      assert.equal(store.items.length, 1);
+    }
+    f.session.hide();
+  }
+});
+
+test("missing battle creation comparisons retain their operation and cannot be retried as edits", async () => {
+  for (const status of [404, 410]) {
+    const f = fixture();
+    await f.session.tick();
+    const battle = battleResource();
+    const store = f.stores[0];
+    const entry = {
+      ...f.entry,
+      schemaVersion: 2,
+      operation: "create",
+      resourceId: battle.id,
+      payload: battle,
+      leaseToken: null,
+      status: "conflict",
+    };
+    store.items = [entry];
+    const before = structuredClone(entry);
+    const requests = [];
+    f.session.request = async (url) => {
+      requests.push(url);
+      return new Response(null, { status });
+    };
+    const [comparison] = await f.session.conflicts();
+    assert.equal(comparison.operation, "create");
+    assert.equal(comparison.httpStatus, status);
+    assert.equal(comparison.server, null);
+    assert.deepEqual(comparison.local, battle);
+    assert.deepEqual(requests, [
+      `/api/resources/${battle.id}`,
+      `/api/resources/${battle.id}/state`,
+    ]);
+    let persisted = false;
+    await assert.rejects(
+      f.session.adoptBattleConflict(comparison, battle, async () => {
+        persisted = true;
+      }),
+    );
+    await assert.rejects(f.session.retryBattleConflict(comparison, battle));
+    assert.equal(persisted, false);
+    assert.deepEqual(store.items, [before]);
+    assert.equal(requests.length, 2);
+    f.session.hide();
+  }
+});
+
+test("battle server adoption persists the editor before retiring the conflict and rejects stale reviews", async () => {
+  for (const mode of [
+    "adopt",
+    "finished",
+    "both-finished",
+    "local-finished",
+    "failure",
+    "stale",
+    "logout",
+    "start",
+    "deleted",
+    "reused",
+    "create",
+    "create-failure",
+    "create-start",
+    "create-stale",
+    "trash",
+    "restore",
+  ]) {
+    const f = fixture();
+    await f.session.tick();
+    let battle = battleResource();
+    const baseBattle = battle;
+    if (["both-finished", "local-finished"].includes(mode))
+      battle = finishBattle(battle, {
+        outcome: "loss",
+        reason: "端末終了",
+        tags: [],
+        memo: "",
+        finishedAt: "2026-12-06T01:00:00.000Z",
+      });
+    const store = f.stores[0];
+    const original = {
+      ...f.entry,
+      schemaVersion: mode.startsWith("create") || mode === "trash" ? 2 : 3,
+      operation: mode.startsWith("create")
+        ? "create"
+        : ["trash", "restore"].includes(mode)
+          ? mode
+          : "edit",
+      resourceId: battle.id,
+      payload: battle,
+      status: "conflict",
+    };
+    store.items = [original];
+    let server = { ...battle, revision: 4 };
+    if (mode === "local-finished") server = { ...baseBattle, revision: 4 };
+    if (["finished", "both-finished"].includes(mode))
+      server = finishBattle(
+        { ...baseBattle, revision: 4 },
+        {
+          outcome: "win",
+          reason: "終了",
+          tags: [],
+          memo: "",
+          finishedAt: "2026-12-06T01:00:00.000Z",
+        },
+      );
+    if (["start", "create-start"].includes(mode)) server.partyRevision++;
+    f.session.request = async () =>
+      Response.json({
+        resourceId: battle.id,
+        revision: 4,
+        payload: server,
+        deleted: mode === "deleted",
+      });
+    const [comparison] = await f.session.conflicts();
+    assert.equal(
+      comparison.operation,
+      mode.startsWith("create")
+        ? "create"
+        : ["trash", "restore"].includes(mode)
+          ? mode
+          : undefined,
+    );
+    const calls = [];
+    store.adoptConflict = async (expected, adopted, deleted, rescue) => {
+      assert.deepEqual(expected, original);
+      assert.deepEqual(adopted.payload, server);
+      assert.equal(deleted, mode === "deleted");
+      assert.equal(rescue, null);
+      calls.push("adopt");
+      store.items = [];
+    };
+    if (["stale", "create-stale"].includes(mode))
+      store.items = [{ ...original, attempts: 9 }];
+    const persist = async (value) => {
+      assert.deepEqual(value, server);
+      calls.push("persist");
+      if (["failure", "create-failure"].includes(mode))
+        throw new Error("IDB failed");
+      if (mode === "logout") f.session.hide();
+    };
+    if (
+      [
+        "adopt",
+        "finished",
+        "both-finished",
+        "reused",
+        "create",
+        "trash",
+        "restore",
+        "deleted",
+      ].includes(mode)
+    ) {
+      await f.session.adoptBattleConflict(comparison, battle, persist);
+      assert.deepEqual(calls, ["persist", "adopt"]);
+      await assert.rejects(
+        f.session.adoptBattleConflict(comparison, battle, persist),
+        /comparison required/,
+      );
+    } else {
+      await assert.rejects(
+        f.session.adoptBattleConflict(comparison, battle, persist),
+      );
+      assert.deepEqual(
+        calls,
+        ["failure", "create-failure", "logout"].includes(mode)
+          ? ["persist"]
+          : [],
+      );
+      assert.equal(store.items.length, 1);
+    }
+    f.session.hide();
+  }
+});
+
+test("battle lifecycle adoption retains blocked requests on stale, incompatible or failed persistence", async () => {
+  for (const operation of ["trash", "restore"]) {
+    for (const mode of ["stale", "start", "failure", "logout"]) {
+      const f = fixture();
+      await f.session.tick();
+      const battle = battleResource();
+      const store = f.stores[0];
+      const entry = {
+        ...f.entry,
+        schemaVersion: operation === "trash" ? 2 : 3,
+        operation,
+        resourceId: battle.id,
+        payload: battle,
+        status: "blocked",
+      };
+      store.items = [entry];
+      const server = { ...battle, revision: 4 };
+      if (mode === "start") server.partyRevision++;
+      f.session.request = async () =>
+        Response.json({
+          resourceId: battle.id,
+          revision: 4,
+          payload: server,
+          deleted: mode === "deleted",
+        });
+      const [comparison] = await f.session.conflicts();
+      assert.equal(comparison.operation, operation);
+      if (mode === "stale") store.items = [{ ...entry, attempts: 9 }];
+      const before = structuredClone(store.items);
+      let persisted = false;
+      let adopted = false;
+      store.adoptConflict = async () => {
+        adopted = true;
+      };
+      await assert.rejects(
+        f.session.adoptBattleConflict(comparison, battle, async () => {
+          persisted = true;
+          if (mode === "logout") f.session.hide();
+          else throw new Error("IDB failed");
+        }),
+      );
+      assert.equal(persisted, ["failure", "logout"].includes(mode));
+      assert.equal(adopted, false);
+      assert.deepEqual(store.items, before);
+      await assert.rejects(f.session.retryBattleConflict(comparison, battle));
+      f.session.hide();
+    }
+  }
+});
+
+test("trashed battle adoption retires only the reviewed request after durable persistence without restoring the server", async () => {
+  for (const operation of ["edit", "create", "trash", "restore"]) {
+    for (const mode of ["adopt", "stale", "failure", "logout", "start"]) {
+      const f = fixture();
+      await f.session.tick();
+      const battle = battleResource();
+      const store = f.stores[0];
+      const entry = {
+        ...f.entry,
+        schemaVersion: ["create", "trash"].includes(operation) ? 2 : 3,
+        operation,
+        resourceId: battle.id,
+        payload: battle,
+        status: "conflict",
+      };
+      store.items = [entry];
+      const server = { ...battle, revision: 4 };
+      if (mode === "start") server.partyRevision++;
+      f.session.request = async (_url, options) => {
+        assert.equal(options.method, undefined);
+        return Response.json({
+          resourceId: battle.id,
+          revision: 4,
+          payload: server,
+          deleted: true,
+        });
+      };
+      const [comparison] = await f.session.conflicts();
+      if (mode === "stale") store.items[0] = { ...entry, attempts: 9 };
+      const before = structuredClone(store.items);
+      const calls = [];
+      store.adoptConflict = async (expected, actual, deleted, rescue) => {
+        assert.deepEqual(expected, entry);
+        assert.deepEqual(actual.payload, server);
+        assert.equal(deleted, true);
+        assert.equal(rescue, null);
+        calls.push("adopt");
+        store.items = [];
+      };
+      const adopt = () =>
+        f.session.adoptBattleConflict(comparison, battle, async (value) => {
+          assert.deepEqual(value, server);
+          calls.push("persist");
+          if (mode === "failure") throw new Error("IDB failed");
+          if (mode === "logout") f.session.hide();
+        });
+      await assert.rejects(f.session.retryBattleConflict(comparison, battle));
+      if (mode === "adopt") {
+        await adopt();
+        assert.deepEqual(calls, ["persist", "adopt"]);
+        await assert.rejects(adopt(), /comparison required/);
+      } else {
+        await assert.rejects(adopt());
+        assert.deepEqual(store.items, before);
+        assert.deepEqual(
+          calls,
+          ["failure", "logout"].includes(mode) ? ["persist"] : [],
+        );
+      }
+      f.session.hide();
+    }
+  }
+});
+
+test("battle conflict retry sends the reviewed latest intent at the server revision without changing local history", async () => {
+  for (const mode of ["retry", "finished", "start", "stale", "logout"]) {
+    const f = fixture();
+    await f.session.tick();
+    const battle = battleResource();
+    const original = {
+      ...f.entry,
+      schemaVersion: 3,
+      operation: "edit",
+      resourceId: battle.id,
+      payload: battle,
+      status: "conflict",
+    };
+    const store = f.stores[0];
+    store.items = [original];
+    let server = { ...battle, revision: 4 };
+    if (mode === "finished")
+      server = finishBattle(server, {
+        outcome: "unknown",
+        reason: "終了",
+        tags: [],
+        memo: "",
+        finishedAt: "2026-12-06T01:00:00.000Z",
+      });
+    if (mode === "start") server.partyRevision++;
+    let leases = 0;
+    const token = crypto.randomUUID();
+    f.session.request = async (url) => {
+      if (url.endsWith("/lease")) {
+        leases++;
+        if (mode === "logout") f.session.hide();
+        return Response.json({ token });
+      }
+      return Response.json({
+        resourceId: battle.id,
+        revision: 4,
+        payload: server,
+      });
+    };
+    const [comparison] = await f.session.conflicts();
+    const latest = { ...battle, status: "active" };
+    const before = structuredClone(latest);
+    let replacement;
+    store.replaceConflict = async (id, mutation, expected) => {
+      assert.equal(id, original.mutationId);
+      assert.deepEqual(expected, original);
+      replacement = mutation;
+      store.items = [];
+    };
+    if (mode === "stale") store.items = [{ ...original, attempts: 9 }];
+    if (mode === "retry") {
+      await f.session.retryBattleConflict(comparison, latest);
+      assert.equal(replacement.baseRevision, 4);
+      assert.equal(replacement.leaseToken, token);
+      assert.notEqual(replacement.mutationId, original.mutationId);
+      assert.deepEqual(replacement.payload, { ...latest, revision: 4 });
+      await assert.rejects(
+        f.session.retryBattleConflict(comparison, latest),
+        /comparison required/,
+      );
+    } else {
+      await assert.rejects(f.session.retryBattleConflict(comparison, latest));
+      assert.equal(replacement, undefined);
+    }
+    assert.deepEqual(latest, before);
+    assert.deepEqual(comparison.local, battle);
+    if (["finished", "start", "stale"].includes(mode)) assert.equal(leases, 0);
+    f.session.hide();
+  }
+});
+
+test("finished battles finish independent temporary state without renewing deadlines or resurrecting retired data", async () => {
+  for (const mode of [
+    "live",
+    "missing",
+    "retired-missing",
+    "disabled",
+    "deployment-disabled",
+    "finished",
+    "expired",
+    "fast-clock",
+    "pending",
+    "lost",
+    "revoked",
+    "identity",
+  ]) {
+    const f = fixture();
+    await f.session.tick();
+    const battle = battleResource();
+    const now = Date.now();
+    const envelope = {
+      schemaVersion: 1,
+      battleId: battle.id,
+      ownerId: "alice",
+      revision: 2,
+      lastAcceptedEditAt:
+        now -
+        (mode === "fast-clock"
+          ? 40 * 86400000
+          : mode === "expired"
+            ? 10 * 86400000
+            : 1000),
+      finishedAt:
+        mode === "finished"
+          ? now - 500
+          : mode === "expired"
+            ? now - 8 * 86400000
+            : null,
+      deletedAt: null,
+      payload: {
+        schemaVersion: 1,
+        revision: 0,
+        pokemonId: payload.id,
+        moves: [],
+        abilityId: null,
+        itemId: { kind: "unknown" },
+      },
+    };
+    let pending = mode === "pending" ? { conflict: true } : null;
+    let writes = 0;
+    let refreshed = false;
+    const temporary = {
+      retireExpiredBattle: async (id, confirmed) => {
+        assert.equal(id, battle.id);
+        assert.equal(confirmed, true);
+        assert.equal(mode, "retired-missing");
+      },
+      refresh: async (id, value) => {
+        assert.equal(id, battle.id);
+        assert.deepEqual(value, envelope);
+        refreshed = true;
+      },
+      close() {},
+      flush: async () => {
+        if (mode !== "lost" && mode !== "pending") pending = null;
+      },
+      pending: async () => pending,
+      enqueue: async (id, operation, value, baseline) => {
+        assert.equal(id, battle.id);
+        assert.equal(operation, "finish");
+        assert.equal(value, undefined);
+        assert.deepEqual(baseline, envelope);
+        writes++;
+        pending = { originalMutationId: "retained" };
+      },
+      flushPending: async () => {},
+    };
+    f.session.openTemporary = async () => temporary;
+    f.session.request = async (url) => {
+      if (url === "/api/me") return Response.json({ id: "alice" });
+      if (mode === "deployment-disabled")
+        return createDeploymentWorker(() =>
+          assert.fail("API must stay disabled"),
+        ).fetch(new Request(`https://example.test${url}`), {}, {});
+      if (mode === "disabled")
+        return new Response(null, {
+          status: 503,
+          headers: { "X-Temporary-Disabled": "true" },
+        });
+      if (mode === "retired-missing")
+        return new Response(null, {
+          status: 404,
+          headers: { "X-Battle-Retired": "true" },
+        });
+      if (mode === "missing") return new Response(null, { status: 404 });
+      if (mode === "revoked") return new Response(null, { status: 403 });
+      return Response.json(
+        mode === "identity" ? { ...envelope, ownerId: "other" } : envelope,
+      );
+    };
+    if (["pending", "lost", "revoked", "identity"].includes(mode))
+      await assert.rejects(f.session.finishBattleTemporary(battle.id));
+    else
+      assert.equal(
+        await f.session.finishBattleTemporary(battle.id),
+        mode !== "missing",
+      );
+    assert.equal(refreshed, ["finished", "expired"].includes(mode));
+    assert.equal(writes, ["live", "lost", "fast-clock"].includes(mode) ? 1 : 0);
+    if (mode === "lost")
+      assert.deepEqual(pending, { originalMutationId: "retained" });
+    if (mode === "revoked") assert.equal(f.session.owner, null);
+    f.session.hide();
+  }
+});
+
+test("battle wrappers persist offline creation and edits through verified owner-scoped drafts", async () => {
+  const f = fixture();
+  await f.session.tick();
+  const battle = battleResource();
+  const store = f.stores[0];
+  const report = { local: battle };
+  for (const operation of [
+    () => f.session.adoptConflict(report),
+    () => f.session.retryConflict(report),
+    () => f.session.resolveCreateConflict(report),
+    () => f.session.retryCollectionOperation(report),
+  ])
+    await assert.rejects(operation(), /Battle editor reconciliation required/);
+  f.session.busy = true;
+  await f.session.createBattle(battle);
+  assert.equal(store.items[0].payload.kind, "battle");
+  assert.equal(store.items[0].operation, "create");
+  store.items = [];
+  store.collectionEntries = async (kind) => {
+    assert.equal(kind, "battle");
+    return [{ resourceId: battle.id, payload: battle, status: "synced" }];
+  };
+  assert.equal((await f.session.listLocalBattles())[0].payload.id, battle.id);
+  const draft = await f.session.loadLocalBattle(battle.id);
+  await f.session.saveBattleLocally(draft, { ...battle, status: "active" });
+  assert.equal(store.items[0].operation, "edit");
+  assert.equal(store.items[0].leaseToken, null);
+  assert.equal(store.items[0].payload.status, "active");
+  await assert.rejects(f.session.createBattle(payload));
+  await assert.rejects(f.session.saveBattleLocally(draft, payload));
+  f.session.busy = false;
+  f.session.request = async () =>
+    Response.json({ resourceId: battle.id, revision: 0, payload: battle });
+  store.rememberBattle = async (input) => {
+    assert.deepEqual(input, battle);
+    return battle;
+  };
+  assert.deepEqual(
+    (await f.session.restoreCloudBattle(battle.id)).payload,
+    battle,
+  );
+  f.session.hide();
+});
+
+test("cloud restore resumes its baseline after editor save failure and server update", async () => {
+  const f = fixture();
+  await f.session.tick();
+  const battle = battleResource();
+  let baseline;
+  let server = battle;
+  f.session.request = async () =>
+    Response.json({
+      resourceId: battle.id,
+      revision: server.revision,
+      payload: server,
+    });
+  f.stores[0].rememberBattle = async (input) => {
+    baseline ??= structuredClone(input);
+    return structuredClone(baseline);
+  };
+  const first = await f.session.restoreCloudBattle(battle.id);
+  // The editor was not saved before another device updated the server.
+  server = { ...battle, revision: 1 };
+  const resumed = await f.session.restoreCloudBattle(battle.id);
+  assert.deepEqual(resumed.payload, first.payload);
+  assert.equal(resumed.revision, 0);
+  assert.deepEqual(baseline, battle);
+  assert.equal((await f.session.loadBattle(battle.id)).revision, 1);
+  f.session.hide();
+});
+
+test("battle edits replay the same saved wire request after a lost receipt", async () => {
+  const f = fixture();
+  await f.session.tick();
+  const battle = battleResource();
+  const before = structuredClone(battle);
+  const store = f.stores[0];
+  store.collectionEntries = async () => [
+    { resourceId: battle.id, payload: battle, status: "synced" },
+  ];
+  store.enqueue = async (entry) =>
+    store.items.push({
+      ...structuredClone(entry),
+      status: "pending",
+      attempts: 0,
+      nextAttemptAt: 0,
+    });
+  store.prepareCollectionEdit = async (entry, token) => {
+    assert.deepEqual(store.items[0], entry);
+    store.items[0] = { ...entry, leaseToken: token };
+  };
+  const draft = await f.session.loadLocalBattle(battle.id);
+  const latest = { ...battle, status: "active" };
+  // Model an editor commit while the previous synchronization is still busy.
+  f.session.busy = true;
+  await f.session.saveBattleLocally(draft, latest);
+  const token = crypto.randomUUID();
+  let leases = 0;
+  const sent = [];
+  const receipts = new Map();
+  f.session.request = async (url, options) => {
+    if (url === "/api/me") return Response.json({ id: "alice" });
+    if (url.endsWith("/lease")) {
+      leases++;
+      return Response.json({ token });
+    }
+    assert.equal(url, "/api/sync");
+    const wire = JSON.parse(options.body);
+    sent.push(options.body);
+    assert.deepEqual(wire.payload, latest);
+    assert.equal(wire.leaseToken, token);
+    if (!receipts.has(wire.mutationId)) receipts.set(wire.mutationId, 1);
+    if (sent.length === 1) throw new Error("lost response");
+    return Response.json({
+      resourceId: battle.id,
+      revision: receipts.get(wire.mutationId),
+    });
+  };
+  f.session.busy = false;
+  await f.session.tick();
+  assert.equal(leases, 1);
+  assert.equal(store.items[0].status, "pending");
+  store.items[0].nextAttemptAt = 0;
+  await f.session.tick();
+  assert.equal(sent.length, 2);
+  assert.equal(sent[0], sent[1]);
+  assert.equal(leases, 1);
+  assert.equal(receipts.size, 1);
+  assert.deepEqual(store.items, []);
+  assert.deepEqual(battle, before);
+  f.session.hide();
+});
+
+test("local saves invalidate publications waiting on temporary pending counts", async () => {
+  const f = fixture();
+  await f.session.tick();
+  const store = f.stores[0];
+  store.entries = async () => structuredClone(store.items);
+  store.enqueue = async (entry) =>
+    store.items.push({ ...entry, status: "pending" });
+  let release;
+  let started;
+  const waiting = new Promise((resolve) => {
+    started = resolve;
+  });
+  f.session.temporaryPending = () => {
+    started();
+    return new Promise((resolve) => {
+      release = resolve;
+    });
+  };
+  // Keep sync active so local creation cannot start another tick.
+  f.session.busy = true;
+  const publication = f.session.publish();
+  await waiting;
+  f.session.temporaryPending = async () => 0;
+  await f.session.createCollection({
+    schemaVersion: 1,
+    revision: 0,
+    id: crypto.randomUUID(),
+    kind: "box",
+    name: "Local",
+  });
+  assert.equal(f.notifications.at(-1).pending, 1);
+  const count = f.notifications.length;
+  release(0);
+  await publication;
+  assert.equal(f.notifications.length, count);
+  assert.equal(f.notifications.at(-1).pending, 1);
+  f.session.busy = false;
+});
+
+test("saves added during lease preparation wait for their own prepared lease", async () => {
+  const f = fixture();
+  await f.session.tick();
+  const store = f.stores[0];
+  const makeEntry = () => {
+    const id = crypto.randomUUID();
+    return {
+      ...f.entry,
+      schemaVersion: 3,
+      operation: "edit",
+      resourceId: id,
+      mutationId: crypto.randomUUID(),
+      leaseToken: null,
+      payload: {
+        schemaVersion: 1,
+        revision: 0,
+        id,
+        kind: "box",
+        name: "Saved",
+      },
+    };
+  };
+  const first = makeEntry();
+  const later = makeEntry();
+  store.items = [first];
+  store.prepareCollectionEdit = async (entry, token) => {
+    const row = store.items.find(
+      (item) => item.mutationId === entry.mutationId,
+    );
+    row.leaseToken = token;
+  };
+  store.settle = async (entry, outcome) => {
+    assert.equal(outcome.status, "synced");
+    store.items = store.items.filter(
+      (item) => item.mutationId !== entry.mutationId,
+    );
+  };
+  let release;
+  const waiting = new Promise((resolve) => {
+    release = resolve;
+  });
+  let started;
+  const acquiring = new Promise((resolve) => {
+    started = resolve;
+  });
+  const token = crypto.randomUUID();
+  const sent = [];
+  f.session.request = async (url, options) => {
+    if (url === "/api/me") return Response.json({ id: "alice" });
+    if (url.endsWith("/lease")) {
+      if (url.includes(first.resourceId)) {
+        started();
+        await waiting;
+      }
+      return Response.json({ token });
+    }
+    const mutation = JSON.parse(options.body);
+    assert.equal(mutation.leaseToken, token);
+    sent.push(mutation.resourceId);
+    return Response.json({ resourceId: mutation.resourceId, revision: 1 });
+  };
+  const tick = f.session.tick();
+  // Wait until the first batch has been captured and is acquiring its lease.
+  await acquiring;
+  store.items.push(later);
+  release();
+  await tick;
+  assert.deepEqual(sent, [first.resourceId]);
+  assert.deepEqual(store.items, [later]);
+  assert.equal(later.leaseToken, null);
+  await f.session.tick();
+  assert.deepEqual(sent, [first.resourceId, later.resourceId]);
+  assert.deepEqual(store.items, []);
+});
+
+test("each edit is sent before the next lease request can fail", async () => {
+  const f = fixture();
+  await f.session.tick();
+  const store = f.stores[0];
+  store.items = [0, 1].map(() => {
+    const id = crypto.randomUUID();
+    return {
+      ...f.entry,
+      schemaVersion: 3,
+      operation: "edit",
+      mutationId: crypto.randomUUID(),
+      resourceId: id,
+      leaseToken: null,
+      payload: {
+        schemaVersion: 1,
+        revision: 0,
+        id,
+        kind: "box",
+        name: "Saved",
+      },
+    };
+  });
+  const [first, second] = store.items;
+  store.prepareCollectionEdit = async (entry, token) => {
+    store.items.find((row) => row.mutationId === entry.mutationId).leaseToken =
+      token;
+  };
+  store.settle = async (entry, outcome) => {
+    if (outcome.status === "synced")
+      store.items = store.items.filter(
+        (row) => row.mutationId !== entry.mutationId,
+      );
+    else
+      Object.assign(
+        store.items.find((row) => row.mutationId === entry.mutationId),
+        outcome,
+      );
+  };
+  const calls = [];
+  f.session.request = async (url, options) => {
+    if (url === "/api/me") return Response.json({ id: "alice" });
+    calls.push(url);
+    if (url.includes(second.resourceId))
+      return new Response(null, { status: 503 });
+    if (url.endsWith("/lease"))
+      return Response.json({ token: crypto.randomUUID() });
+    const sent = JSON.parse(options.body);
+    return Response.json({ resourceId: sent.resourceId, revision: 1 });
+  };
+  await f.session.tick();
+  assert.deepEqual(calls, [
+    `/api/resources/${first.resourceId}/lease`,
+    "/api/sync",
+    `/api/resources/${second.resourceId}/lease`,
+  ]);
+  assert.equal(store.items.length, 1);
+  assert.equal(store.items[0].leaseToken, null);
+});
+
+test("missing collection mutations become reviewable conflicts and can be withdrawn after expiry", async () => {
+  for (const status of [404, 410]) {
+    for (const [operation, schemaVersion] of [
+      ["edit", 1],
+      ["edit", 3],
+      ["trash", 3],
+      ["restore", 3],
+      ["create", 2],
+    ]) {
+      const f = fixture();
+      await f.session.tick();
+      const store = f.stores[0];
+      const local = {
+        schemaVersion: 1,
+        revision: 0,
+        id: payload.id,
+        kind: "box",
+        name: "Retained",
+      };
+      const entry = {
+        ...f.entry,
+        schemaVersion,
+        ...(schemaVersion === 1 ? {} : { operation }),
+        leaseToken: operation === "create" ? null : f.entry.leaseToken,
+        payload: local,
+      };
+      store.items = [entry];
+      f.session.request = async (url) =>
+        url === "/api/me"
+          ? Response.json({ id: "alice" })
+          : new Response(null, { status });
+      await f.session.tick();
+      assert.equal(store.items[0].status, "conflict");
+      const [report] =
+        operation === "edit"
+          ? await f.session.conflicts()
+          : await f.session.collectionOperationConflicts();
+      assert.equal(report.server, null);
+      assert.equal(report.httpStatus, status);
+      if (operation === "create") {
+        store.discardCreateConflict = async () => {
+          store.items = [];
+        };
+        await f.session.resolveCreateConflict(report);
+      } else {
+        store.adoptConflict = async (expected, server) => {
+          assert.equal(expected.status, "conflict");
+          assert.equal(server, null);
+          store.items = [];
+        };
+        await f.session.adoptConflict(report);
+      }
+      assert.deepEqual(store.items, []);
+    }
+  }
+});
+
+test("local commits finish during stalled synchronization and permit the next local edit", async () => {
+  const f = fixture();
+  await f.session.tick();
+  let release;
+  f.session.request = () =>
+    new Promise((resolve) => {
+      release = resolve;
+    });
+  const tick = f.session.tick();
+  const store = f.stores[0];
+  const resource = {
+    schemaVersion: 1,
+    revision: 0,
+    id: crypto.randomUUID(),
+    kind: "box",
+    name: "Saved",
+  };
+  store.collectionEntries = async () => [
+    { resourceId: resource.id, status: "synced", payload: resource },
+  ];
+  const draft = await f.session.loadLocalCollection(resource.id, "box");
+  await f.session.saveCollectionLocally(draft, { ...resource, name: "Edited" });
+  await f.session.createCollection({ ...resource, id: crypto.randomUUID() });
+  assert.equal(store.items.length, 2);
+  assert.equal(store.items[0].payload.name, "Edited");
+  assert.equal(f.session.busy, true);
+  f.session.hide();
+  release(new Response(null, { status: 401 }));
+  await tick;
+});
+
+test("reviewed edit conflicts allow reference repair and use a fresh mutation and reviewed revision", async () => {
+  const f = fixture();
+  await f.session.tick();
+  const local = {
+    schemaVersion: 1,
+    revision: 0,
+    id: payload.id,
+    kind: "individual",
+    build: payload,
+    memo: "Saved",
+    boxId: crypto.randomUUID(),
+  };
+  const entry = {
+    ...f.entry,
+    schemaVersion: 3,
+    operation: "edit",
+    payload: local,
+    status: "conflict",
+  };
+  const store = f.stores[0];
+  store.items = [entry];
+  f.session.request = async (url) =>
+    url === "/api/me"
+      ? Response.json({ id: "alice" })
+      : url.endsWith("/lease")
+        ? Response.json({ token: crypto.randomUUID() })
+        : Response.json({
+            resourceId: local.id,
+            revision: 4,
+            payload: {
+              ...local,
+              revision: 4,
+              build: { ...payload, revision: 4 },
+            },
+          });
+  const [comparison] = await f.session.conflicts();
+  store.replaceConflict = async (id, mutation, expected) => {
+    assert.equal(id, entry.mutationId);
+    assert.deepEqual(expected, entry);
+    assert.notEqual(mutation.mutationId, id);
+    assert.equal(mutation.baseRevision, 4);
+    assert.equal(mutation.payload.boxId, null);
+    assert.equal(mutation.payload.build.revision, 4);
+    store.items = [];
+  };
+  await f.session.retryConflict(comparison, { ...local, boxId: null });
+  assert.notEqual(entry.payload.boxId, null);
+});
+
+test("deleted edits and already restored operations can adopt the compared state with local rescue", async () => {
+  for (const operation of ["edit", "restore"]) {
+    const f = fixture();
+    await f.session.tick();
+    const local = {
+      schemaVersion: 1,
+      revision: 0,
+      id: payload.id,
+      kind: "box",
+      name: "Retained",
+    };
+    const entry = {
+      ...f.entry,
+      schemaVersion: 3,
+      operation,
+      payload: local,
+      status: "conflict",
+    };
+    const store = f.stores[0];
+    store.items = [entry];
+    f.session.request = async (url) =>
+      url === "/api/me"
+        ? Response.json({ id: "alice" })
+        : url.endsWith("/state")
+          ? Response.json({
+              resourceId: local.id,
+              revision: 3,
+              payload: { ...local, revision: 3 },
+              deleted: operation === "edit",
+            })
+          : new Response(null, { status: 410 });
+    const [comparison] =
+      operation === "edit"
+        ? await f.session.conflicts()
+        : await f.session.collectionOperationConflicts();
+    assert.equal(comparison.deleted, operation === "edit");
+    const rescue = { ...local, id: crypto.randomUUID() };
+    store.adoptConflict = async (expected, server, deleted, saved) => {
+      assert.deepEqual(expected, entry);
+      assert.equal(server.revision, 3);
+      assert.equal(deleted, operation === "edit");
+      assert.deepEqual(saved, rescue);
+      store.items = [];
+    };
+    await assert.rejects(
+      f.session.adoptConflict(structuredClone(comparison)),
+      /comparison required/,
+    );
+    await f.session.adoptConflict(comparison, rescue);
+    await f.session.syncing;
+    await assert.rejects(
+      f.session.adoptConflict(comparison),
+      /comparison required/,
+    );
+  }
+});
+
+test("trash requires a verified draft, restore requires owner-local trash, and operations use lease/CAS endpoints", async () => {
+  const f = fixture();
+  const resource = {
+    schemaVersion: 1,
+    revision: 0,
+    id: crypto.randomUUID(),
+    kind: "box",
+    name: "Box",
+  };
+  await assert.rejects(
+    f.session.restoreCollection(resource.id, "box"),
+    /session unavailable/,
+  );
+  await f.session.tick();
+  await assert.rejects(
+    f.session.trashCollection({ payload: resource }),
+    /verified collection required/,
+  );
+  const store = f.stores[0];
+  let rows = [];
+  store.collectionEntries = async () => rows;
+  store.enqueue = async (entry) =>
+    store.items.push({
+      ...entry,
+      status: "pending",
+      attempts: 0,
+      nextAttemptAt: 0,
+    });
+  await assert.rejects(
+    f.session.restoreCollection(resource.id, "box"),
+    /local trash required/,
+  );
+  await assert.rejects(
+    f.session.restoreCollection(resource.id, "invalid"),
+    /invalid kind/,
+  );
+  const lease = crypto.randomUUID();
+  const requests = [];
+  let previousLease = null;
+  f.session.request = async (url, options) => {
+    if (url === "/api/me") return Response.json({ id: "alice" });
+    if (url === `/api/resources/${resource.id}`)
+      return Response.json({
+        resourceId: resource.id,
+        revision: 0,
+        payload: resource,
+      });
+    const body = JSON.parse(options.body);
+    if (url.endsWith("/lease")) {
+      assert.deepEqual(body, { previousToken: previousLease });
+      previousLease = lease;
+      return Response.json({ token: lease });
+    }
+    requests.push({ url, body });
+    assert.deepEqual(Object.keys(body).sort(), [
+      "baseRevision",
+      "leaseToken",
+      "mutationId",
+    ]);
+    assert.equal(body.leaseToken, lease);
+    assert.equal(store.items.length, 1);
+    return Response.json({
+      resourceId: resource.id,
+      revision: body.baseRevision + 1,
+    });
+  };
+  const draft = await f.session.loadCollection(resource.id);
+  await f.session.trashCollection(draft);
+  assert.equal(requests[0].url, `/api/resources/${resource.id}/trash`);
+  assert.equal(requests[0].body.baseRevision, 0);
+  assert.equal(store.items.length, 0);
+  rows = [
+    {
+      resourceId: resource.id,
+      status: "trashed",
+      payload: { ...resource, revision: 1 },
+    },
+  ];
+  await f.session.restoreCollection(resource.id, "box");
+  assert.equal(requests[1].url, `/api/resources/${resource.id}/restore`);
+  assert.equal(requests[1].body.baseRevision, 1);
+  assert.equal(store.items.length, 0);
+  assert.notEqual(requests[1].body.mutationId, requests[0].body.mutationId);
+  await assert.rejects(
+    f.session.trashCollection(draft),
+    /verified collection required/,
+  );
+});
+
+test("lifecycle failures retain local input and conflicts never become edit-overwrites", async () => {
+  for (const status of [400, 401, 403, 409, 410, 503]) {
+    const f = fixture();
+    await f.session.tick();
+    const resource = {
+      schemaVersion: 1,
+      revision: 2,
+      id: crypto.randomUUID(),
+      kind: "box",
+      name: "retained",
+    };
+    const store = f.stores[0];
+    store.collectionEntries = async () => [
+      { resourceId: resource.id, status: "trashed", payload: resource },
+    ];
+    store.enqueue = async (entry) =>
+      store.items.push({
+        ...entry,
+        status: "pending",
+        attempts: 0,
+        nextAttemptAt: 0,
+      });
+    f.session.request = async (url) => {
+      if (url === "/api/me") return Response.json({ id: "alice" });
+      if (url.endsWith("/lease"))
+        return Response.json({ token: crypto.randomUUID() });
+      assert.equal(url, `/api/resources/${resource.id}/restore`);
+      return new Response(null, { status });
+    };
+    await f.session.restoreCollection(resource.id, "box");
+    assert.deepEqual(store.items[0].payload, resource);
+    assert.equal(store.items[0].operation, "restore");
+    assert.equal(
+      store.items[0].status,
+      [404, 409, 410].includes(status)
+        ? "conflict"
+        : [401, 403, 503].includes(status)
+          ? "pending"
+          : "blocked",
+    );
+    if (status === 409) assert.deepEqual(await f.session.conflicts(), []);
+  }
+});
+
+test("restore lease and persistence failure retry the private token without losing the local tombstone", async () => {
+  for (const mode of ["401", "403", "410", "logout", "body", "commit"]) {
+    const f = fixture();
+    await f.session.tick();
+    const resource = {
+      schemaVersion: 1,
+      revision: 1,
+      id: crypto.randomUUID(),
+      kind: "box",
+      name: "saved",
+    };
+    const row = {
+      resourceId: resource.id,
+      status: "trashed",
+      payload: resource,
+    };
+    const store = f.stores[0];
+    store.collectionEntries = async () => [row];
+    const lease = crypto.randomUUID();
+    let previousToken = null;
+    let failCommit = true;
+    store.enqueue = async () => {
+      if (failCommit) throw new Error("commit failed");
+    };
+    f.session.request = async (url, options) => {
+      if (url === "/api/me") return Response.json({ id: "alice" });
+      assert.ok(url.endsWith("/lease"));
+      assert.deepEqual(JSON.parse(options.body), { previousToken });
+      previousToken = lease;
+      if (/^\d+$/.test(mode))
+        return new Response(null, { status: Number(mode) });
+      if (mode === "logout") f.session.hide();
+      if (mode === "body")
+        return {
+          ok: true,
+          status: 200,
+          json: async () => {
+            f.session.hide();
+            return { token: lease };
+          },
+        };
+      return Response.json({ token: lease });
+    };
+    await assert.rejects(f.session.restoreCollection(resource.id, "box"));
+    assert.deepEqual(row, {
+      resourceId: resource.id,
+      status: "trashed",
+      payload: resource,
+    });
+    if (mode === "commit") {
+      failCommit = false;
+      await f.session.restoreCollection(resource.id, "box");
+      assert.equal(f.session.lifecycleLeases.get(resource.id), lease);
+    }
+  }
+});
+
+test("new collections persist before network, all kinds send the saved payload and accept revision zero", async () => {
+  for (const kind of ["individual", "box", "party"]) {
+    const f = fixture();
+    const id = crypto.randomUUID();
+    const resource = {
+      schemaVersion: 1,
+      revision: 0,
+      id,
+      kind,
+      ...(kind === "individual"
+        ? { build: { ...payload, id }, memo: "saved", boxId: null }
+        : kind === "box"
+          ? { name: "Box" }
+          : {
+              name: "Party",
+              rulesetId: "synthetic",
+              dataVersion: "synthetic-v1",
+              engineVersion: "m02-v2",
+              slots: Array(6).fill(null),
+            }),
+    };
+    await assert.rejects(
+      f.session.createCollection(resource),
+      /session unavailable/,
+    );
+    await f.session.tick();
+    const store = f.stores[0];
+    store.enqueue = async (entry) => {
+      assert.equal(f.sends(), 0);
+      store.items.push({
+        ...entry,
+        status: "pending",
+        attempts: 0,
+        nextAttemptAt: 0,
+      });
+    };
+    const sent = [];
+    f.session.request = async (url, options) => {
+      if (url === "/api/me") return Response.json({ id: "alice" });
+      assert.equal(url, "/api/resources");
+      assert.equal(store.items.length, 1);
+      assert.equal(options.method, "POST");
+      sent.push(JSON.parse(options.body));
+      return Response.json({ resourceId: id, revision: 0 }, { status: 201 });
+    };
+    await f.session.createCollection(resource);
+    await f.session.syncing;
+    assert.deepEqual(sent, [resource]);
+    assert.equal(store.items.length, 0);
+    assert.equal(f.notifications.at(-1).pending, 0);
+    await assert.rejects(
+      f.session.createCollection({ ...resource, revision: 1 }),
+    );
+  }
+});
+
+test("lost create responses reconcile only identical owner-scoped revision-zero resources, keeping collisions", async () => {
+  for (const mode of [
+    "same",
+    "changed",
+    "advanced",
+    "identity",
+    "404",
+    "410",
+    "401",
+    "403",
+    "503",
+    "logout",
+  ]) {
+    const f = fixture();
+    await f.session.tick();
+    const resource = {
+      schemaVersion: 1,
+      revision: 0,
+      id: crypto.randomUUID(),
+      kind: "box",
+      name: "saved",
+    };
+    const store = f.stores[0];
+    store.enqueue = async (entry) =>
+      store.items.push({
+        ...entry,
+        status: "pending",
+        attempts: 0,
+        nextAttemptAt: 0,
+      });
+    let posts = 0;
+    const urls = [];
+    f.session.request = async (url, options) => {
+      if (url === "/api/me") return Response.json({ id: "alice" });
+      urls.push(url);
+      assert.equal(options.credentials, "same-origin");
+      assert.equal(options.cache, "no-store");
+      if (url === "/api/resources") {
+        assert.deepEqual(JSON.parse(options.body), resource);
+        if (++posts === 1) throw new Error("response lost after commit");
+        return new Response(null, { status: 409 });
+      }
+      assert.equal(url, `/api/resources/${resource.id}`);
+      if (/^\d+$/.test(mode))
+        return new Response(null, { status: Number(mode) });
+      if (mode === "logout") f.session.hide();
+      return Response.json({
+        resourceId: mode === "identity" ? crypto.randomUUID() : resource.id,
+        revision: mode === "advanced" ? 1 : 0,
+        payload: {
+          ...resource,
+          ...(mode === "changed" ? { name: "different" } : {}),
+          ...(mode === "advanced" ? { revision: 1 } : {}),
+        },
+      });
+    };
+    await f.session.createCollection(resource);
+    await f.session.syncing;
+    const original = structuredClone(store.items[0]);
+    assert.equal(original.status, "pending");
+    store.items[0].nextAttemptAt = 0;
+    await f.session.tick();
+    assert.equal(posts, 2);
+    assert.equal(urls.length, 3);
+    if (mode === "same") assert.equal(store.items.length, 0);
+    else {
+      assert.equal(
+        store.items[0].status,
+        ["401", "403", "logout", "503"].includes(mode) ? "pending" : "conflict",
+      );
+      assert.equal(store.items[0].mutationId, original.mutationId);
+      assert.deepEqual(store.items[0].payload, resource);
+    }
+    if (["401", "403", "logout"].includes(mode))
+      assert.equal(f.session.owner, null);
+  }
+});
+
+test("create collisions with existing Builds persist conflicts and allow repair or withdrawal", async () => {
+  for (const discard of [false, true]) {
+    const f = fixture();
+    await f.session.tick();
+    const store = f.stores[0];
+    const local = {
+      schemaVersion: 1,
+      revision: 0,
+      id: payload.id,
+      kind: "box",
+      name: "New box",
+    };
+    store.items = [
+      {
+        ...f.entry,
+        schemaVersion: 2,
+        operation: "create",
+        leaseToken: null,
+        payload: local,
+      },
+    ];
+    const server = { ...payload, revision: 0 };
+    let posts = 0;
+    f.session.request = async (url, options) => {
+      if (url === "/api/me") return Response.json({ id: "alice" });
+      if (url === "/api/resources") {
+        assert.equal(options.method, "POST");
+        assert.deepEqual(JSON.parse(options.body), local);
+        posts++;
+        return new Response(null, { status: 409 });
+      }
+      assert.equal(url, `/api/resources/${local.id}`);
+      return Response.json({
+        resourceId: local.id,
+        revision: 0,
+        payload: server,
+      });
+    };
+    await f.session.tick();
+    assert.equal(store.items[0].status, "conflict");
+    assert.equal(store.items[0].httpStatus, 409);
+    assert.deepEqual(store.items[0].payload, local);
+    assert.equal(f.notifications.at(-1).pending, 0);
+    assert.equal(f.notifications.at(-1).conflicts, 1);
+    await f.session.tick();
+    assert.equal(posts, 1);
+    const [report] = await f.session.collectionOperationConflicts();
+    assert.deepEqual(report.local, local);
+    assert.deepEqual(report.server.payload, server);
+    const expected = structuredClone(store.items[0]);
+    store.discardCreateConflict = async (entry) => {
+      assert.deepEqual(entry, expected);
+      store.items = [];
+    };
+    store.replaceConflict = async (id, replacement, entry) => {
+      assert.equal(id, expected.mutationId);
+      assert.deepEqual(entry, expected);
+      store.items = [{ ...replacement, status: "pending" }];
+    };
+    const repaired = { ...local, id: crypto.randomUUID() };
+    f.session.request = async (url) => {
+      assert.equal(url, "/api/me");
+      return new Response(null, { status: 503 });
+    };
+    await f.session.resolveCreateConflict(report, discard ? null : repaired);
+    await f.session.syncing;
+    assert.equal(
+      f.notifications.filter((value) => value.status === "ready").at(-1)
+        .conflicts,
+      0,
+    );
+    assert.equal(store.items.length, discard ? 0 : 1);
+    if (!discard) {
+      assert.deepEqual(store.items[0].payload, repaired);
+      assert.equal(store.items[0].operation, "create");
+      assert.notEqual(store.items[0].mutationId, expected.mutationId);
+    }
+  }
+});
+
+test("failed local creation and session change retain input and never send a creation", async () => {
+  for (const mode of ["failure", "logout"]) {
+    const f = fixture();
+    await f.session.tick();
+    const resource = {
+      schemaVersion: 1,
+      revision: 0,
+      id: crypto.randomUUID(),
+      kind: "box",
+      name: "input",
+    };
+    const before = structuredClone(resource);
+    f.stores[0].enqueue = async () => {
+      if (mode === "failure") throw new Error("IDB commit failed");
+      f.session.hide();
+    };
+    await assert.rejects(
+      f.session.createCollection(resource),
+      mode === "failure" ? /IDB commit failed/ : /session changed/,
+    );
+    assert.equal(f.sends(), 0);
+    assert.deepEqual(resource, before);
+  }
+});
+
+test("collection discovery validates pagination without granting edit capabilities", async () => {
+  const f = fixture();
+  await assert.rejects(
+    () => f.session.listCollection("box"),
+    /session unavailable/,
+  );
+  await f.session.tick();
+  const resource = {
+    schemaVersion: 1,
+    revision: 0,
+    id: payload.id,
+    kind: "box",
+    name: "Box",
+  };
+  const item = { resourceId: resource.id, revision: 0, payload: resource };
+  let page = { items: [item], nextCursor: "a+/=" };
+  let requested;
+  f.session.request = async (url, options) => {
+    requested = url;
+    assert.equal(options.credentials, "same-origin");
+    assert.equal(options.cache, "no-store");
+    return Response.json(page);
+  };
+  const loaded = await f.session.listCollection("box");
+  assert.equal(requested, "/api/resources?kind=box");
+  assert.equal(Object.isFrozen(loaded.items[0].payload), true);
+  await assert.rejects(
+    () => f.session.saveCollection(loaded.items[0], resource),
+    /verified build/,
+  );
+  page = { items: [], nextCursor: null };
+  assert.deepEqual(await f.session.listCollection("box", "a+/="), page);
+  assert.equal(requested, "/api/resources?kind=box&cursor=a%2B%2F%3D");
+  for (const invalid of [
+    { items: [item, item], nextCursor: null },
+    { items: [{ ...item, revision: 1 }], nextCursor: null },
+    { items: [{ ...item, resourceId: crypto.randomUUID() }], nextCursor: null },
+    { items: Array(51).fill(item), nextCursor: null },
+    { items: null, nextCursor: null },
+    { items: [], nextCursor: 1 },
+    { items: [], nextCursor: "x".repeat(2049) },
+  ]) {
+    page = invalid;
+    await assert.rejects(() => f.session.listCollection("box"));
+  }
+  page = { items: [], nextCursor: "same" };
+  await assert.rejects(
+    () => f.session.listCollection("box", "same"),
+    /invalid collection page/,
+  );
+  for (const kind of [null, "build", "unknown"])
+    await assert.rejects(() => f.session.listCollection(kind), /invalid kind/);
+  for (const cursor of ["", 1, "x".repeat(2049)])
+    await assert.rejects(
+      () => f.session.listCollection("box", cursor),
+      /invalid cursor/,
+    );
+});
+
+test("collection discovery rejects wrong kinds, delayed identities and revoked access", async () => {
+  for (const mode of ["kind", "response", "body", "401", "403", "503"]) {
+    const f = fixture();
+    await f.session.tick();
+    let release;
+    const wait = () =>
+      new Promise((resolve) => {
+        release = resolve;
+      });
+    const page = {
+      items: [
+        {
+          resourceId: payload.id,
+          revision: 0,
+          payload: {
+            schemaVersion: 1,
+            revision: 0,
+            id: payload.id,
+            kind: "box",
+            name: "Box",
+          },
+        },
+      ],
+      nextCursor: null,
+    };
+    f.session.request = async () => {
+      if (mode === "response") await wait();
+      if (mode === "body")
+        return {
+          ok: true,
+          status: 200,
+          json: async () => {
+            await wait();
+            return page;
+          },
+        };
+      return ["401", "403", "503"].includes(mode)
+        ? new Response(null, { status: Number(mode) })
+        : Response.json(page);
+    };
+    const result = f.session.listCollection("party");
+    if (["response", "body"].includes(mode)) {
+      while (!release) await Promise.resolve();
+      f.session.hide();
+      release();
+    }
+    await assert.rejects(() => result);
+    if (["401", "403"].includes(mode))
+      assert.equal(f.notifications.at(-1).status, "signed_out");
+    if (mode === "503") assert.equal(f.notifications.at(-1).status, "ready");
+  }
+});
+
+function catalogEnvelope() {
+  const source = readFileSync(
+    new URL("../../tests/fixtures/master/synthetic-v1.json", import.meta.url),
+  );
+  const { pin } = JSON.parse(
+    readFileSync(
+      new URL("../../tests/fixtures/master/manifest-v1.json", import.meta.url),
+    ),
+  );
+  const master = generate(source, pin);
+  return {
+    schemaVersion: 1,
+    dataVersion: master.dataVersion,
+    sha256: hash(encode(master)),
+    master,
+  };
+}
+
+test("catalog session pins, rechecks and persists detached data; offline reuses only saved valid versions", async () => {
+  const f = fixture();
+  await assert.rejects(() => f.session.loadCatalog(), /session unavailable/);
+  await f.session.tick();
+  const value = catalogEnvelope();
+  let saved = null;
+  let opens = 0;
+  f.session.openMaster = async (owner) => {
+    assert.equal(owner, "alice");
+    opens++;
+    return {
+      read: async (version) =>
+        !version || version === saved?.dataVersion
+          ? structuredClone(saved)
+          : null,
+      save: async (v, latest) => {
+        assert.equal(latest, false);
+        saved = structuredClone(v);
+      },
+      close() {},
+    };
+  };
+  f.session.request = async (path, options) => {
+    assert.equal(options.credentials, "same-origin");
+    assert.equal(options.cache, "no-store");
+    assert.equal(path, `/api/catalog/${value.dataVersion}`);
+    return Response.json(value);
+  };
+  const loaded = await f.session.loadCatalog(value.dataVersion);
+  assert.equal(loaded.status, "fresh");
+  assert.equal(Object.isFrozen(loaded.master.species), true);
+  assert.deepEqual(saved, value);
+  f.session.request = async () => {
+    throw new Error("offline");
+  };
+  assert.equal((await f.session.loadCatalog()).status, "stale");
+  await assert.rejects(() => f.session.loadCatalog("unknown"), /unavailable/);
+  f.session.request = async () => new Response(null, { status: 503 });
+  assert.equal(
+    (await f.session.loadCatalog(value.dataVersion)).status,
+    "stale",
+  );
+  f.session.request = async () => new Response(null, { status: 404 });
+  await assert.rejects(() => f.session.loadCatalog("unknown"), /unavailable/);
+  f.session.request = async () =>
+    Response.json({ ...value, sha256: "0".repeat(64) });
+  await assert.rejects(() => f.session.loadCatalog(), /mismatch/);
+  assert.deepEqual(saved, value);
+  assert.equal(opens, 1);
+  for (const version of ["A", "", "../escape", 1])
+    await assert.rejects(() => f.session.loadCatalog(version), /version/);
+});
+
+test("catalog session rejects late opens and responses and closes on authentication revocation", async () => {
+  for (const action of [
+    "opening",
+    "response",
+    "unauthenticated",
+    "forbidden",
+    "retry",
+  ]) {
+    const f = fixture();
+    await f.session.tick();
+    let release;
+    let closed = 0;
+    let writes = 0;
+    const store = {
+      read: async () => null,
+      save: async () => {
+        writes++;
+      },
+      close: () => {
+        closed++;
+      },
+    };
+    f.session.openMaster = async () => {
+      if (action === "retry") throw new Error("failed open");
+      if (action === "opening")
+        await new Promise((resolve) => {
+          release = resolve;
+        });
+      return store;
+    };
+    f.session.request = async () => {
+      if (action === "response")
+        await new Promise((resolve) => {
+          release = resolve;
+        });
+      if (action === "unauthenticated" || action === "forbidden")
+        return new Response(null, {
+          status: action === "unauthenticated" ? 401 : 403,
+        });
+      return Response.json(catalogEnvelope());
+    };
+    if (action === "retry") {
+      await assert.rejects(() => f.session.loadCatalog(), /failed open/);
+      f.session.openMaster = async () => store;
+      assert.equal((await f.session.loadCatalog()).status, "fresh");
+      continue;
+    }
+    const pending = assert.rejects(() => f.session.loadCatalog(), /session/);
+    await new Promise(setImmediate);
+    if (release) {
+      f.session.hide();
+      release();
+    }
+    await pending;
+    assert.equal(writes, 0);
+    assert.equal(closed, 1);
+    assert.equal(f.session.owner, null);
+  }
+});
 
 function temporaryEnvelope() {
   const battleId = crypto.randomUUID();
@@ -703,6 +2466,51 @@ test("legacy conflicts migrate only an explicitly reviewed replacement with a ne
   );
 });
 
+test("individual conflict replacement rebases both revisions while retaining the reviewed local edit", async () => {
+  const f = fixture();
+  await f.session.tick();
+  const individual = {
+    schemaVersion: 1,
+    revision: 0,
+    id: payload.id,
+    kind: "individual",
+    build: payload,
+    memo: "ローカル",
+    boxId: null,
+  };
+  const original = { ...f.entry, payload: individual, status: "conflict" };
+  f.stores[0].items.push(original);
+  f.session.request = async (url) => {
+    if (url === "/api/me") return Response.json({ id: "alice" });
+    if (url.endsWith("/lease"))
+      return Response.json({ token: crypto.randomUUID() });
+    return Response.json({
+      resourceId: payload.id,
+      revision: 4,
+      payload: {
+        ...individual,
+        memo: "サーバー",
+        revision: 4,
+        build: { ...payload, revision: 4 },
+      },
+    });
+  };
+  const [comparison] = await f.session.conflicts();
+  let replacement;
+  f.stores[0].replaceConflict = async (_id, mutation) => {
+    replacement = mutation;
+    f.stores[0].items = [];
+  };
+  await f.session.retryConflict(comparison);
+  assert.equal(replacement.baseRevision, 4);
+  assert.equal(replacement.payload.revision, 4);
+  assert.equal(replacement.payload.build.revision, 4);
+  assert.equal(replacement.payload.memo, "ローカル");
+  assert.notEqual(replacement.mutationId, original.mutationId);
+  assert.equal(original.payload.revision, 0);
+  assert.equal(original.payload.build.revision, 0);
+});
+
 test("failed conflict commit retains renewed lease across refreshed comparisons", async () => {
   const f = fixture();
   await f.session.tick();
@@ -738,6 +2546,7 @@ test("failed conflict commit retains renewed lease across refreshed comparisons"
   await f.session.retryConflict(refreshed);
   assert.equal(renewals, 3);
   assert.equal(replacement.leaseToken, token);
+  assert.equal(f.session.lifecycleLeases.get(payload.id), token);
   assert.equal(replacement.baseRevision, 4);
   assert.equal(replacement.payload.revision, 4);
   await assert.rejects(
@@ -1275,6 +3084,401 @@ test("late temporary counts cannot publish ready after the owner changes", async
   assert.equal(f.notifications.at(-1).status, "signed_out");
 });
 
+test("deferred trash and restore persist offline, keep their operation and acquire a lease only after reconnect", async () => {
+  for (const operation of ["trash", "restore"]) {
+    const f = fixture();
+    await f.session.tick();
+    const store = f.stores[0];
+    const resource = {
+      schemaVersion: 1,
+      revision: 2,
+      id: payload.id,
+      kind: "box",
+      name: "Retained",
+    };
+    store.collectionEntries = async () => [
+      {
+        resourceId: resource.id,
+        status: operation === "restore" ? "trashed" : "synced",
+        payload: resource,
+      },
+    ];
+    store.enqueue = async (entry) =>
+      store.items.push({
+        ...entry,
+        status: "pending",
+        attempts: 0,
+        nextAttemptAt: 0,
+      });
+    store.prepareCollectionEdit = async (entry, token) => {
+      store.items[0] = { ...entry, leaseToken: token };
+    };
+    f.session.request = async (url) => {
+      assert.equal(url, "/api/me");
+      throw new Error("offline");
+    };
+    if (operation === "trash") {
+      const draft = await f.session.loadLocalCollection(resource.id, "box");
+      await f.session.trashCollectionLocally(draft);
+    } else await f.session.restoreCollectionLocally(resource.id, "box");
+    assert.equal(store.items[0].operation, operation);
+    assert.equal(store.items[0].leaseToken, null);
+    const token = crypto.randomUUID();
+    f.session.request = async (url, options) => {
+      if (url === "/api/me") return Response.json({ id: "alice" });
+      if (url.endsWith("/lease")) return Response.json({ token });
+      assert.equal(url, `/api/resources/${resource.id}/${operation}`);
+      assert.deepEqual(JSON.parse(options.body), {
+        baseRevision: 2,
+        mutationId: store.items[0].mutationId,
+        leaseToken: token,
+      });
+      return Response.json({ resourceId: resource.id, revision: 3 });
+    };
+    await f.session.tick();
+    assert.equal(store.items.length, 0);
+    assert.equal(resource.revision, 2);
+  }
+});
+
+test("collection operation conflicts are reviewed separately and retry the original operation with CAS", async () => {
+  for (const operation of ["create", "trash", "restore"]) {
+    const f = fixture();
+    await f.session.tick();
+    const store = f.stores[0];
+    const resource = {
+      schemaVersion: 1,
+      revision: 0,
+      id: payload.id,
+      kind: "box",
+      name: "Local",
+    };
+    const entry = {
+      schemaVersion: operation === "create" ? 2 : 3,
+      operation,
+      resourceId: resource.id,
+      baseRevision: 0,
+      mutationId: crypto.randomUUID(),
+      leaseToken: operation === "create" ? null : crypto.randomUUID(),
+      payload: resource,
+      status: "conflict",
+      attempts: 0,
+      nextAttemptAt: 0,
+    };
+    store.items = [entry];
+    const server = { ...resource, revision: 3, name: "Remote" };
+    const token = crypto.randomUUID();
+    let replacements = 0;
+    store.replaceConflict = async (id, replacement, expected) => {
+      assert.equal(id, entry.mutationId);
+      assert.deepEqual(expected, entry);
+      assert.equal(replacement.schemaVersion, entry.schemaVersion);
+      assert.equal(replacement.operation, operation);
+      assert.equal(replacement.baseRevision, 3);
+      assert.equal(replacement.leaseToken, token);
+      assert.equal(f.session.lifecycleLeases.get(payload.id), token);
+      assert.notEqual(replacement.mutationId, entry.mutationId);
+      replacements++;
+      store.items = [
+        { ...replacement, status: "pending", attempts: 0, nextAttemptAt: 0 },
+      ];
+    };
+    f.session.request = async (url, options) => {
+      if (url === "/api/me") return Response.json({ id: "alice" });
+      if (url.endsWith("/lease")) return Response.json({ token });
+      if (options?.method === "POST") {
+        assert.equal(url, `/api/resources/${resource.id}/${operation}`);
+        return Response.json({
+          resourceId: resource.id,
+          revision: 4,
+        });
+      }
+      assert.equal(
+        url,
+        `/api/resources/${resource.id}${operation === "restore" ? "/state" : ""}`,
+      );
+      return Response.json({
+        resourceId: resource.id,
+        revision: 3,
+        payload: server,
+        deleted: operation === "restore",
+      });
+    };
+    assert.deepEqual(await f.session.conflicts(), []);
+    const [report] = await f.session.collectionOperationConflicts();
+    assert.equal(report.operation, operation);
+    assert.deepEqual(report.local, resource);
+    assert.equal(Object.isFrozen(report), true);
+    assert.equal(report.server?.revision ?? null, 3);
+    await assert.rejects(
+      f.session.retryCollectionOperation(structuredClone(report)),
+      /comparison required/,
+    );
+    if (operation === "create") {
+      await assert.rejects(
+        f.session.retryCollectionOperation(report),
+        /comparison required/,
+      );
+      assert.equal(store.items[0], entry);
+    } else {
+      await f.session.retryCollectionOperation(report);
+      assert.equal(replacements, 1);
+      assert.equal(f.session.lifecycleLeases.get(resource.id), token);
+      assert.equal(store.items.length, 0);
+    }
+  }
+});
+
+test("missing edit resources do not prevent comparisons of other resources", async () => {
+  for (const status of [404, 410]) {
+    const f = fixture();
+    await f.session.tick();
+    const otherId = crypto.randomUUID();
+    f.stores[0].items = [
+      { ...f.entry, status: "conflict" },
+      {
+        ...f.entry,
+        mutationId: crypto.randomUUID(),
+        resourceId: otherId,
+        payload: { ...payload, id: otherId },
+        status: "conflict",
+      },
+    ];
+    f.session.request = async (url) =>
+      url.endsWith(otherId)
+        ? Response.json({
+            resourceId: otherId,
+            revision: 2,
+            payload: { ...payload, id: otherId, revision: 2 },
+          })
+        : new Response(null, { status });
+    const comparisons = await f.session.conflicts();
+    assert.equal(comparisons.length, 2);
+    assert.equal(comparisons[0].server, null);
+    assert.equal(comparisons[1].server.resourceId, otherId);
+    assert.equal(f.stores[0].items.length, 2);
+  }
+});
+
+test("creation conflict repair and confirmed withdrawal use only the reviewed durable entry", async () => {
+  for (const mode of [
+    "conflict-repair",
+    "conflict-discard",
+    "blocked-repair",
+    "blocked-discard",
+  ]) {
+    const discard = mode.endsWith("discard");
+    const f = fixture();
+    await f.session.tick();
+    const store = f.stores[0];
+    const local = {
+      schemaVersion: 1,
+      revision: 0,
+      kind: "box",
+      id: crypto.randomUUID(),
+      name: "Retained",
+    };
+    const entry = {
+      ...f.entry,
+      schemaVersion: 2,
+      operation: "create",
+      resourceId: local.id,
+      payload: local,
+      leaseToken: null,
+      status: mode.startsWith("blocked") ? "blocked" : "conflict",
+    };
+    store.items = [entry];
+    const server = mode.startsWith("blocked")
+      ? { ...payload, id: local.id, revision: 3 }
+      : {
+          ...local,
+          kind: "party",
+          revision: 3,
+          rulesetId: "test",
+          dataVersion: "test",
+          engineVersion: "test",
+          slots: Array(6).fill(null),
+        };
+    f.session.request = async () =>
+      Response.json({ resourceId: local.id, revision: 3, payload: server });
+    const [report] = await f.session.collectionOperationConflicts();
+    assert.deepEqual(report.server.payload, server);
+    let changed = false;
+    store.discardCreateConflict = async (expected) => {
+      assert.deepEqual(expected, entry);
+      changed = true;
+    };
+    store.replaceConflict = async (id, replacement, expected) => {
+      assert.equal(id, entry.mutationId);
+      assert.deepEqual(expected, entry);
+      assert.equal(replacement.payload.name, "Repaired");
+      assert.notEqual(replacement.mutationId, entry.mutationId);
+      assert.equal(replacement.operation, "create");
+      changed = true;
+    };
+    await assert.rejects(
+      f.session.resolveCreateConflict(structuredClone(report)),
+      /comparison required/,
+    );
+    await f.session.resolveCreateConflict(
+      report,
+      discard ? null : { ...local, id: crypto.randomUUID(), name: "Repaired" },
+    );
+    assert.equal(changed, true);
+    await assert.rejects(
+      f.session.resolveCreateConflict(report),
+      /comparison required/,
+    );
+  }
+});
+
+test("offline collection editing persists before lease acquisition and replays identical wire bytes after response loss", async () => {
+  const f = fixture();
+  await f.session.tick();
+  const store = f.stores[0];
+  const resource = {
+    schemaVersion: 1,
+    revision: 0,
+    id: payload.id,
+    kind: "box",
+    name: "Original",
+  };
+  store.collectionEntries = async () => [
+    { resourceId: resource.id, status: "synced", payload: resource },
+  ];
+  store.enqueue = async (entry) =>
+    store.items.push({
+      ...structuredClone(entry),
+      status: "pending",
+      attempts: 0,
+      nextAttemptAt: 0,
+    });
+  store.prepareCollectionEdit = async (entry, token) => {
+    assert.deepEqual(store.items[0], entry);
+    store.items[0] = { ...entry, leaseToken: token };
+  };
+  const requests = [];
+  f.session.request = async (url) => {
+    requests.push(url);
+    throw new Error("offline");
+  };
+  const draft = await f.session.loadLocalCollection(resource.id, "box");
+  assert.equal(Object.isFrozen(draft.payload), true);
+  const input = { ...resource, name: "Offline edit" };
+  await f.session.saveCollectionLocally(draft, input);
+  input.name = "Later change";
+  assert.deepEqual(requests, ["/api/me"]);
+  assert.equal(store.items[0].payload.name, "Offline edit");
+  assert.equal(store.items[0].leaseToken, null);
+  assert.equal(store.items[0].schemaVersion, 3);
+  await assert.rejects(
+    f.session.saveCollectionLocally(draft, resource),
+    /verified collection/,
+  );
+  const token = crypto.randomUUID();
+  const sent = [];
+  f.session.request = async (url, options) => {
+    if (url === "/api/me") return Response.json({ id: "alice" });
+    if (url.endsWith("/lease")) {
+      assert.equal(store.items[0].payload.name, "Offline edit");
+      return Response.json({ token });
+    }
+    assert.equal(url, "/api/sync");
+    const wire = JSON.parse(options.body);
+    assert.equal(store.items[0].leaseToken, token);
+    assert.equal(wire.schemaVersion, 1);
+    assert.equal("operation" in wire, false);
+    assert.equal(wire.leaseToken, token);
+    sent.push(options.body);
+    if (sent.length === 1) throw new Error("lost response");
+    return Response.json({ resourceId: resource.id, revision: 1 });
+  };
+  await f.session.tick();
+  assert.equal(store.items[0].status, "pending");
+  store.items[0].nextAttemptAt = 0;
+  await f.session.tick();
+  assert.equal(sent.length, 2);
+  assert.equal(sent[0], sent[1]);
+  assert.equal(store.items.length, 0);
+  assert.equal(resource.name, "Original");
+});
+
+test("offline collection editing rejects unsynced baselines and preserves input on IDB, identity and lease failures", async () => {
+  for (const mode of [
+    "pending",
+    "trashed",
+    "conflict",
+    "blocked",
+    "commit",
+    "identity",
+    "lease",
+    "logout",
+  ]) {
+    const f = fixture();
+    await f.session.tick();
+    const store = f.stores[0];
+    const resource = {
+      schemaVersion: 1,
+      revision: 0,
+      id: payload.id,
+      kind: "box",
+      name: "Original",
+    };
+    store.collectionEntries = async () => [
+      {
+        resourceId: resource.id,
+        status: ["commit", "identity", "lease", "logout"].includes(mode)
+          ? "synced"
+          : mode,
+        payload: resource,
+      },
+    ];
+    if (["pending", "trashed", "conflict", "blocked"].includes(mode)) {
+      await assert.rejects(
+        f.session.loadLocalCollection(resource.id, "box"),
+        /synced local/,
+      );
+      continue;
+    }
+    const draft = await f.session.loadLocalCollection(resource.id, "box");
+    store.enqueue = async (entry) => {
+      if (mode === "commit") throw new Error("IDB failure");
+      store.items.push({
+        ...entry,
+        status: "pending",
+        attempts: 0,
+        nextAttemptAt: 0,
+      });
+    };
+    if (mode === "commit") {
+      await assert.rejects(
+        f.session.saveCollectionLocally(draft, resource),
+        /IDB failure/,
+      );
+      assert.equal(store.items.length, 0);
+      continue;
+    }
+    f.session.request = async (url) => {
+      if (url === "/api/me")
+        return Response.json({ id: mode === "identity" ? "bob" : "alice" });
+      if (mode === "logout") {
+        f.session.hide();
+        return Response.json({ token: crypto.randomUUID() });
+      }
+      assert.equal(mode, "lease");
+      return new Response(null, { status: 409 });
+    };
+    await f.session.saveCollectionLocally(draft, resource);
+    await f.session.syncing;
+    assert.equal(store.items[0].leaseToken, null);
+    assert.equal(
+      store.items[0].status,
+      mode === "lease" ? "conflict" : "pending",
+    );
+    assert.deepEqual(store.items[0].payload, resource);
+  }
+});
+
 function fixture({ onUnsafe } = {}) {
   const notifications = [];
   const opened = [];
@@ -1449,6 +3653,93 @@ test("reconnection verifies server owner then drains exact persisted mutation", 
   await f.session.tick();
   assert.equal(f.notifications.at(-1).pending, 0);
   assert.equal(f.stores[0].items.length, 0);
+});
+
+test("collection editor preserves CAS, immutable drafts and resource kind for all three kinds", async () => {
+  for (const resource of [
+    { schemaVersion: 1, revision: 0, id: payload.id, kind: "box", name: "Box" },
+    {
+      schemaVersion: 1,
+      revision: 0,
+      id: payload.id,
+      kind: "individual",
+      build: payload,
+      memo: "",
+      boxId: null,
+    },
+    {
+      schemaVersion: 1,
+      revision: 0,
+      id: payload.id,
+      kind: "party",
+      name: "Party",
+      rulesetId: "synthetic-single",
+      dataVersion: "synthetic-v1",
+      engineVersion: "m02-v2",
+      slots: Array(6).fill(null),
+    },
+  ]) {
+    const f = fixture();
+    await f.session.tick();
+    const token = crypto.randomUUID();
+    f.session.request = async (url) =>
+      url.endsWith("/lease")
+        ? Response.json({ token })
+        : Response.json({
+            resourceId: resource.id,
+            revision: 0,
+            payload: resource,
+          });
+    const draft = await f.session.loadCollection(resource.id);
+    assert.equal(Object.isFrozen(draft.payload), true);
+    await assert.rejects(() =>
+      f.session.saveCollection(draft, { ...resource, id: crypto.randomUUID() }),
+    );
+    if (resource.kind !== "box")
+      await assert.rejects(() =>
+        f.session.saveCollection(draft, {
+          schemaVersion: 1,
+          revision: 0,
+          id: resource.id,
+          kind: "box",
+          name: "Changed kind",
+        }),
+      );
+    let saved;
+    f.stores[0].enqueue = async (value) => {
+      saved = value;
+    };
+    await f.session.saveCollection(draft, resource);
+    assert.equal(saved.baseRevision, 0);
+    assert.equal(saved.leaseToken, token);
+    assert.deepEqual(saved.payload, resource);
+    await assert.rejects(
+      () => f.session.saveCollection(draft, resource),
+      /verified build/,
+    );
+    assert.deepEqual(draft.payload, resource);
+  }
+});
+
+test("collection reads reject stale responses and revoked sessions", async () => {
+  const f = fixture();
+  await f.session.tick();
+  const resource = {
+    schemaVersion: 1,
+    revision: 0,
+    id: payload.id,
+    kind: "box",
+    name: "Box",
+  };
+  f.session.request = async () =>
+    Response.json({ resourceId: payload.id, revision: 1, payload: resource });
+  await assert.rejects(() => f.session.loadCollection(payload.id), /stale/);
+  f.session.request = async () => new Response(null, { status: 403 });
+  await assert.rejects(
+    () => f.session.loadCollection(payload.id),
+    /unavailable/,
+  );
+  assert.equal(f.notifications.at(-1).status, "signed_out");
 });
 
 test("build editor uses verified revision and lease, rejects changed identity and reused draft", async () => {
@@ -1757,6 +4048,7 @@ test("explicit conflict retry uses reviewed revision, fresh ID and renewed lease
   assert.equal(replacement.baseRevision, 4);
   assert.equal(replacement.payload.revision, 4);
   assert.equal(replacement.leaseToken, token);
+  assert.equal(f.session.lifecycleLeases.get(payload.id), token);
   assert.notEqual(replacement.mutationId, f.entry.mutationId);
   assert.equal(replacement.payload.speciesId, payload.speciesId);
 });
@@ -1880,4 +4172,430 @@ test("temporary persistence notification follows enqueue commit and precedes flu
       failEnqueue ? [] : ["commit", "persisted", "flush"],
     );
   }
+});
+
+test("calculation drafts survive reload, isolate owner/version, and never enqueue", async () => {
+  const data = new Map();
+  const storage = {
+    getItem: (key) => data.get(key) ?? null,
+    setItem: (key, value) => data.set(key, value),
+  };
+  const f = fixture();
+  f.session.calculationStorage = () => storage;
+  assert.throws(
+    () => f.session.loadCalculationDraft("synthetic"),
+    /session unavailable/,
+  );
+  assert.throws(
+    () => f.session.saveCalculationDraft({}),
+    /session unavailable/,
+  );
+  await f.session.tick();
+  const state = {
+    currentHp: null,
+    ranks: { atk: 0, def: 0, spa: 0, spd: 0, spe: 0, accuracy: 0, evasion: 0 },
+    status: "healthy",
+    abilityId: null,
+    itemId: null,
+  };
+  const input = {
+    schemaVersion: 1,
+    context: {
+      versions: {
+        dataVersion: "synthetic",
+        rulesetId: "test",
+        engineVersion: "m02-v2",
+      },
+      attacker: payload,
+      defender: payload,
+      attackerState: state,
+      defenderState: state,
+      attackerScreens: {
+        reflect: false,
+        lightScreen: false,
+        auroraVeil: false,
+      },
+      defenderScreens: { reflect: true, lightScreen: false, auroraVeil: false },
+      moveId: "synthetic",
+      weather: "rain",
+      terrain: "none",
+      critical: false,
+    },
+    defenderMoveId: "",
+  };
+  assert.equal(f.session.loadCalculationDraft("synthetic"), null);
+  f.session.saveCalculationDraft(input);
+  const saved = f.session.loadCalculationDraft("synthetic");
+  assert.deepEqual(saved, input);
+  assert.equal(Object.isFrozen(saved.context.attacker), true);
+  assert.equal(f.stores[0].items.length, 0);
+  assert.equal(f.sends(), 0);
+  const reloaded = fixture();
+  reloaded.session.calculationStorage = () => storage;
+  await reloaded.session.tick();
+  assert.deepEqual(reloaded.session.loadCalculationDraft("synthetic"), input);
+  assert.equal(reloaded.session.loadCalculationDraft("other"), null);
+  reloaded.identity("bob");
+  await reloaded.session.tick();
+  assert.throws(
+    () => reloaded.session.loadCalculationDraft("synthetic"),
+    /session unavailable/,
+  );
+  await reloaded.session.tick();
+  assert.equal(reloaded.session.loadCalculationDraft("synthetic"), null);
+  reloaded.session.saveCalculationDraft({ ...input, defenderMoveId: "tackle" });
+  reloaded.identity("alice");
+  await reloaded.session.tick();
+  await reloaded.session.tick();
+  assert.deepEqual(reloaded.session.loadCalculationDraft("synthetic"), input);
+  const oversizedVersion = {
+    ...input,
+    context: {
+      ...input.context,
+      versions: { ...input.context.versions, dataVersion: "x".repeat(257) },
+    },
+  };
+  assert.throws(
+    () => f.session.saveCalculationDraft(oversizedVersion),
+    /invalid data version/,
+  );
+  const boundary = {
+    ...input,
+    defenderMoveId: "a".repeat(32768 - JSON.stringify(input).length),
+  };
+  f.session.saveCalculationDraft(boundary);
+  assert.deepEqual(f.session.loadCalculationDraft("synthetic"), boundary);
+  assert.throws(
+    () =>
+      f.session.saveCalculationDraft({
+        ...boundary,
+        defenderMoveId: `${boundary.defenderMoveId}a`,
+      }),
+    /invalid calculation draft/,
+  );
+  assert.deepEqual(f.session.loadCalculationDraft("synthetic"), boundary);
+  f.session.saveCalculationDraft(input);
+  const original = new Map(data);
+  for (const invalid of [
+    null,
+    {},
+    { ...input, schemaVersion: 2 },
+    { ...input, extra: true },
+    { ...input, defenderMoveId: "BAD" },
+    { ...input, context: { ...input.context, critical: true } },
+    {
+      ...input,
+      context: {
+        ...input.context,
+        attackerState: { ...state, ranks: { ...state.ranks, atk: 7 } },
+      },
+    },
+  ])
+    assert.throws(() => f.session.saveCalculationDraft(invalid));
+  assert.deepEqual(data, original);
+  for (const version of ["", null, 1, "x".repeat(257)])
+    assert.throws(
+      () => f.session.loadCalculationDraft(version),
+      /invalid data version/,
+    );
+  const key = JSON.stringify([
+    "poke-ciel-calculation-v1",
+    "alice",
+    "synthetic",
+  ]);
+  for (const raw of [
+    "bad-json",
+    "x".repeat(32769),
+    JSON.stringify({
+      ...input,
+      context: {
+        ...input.context,
+        versions: { ...input.context.versions, dataVersion: "other" },
+      },
+    }),
+  ]) {
+    data.set(key, raw);
+    assert.throws(() => f.session.loadCalculationDraft("synthetic"));
+    assert.equal(data.get(key), raw);
+  }
+  data.set(key, JSON.stringify(input));
+  storage.setItem = () => {
+    throw new Error("quota");
+  };
+  assert.throws(() => f.session.saveCalculationDraft(input), /quota/);
+  assert.deepEqual(f.session.loadCalculationDraft("synthetic"), input);
+  f.session.calculationStorage = () => {
+    throw new Error("storage denied");
+  };
+  assert.throws(
+    () => f.session.loadCalculationDraft("synthetic"),
+    /storage denied/,
+  );
+  f.session.hide();
+  assert.throws(
+    () => f.session.saveCalculationDraft(input),
+    /session unavailable/,
+  );
+});
+
+test("local collection is owner-bound, frozen, offline and grants no edit capability", async () => {
+  const f = fixture();
+  await assert.rejects(
+    () => f.session.listLocalCollection("box"),
+    /session unavailable/,
+  );
+  await f.session.tick();
+  const resource = {
+    schemaVersion: 1,
+    revision: 0,
+    id: payload.id,
+    kind: "box",
+    name: "Local",
+  };
+  const row = { resourceId: resource.id, status: "pending", payload: resource };
+  f.stores[0].collectionEntries = async (kind) => {
+    assert.equal(kind, "box");
+    return [structuredClone(row)];
+  };
+  f.session.request = async () => {
+    throw new Error("offline");
+  };
+  const saved = await f.session.listLocalCollection("box");
+  assert.deepEqual(saved, [row]);
+  assert.equal(Object.isFrozen(saved[0].payload), true);
+  await assert.rejects(
+    () => f.session.saveCollection(saved[0], resource),
+    /verified build/,
+  );
+  await assert.rejects(
+    () => f.session.listLocalCollection("build"),
+    /invalid kind/,
+  );
+  let finish;
+  f.stores[0].collectionEntries = () =>
+    new Promise((resolve) => {
+      finish = resolve;
+    });
+  const pending = f.session.listLocalCollection("box");
+  f.session.hide();
+  finish([row]);
+  await assert.rejects(pending, /session changed/);
+  await assert.rejects(
+    () => f.session.listLocalCollection("box"),
+    /session unavailable/,
+  );
+});
+
+test("collection saves enforce exact UTF-8 wire size and retain rejected drafts", async () => {
+  for (const edit of [false, true]) {
+    for (const multibyte of [false, true]) {
+      const f = fixture();
+      await f.session.tick();
+      const store = f.stores[0];
+      const resource = {
+        schemaVersion: 1,
+        revision: 0,
+        id: payload.id,
+        kind: "party",
+        name: "Party",
+        rulesetId: "synthetic-single",
+        dataVersion: "v",
+        engineVersion: "m02-v2",
+        slots: Array(6).fill(null),
+      };
+      store.collectionEntries = async () => [
+        { resourceId: resource.id, status: "synced", payload: resource },
+      ];
+      const draft = edit
+        ? await f.session.loadLocalCollection(resource.id, "party")
+        : null;
+      const save = (value) =>
+        edit
+          ? f.session.saveCollectionLocally(draft, value)
+          : f.session.createCollection(value);
+      const wire = edit
+        ? {
+            schemaVersion: 1,
+            resourceId: resource.id,
+            baseRevision: 0,
+            mutationId: crypto.randomUUID(),
+            leaseToken: crypto.randomUUID(),
+            payload: resource,
+          }
+        : resource;
+      const available =
+        65536 - new TextEncoder().encode(JSON.stringify(wire)).byteLength + 1;
+      const version = multibyte
+        ? "あ".repeat(Math.floor(available / 3)) + "a".repeat(available % 3)
+        : "a".repeat(available);
+      let saved;
+      store.enqueue = async (value) => {
+        saved = value;
+      };
+      await assert.rejects(
+        save({ ...resource, dataVersion: "a".repeat(65536) }),
+        /64KiB/,
+      );
+      await assert.rejects(
+        save({ ...resource, dataVersion: `${version}a` }),
+        /64KiB/,
+      );
+      assert.equal(saved, undefined);
+      await save({ ...resource, dataVersion: version });
+      assert.equal(saved.payload.dataVersion, version);
+    }
+  }
+});
+
+test("two tabs serialize lease preparation and reuse the persisted token", async () => {
+  const first = fixture();
+  const second = fixture();
+  await first.session.tick();
+  await second.session.tick();
+  const store = first.stores[0];
+  second.session.store = store;
+  store.items = [
+    {
+      ...first.entry,
+      schemaVersion: 3,
+      operation: "edit",
+      leaseToken: null,
+      payload: {
+        schemaVersion: 1,
+        revision: 0,
+        id: first.entry.resourceId,
+        kind: "box",
+        name: "Saved",
+      },
+    },
+  ];
+  store.entries = async () => structuredClone(store.items);
+  store.prepareCollectionEdit = async (entry, token) => {
+    assert.equal(store.items[0].status, "pending");
+    assert.equal(store.items[0].leaseToken, null);
+    assert.equal(entry.mutationId, store.items[0].mutationId);
+    store.items[0].leaseToken = token;
+  };
+  let started;
+  const acquiring = new Promise((resolve) => {
+    started = resolve;
+  });
+  let release;
+  const delayed = new Promise((resolve) => {
+    release = resolve;
+  });
+  const token = crypto.randomUUID();
+  let leases = 0;
+  let sends = 0;
+  const request = async (url, options) => {
+    if (url === "/api/me") return Response.json({ id: "alice" });
+    if (url.endsWith("/lease")) {
+      leases++;
+      if (leases > 1) return new Response(null, { status: 409 });
+      started();
+      await delayed;
+      return Response.json({ token });
+    }
+    assert.equal(JSON.parse(options.body).leaseToken, token);
+    sends++;
+    // Keep the entry pending so the other tab must reuse its saved token.
+    return new Response(null, { status: 503 });
+  };
+  first.session.request = request;
+  second.session.request = request;
+  const tick = first.session.tick();
+  await acquiring;
+  const otherTick = second.session.tick();
+  // Let the other tab reach the same lock while the first lease is delayed.
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(leases, 1);
+  release();
+  await Promise.all([tick, otherTick]);
+  assert.equal(leases, 1);
+  assert.ok(sends >= 1);
+  assert.equal(store.items[0].status, "pending");
+  assert.equal(store.items[0].leaseToken, token);
+});
+
+test("preparation confirms a server snapshot before editing and remembers its baseline", async () => {
+  const f = fixture();
+  await f.session.tick();
+  const battle = battleResource();
+  battle.status = "preparing";
+  let created = false;
+  let remembered;
+  let loseResponse = true;
+  f.stores[0].collectionEntries = async () =>
+    remembered
+      ? [{ resourceId: battle.id, status: "synced", payload: remembered }]
+      : [];
+  f.stores[0].rememberBattle = async (input) => {
+    remembered = input;
+  };
+
+  f.session.request = async (url, options) => {
+    if (url === "/api/resources") {
+      assert.equal(options.method, "POST");
+      assert.deepEqual(JSON.parse(options.body), battle);
+      created = true;
+      assert.deepEqual(f.stores[0].items[0].payload, battle);
+      if (loseResponse) {
+        loseResponse = false;
+        throw new Error("response lost");
+      }
+      return new Response(null, { status: 409 });
+    }
+    assert.equal(created, true);
+    assert.equal(url, `/api/resources/${battle.id}`);
+    return Response.json({
+      resourceId: battle.id,
+      revision: 0,
+      payload: battle,
+    });
+  };
+  await assert.rejects(f.session.confirmBattleStart(battle), /response lost/);
+  assert.equal(remembered, undefined);
+  const original = structuredClone(f.stores[0].items[0]);
+  await f.session.confirmBattleStart(battle);
+  assert.equal(original.resourceId, battle.id);
+  assert.deepEqual(remembered, battle);
+  await f.session.confirmBattleStart(battle);
+  f.session.hide();
+});
+
+test("rejected start copies can be reviewed and withdrawn before an editor exists", async () => {
+  const f = fixture();
+  await f.session.tick();
+  const battle = { ...battleResource(), status: "preparing" };
+  const store = f.stores[0];
+  store.collectionEntries = async () => [];
+  f.session.request = async (url) =>
+    new Response(null, {
+      status: url === "/api/resources" ? 409 : 404,
+    });
+  await assert.rejects(
+    f.session.confirmBattleStart(battle),
+    /battle start rejected/,
+  );
+  assert.equal(store.items[0].status, "conflict");
+  const [report] = await f.session.collectionOperationConflicts();
+  assert.deepEqual(report.local, battle);
+  let discarded = false;
+  store.discardCreateConflict = async (expected) => {
+    assert.equal(expected.resourceId, battle.id);
+    discarded = true;
+    store.items = [];
+  };
+  await assert.rejects(
+    f.session.resolveCreateConflict(structuredClone(report)),
+    /comparison required/,
+  );
+  await assert.rejects(
+    f.session.resolveCreateConflict(report, battle),
+    /Battle editor reconciliation required/,
+  );
+  await f.session.resolveCreateConflict(report);
+  assert.equal(discarded, true);
+  assert.equal(store.items.length, 0);
+  f.session.hide();
 });

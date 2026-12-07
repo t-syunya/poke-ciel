@@ -4,8 +4,8 @@ import {
   type WorkerRequest,
   type WorkerResponse,
   workerRequestSchema,
-  workerResponseSchema,
 } from "../../domain/src/index";
+import { parseCalculationResponse } from "./worker-ko";
 
 /** Internal transport adapter; calculation and inference never share a handler.
  * The host supplies a calculator bound to a verified, pinned master/engine.
@@ -33,7 +33,7 @@ export function createCalculationHandler(
   >();
   const send = (request: WorkerRequest, body: object) =>
     post(
-      workerResponseSchema.parse({
+      parseCalculationResponse({
         protocolVersion: request.protocolVersion,
         requestId: request.requestId,
         revision: request.revision,

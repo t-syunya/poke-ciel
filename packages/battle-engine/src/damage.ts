@@ -193,6 +193,13 @@ function calculateDamageCore(
     return unsupported("Unsupported move semantics or master parameters");
   const a = context.attackerState;
   const d = context.defenderState;
+  // Record mechanics at the point of application, rather than reconstructing
+  // them in the UI. Branch labels survive unconditional distribution mixing.
+  const corrections: string[] = [];
+  const record = (detail: string) =>
+    corrections.push(
+      `補正内訳（${context.critical ? "急所" : "通常"}・各打）: ${detail}`,
+    );
   let power = move.basePower;
   if (scalesWithTargetHp) {
     const hp = d.currentHp;
@@ -207,12 +214,22 @@ function calculateDamageCore(
       return unsupported(
         "Brine requires consistent, positive exact defender HP",
       );
-    if (hp.value * 2 <= maxHp) power *= 2;
+    if (hp.value * 2 <= maxHp) {
+      power *= 2;
+      record("しおみず: 威力 ×2（相手HPが半分以下）");
+    }
   }
-  if (scalesWithStatus && ["brn", "par", "psn", "tox"].includes(a.status ?? ""))
+  if (
+    scalesWithStatus &&
+    ["brn", "par", "psn", "tox"].includes(a.status ?? "")
+  ) {
     power *= 2;
-  if (scalesWithTargetStatus && d.status !== null && d.status !== "healthy")
+    record("からげんき: 威力 ×2（使用者の状態異常）");
+  }
+  if (scalesWithTargetStatus && d.status !== null && d.status !== "healthy") {
     power *= 2;
+    record("たたりめ: 威力 ×2（相手の状態異常）");
+  }
   if (scalesWithHp) {
     const hp = a.currentHp;
     const maxHp = attacker.stats.hp;
@@ -227,6 +244,7 @@ function calculateDamageCore(
         "HP-scaled moves require consistent, positive exact HP",
       );
     power = Math.max(1, Math.floor((150 * hp.value) / maxHp));
+    record(`HP依存威力: floor(150 × ${hp.value} / ${maxHp})、最低1 → ${power}`);
   }
   if (!singleStrike && (twoHits || variableHits) && context.critical !== false)
     return unsupported("Per-hit critical combinations are not supported");
@@ -308,6 +326,7 @@ function calculateDamageCore(
         })),
       },
       assumptions: [
+        ...corrections,
         "Single target in singles; no transformation or external effects",
         context.critical
           ? "Conditioned on a landed critical hit"
@@ -342,11 +361,19 @@ function calculateDamageCore(
       warnings: ["Not hardware-verified; do not exclude candidates"],
     };
   };
-  if (effectiveness === 0) return finish([0]);
-  if (constant)
+  if (effectiveness === 0) {
+    corrections.length = 0;
+    record("タイプ無効: ダメージ0。他のダメージ補正は適用しない");
+    return finish([0]);
+  }
+  if (constant) {
+    record(
+      "固定ダメージ: タイプ無効のみ判定し、能力・天候・急所・壁などの倍率は適用しない",
+    );
     return finish([
       constant[2] === "level" ? context.attacker.level : constant[2],
     ]);
+  }
   let lowHpBoost = false;
   if (
     a.abilityId !== null &&
@@ -369,8 +396,10 @@ function calculateDamageCore(
   }
   // Test the resolved power (including HP scaling), once per strike.
   // Fixed-damage moves returned above never receive a base-power modifier.
-  if (a.abilityId === "technician" && power <= 60)
+  if (a.abilityId === "technician" && power <= 60) {
     power = Math.max(1, round(power * 1.5));
+    record(`テクニシャン: 威力 ×1.5、五捨五超入 → ${power}`);
+  }
   const physical = move.category === "physical";
   // These moves change the raw stat and rank source, while attack modifiers,
   // burn, STAB and screens still belong to the user and damage category.
@@ -388,24 +417,45 @@ function calculateDamageCore(
     attackSource.stats[attackKey],
     context.critical ? Math.max(0, attackRank) : attackRank,
   );
+  record(
+    `攻撃参照: ${context.moveId === "foulplay" ? "相手" : "使用者"} ${attackKey}、ランク ${attackRank} → ${context.critical ? Math.max(0, attackRank) : attackRank}、適用後 ${attack}`,
+  );
   // Chain exact factors before rounding the attacking stat once.
   let attackModifier = 1;
-  if (d.abilityId === "thickfat" && ["fire", "ice"].includes(move.type))
+  if (d.abilityId === "thickfat" && ["fire", "ice"].includes(move.type)) {
     attackModifier *= 0.5;
-  if (lowHpBoost) attackModifier *= 1.5;
-  if (physical && ["hugepower", "purepower"].includes(a.abilityId ?? ""))
+    record("あついしぼう: 攻撃補正 ×0.5");
+  }
+  if (lowHpBoost) {
+    attackModifier *= 1.5;
+    record(`特性 ${a.abilityId}: HPが1/3以下、攻撃補正 ×1.5`);
+  }
+  if (physical && ["hugepower", "purepower"].includes(a.abilityId ?? "")) {
     attackModifier *= 2;
+    record(`特性 ${a.abilityId}: 攻撃補正 ×2`);
+  }
   const guts = a.abilityId === "guts" && a.status !== "healthy";
-  if (physical && guts) attackModifier *= 1.5;
+  if (physical && guts) {
+    attackModifier *= 1.5;
+    record("こんじょう: 攻撃補正 ×1.5、やけどによる半減なし");
+  }
   if (
     (physical && a.itemId === "choiceband") ||
     (!physical && a.itemId === "choicespecs")
-  )
+  ) {
     attackModifier *= 1.5;
+    record(`道具 ${a.itemId}: 攻撃補正 ×1.5`);
+  }
   attack = Math.max(1, round(attack * attackModifier));
+  record(
+    `攻撃補正: 特性 ${a.abilityId} / 相手特性 ${d.abilityId} / 道具 ${a.itemId ?? "なし"}、合成倍率 ×${attackModifier}、五捨五超入 → ${attack}`,
+  );
   let defense = stage(
     defender.stats[defenseKey],
     context.critical ? Math.min(0, defenseRank) : defenseRank,
+  );
+  record(
+    `防御参照: 相手 ${defenseKey}、ランク ${defenseRank} → ${context.critical ? Math.min(0, defenseRank) : defenseRank}、適用後 ${defense}`,
   );
   // Weather boosts the selected defending stat, even on critical hits.
   // Psyshock targets Defense, so it receives snow's boost but not sand's.
@@ -416,10 +466,15 @@ function calculateDamageCore(
     (context.weather === "snow" &&
       speciesD.types.includes("ice") &&
       defenseKey === "def")
-  )
+  ) {
     defense = Math.max(1, round(defense * 1.5));
+    record(`天候 ${context.weather}: 防御能力 ×1.5、五捨五超入 → ${defense}`);
+  }
   // Weather rounds before ability modifiers, including Fur Coat.
-  if (d.abilityId === "furcoat" && defenseKey === "def") defense *= 2;
+  if (d.abilityId === "furcoat" && defenseKey === "def") {
+    defense *= 2;
+    record(`ファーコート: 防御 ×2 → ${defense}`);
+  }
   let base =
     Math.floor(
       Math.floor(
@@ -428,12 +483,23 @@ function calculateDamageCore(
       ) / 50,
     ) + 2;
   if (move.type === "fire" || move.type === "water") {
-    if (context.weather === "sun")
+    if (context.weather === "sun") {
       base = round(base * (move.type === "fire" ? 1.5 : 0.5));
-    if (context.weather === "rain")
+      record(
+        `晴れ: 基礎ダメージ ×${move.type === "fire" ? 1.5 : 0.5}、五捨五超入 → ${base}`,
+      );
+    }
+    if (context.weather === "rain") {
       base = round(base * (move.type === "water" ? 1.5 : 0.5));
+      record(
+        `雨: 基礎ダメージ ×${move.type === "water" ? 1.5 : 0.5}、五捨五超入 → ${base}`,
+      );
+    }
   }
   if (context.critical) base = Math.floor(base * 1.5);
+  record(
+    `基礎ダメージ: 威力 ${power} / 攻撃 ${attack} / 防御 ${defense}、天候 ${context.weather}、急所 ${context.critical ? "×1.5" : "なし"}、適用後 ${base}`,
+  );
   const screen =
     context.defenderScreens.auroraVeil ||
     (physical
@@ -444,6 +510,12 @@ function calculateDamageCore(
   let finalModifier = screen && !context.critical ? 2048 : 4096;
   if (a.itemId === "lifeorb")
     finalModifier = Math.floor((finalModifier * 5324 + 2048) / 4096);
+  record(
+    `乱数: 85〜100の16通り / タイプ一致 ×${speciesA.types.includes(move.type) ? (a.abilityId === "adaptability" ? 2 : 1.5) : 1} / タイプ相性 ×${effectiveness}`,
+  );
+  record(
+    `やけど ×${physical && a.status === "brn" && !guts && !scalesWithStatus ? 0.5 : 1} / 壁 ${screen ? (context.critical ? "急所で無視" : "×0.5（重複なし）") : "なし"} / いのちのたま ${a.itemId === "lifeorb" ? "5324/4096" : "なし"}、最終合成倍率 ${finalModifier}/4096`,
+  );
   const rolls = Array.from({ length: 16 }, (_, index) => {
     let damage = Math.floor((base * (85 + index)) / 100);
     if (speciesA.types.includes(move.type))

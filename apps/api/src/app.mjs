@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { reconcileBattleRetirement } from "../../../packages/database/src/battle-retirement.mjs";
 import {
   PAYLOAD_BYTES,
   ResourceError,
@@ -11,6 +12,10 @@ import {
   uuidSchema,
 } from "../../../packages/domain/src/index.ts";
 import { productionMeta, speciesId } from "../../../packages/meta/src/index.ts";
+import {
+  CatalogError,
+  readCatalog,
+} from "../../../packages/storage/src/catalog.mjs";
 import {
   Snapshots,
   validateSyntheticMaster,
@@ -136,6 +141,67 @@ export function createApi(
     return JSON.parse(text);
   }
   app.get("/api/me", (c) => c.json({ id: c.get("owner") }));
+  for (const path of ["/api/catalog", "/api/catalog/:dataVersion"]) {
+    app.get(path, async (c) => {
+      try {
+        return c.json(
+          await readCatalog(c.env?.DATA, c.req.param("dataVersion") ?? null),
+        );
+      } catch (cause) {
+        const status = cause instanceof CatalogError ? cause.status : 503;
+        return error(
+          c,
+          status,
+          status === 400
+            ? "invalid_input"
+            : status === 404
+              ? "not_found"
+              : "unavailable",
+        );
+      }
+    });
+  }
+  async function assertTemporaryCreationAllowed(owner, battleId) {
+    try {
+      const battle = await resources.read(owner, battleId, true);
+      if (JSON.parse(battle.payload).status === "finished")
+        throw new ResourceError(409, "conflict");
+    } catch (cause) {
+      // Temporary-only battles remain supported without a long-term row.
+      if (!(cause instanceof ResourceError) || cause.status !== 404)
+        throw cause;
+    }
+  }
+  app.use("/api/temporary/:battleId/*", async (c, next) => {
+    if (!c.env?.TEMPORARY_DB) {
+      c.header("X-Temporary-Disabled", "true");
+      return error(c, 503, "unavailable");
+    }
+    if (c.env.TEMPORARY_DB === db) return error(c, 503, "unavailable");
+    const retired = await reconcileBattleRetirement(
+      db,
+      c.env.TEMPORARY_DB,
+      c.get("owner"),
+      uuidSchema.parse(c.req.param("battleId")),
+    );
+    c.set("battleRetired", retired);
+    await next();
+  });
+  app.use("/api/temporary/:battleId", async (c, next) => {
+    if (!c.env?.TEMPORARY_DB) {
+      c.header("X-Temporary-Disabled", "true");
+      return error(c, 503, "unavailable");
+    }
+    if (c.env.TEMPORARY_DB === db) return error(c, 503, "unavailable");
+    const retired = await reconcileBattleRetirement(
+      db,
+      c.env.TEMPORARY_DB,
+      c.get("owner"),
+      uuidSchema.parse(c.req.param("battleId")),
+    );
+    c.set("battleRetired", retired);
+    await next();
+  });
   // Approved read-only contract. Deliberately fail closed until source caching
   // and redistribution conditions have been reviewed; no raw/bulk endpoint.
   app.get("/api/meta", async (c) => {
@@ -226,13 +292,19 @@ export function createApi(
   app.post("/api/temporary/:battleId/sync", async (c) => {
     if (!c.env?.TEMPORARY_DB || c.env.TEMPORARY_DB === db)
       return error(c, 503, "unavailable");
+    const input = await body(c);
     return c.json(
       await syncTemporary(
         c.env.TEMPORARY_DB,
         c.get("owner"),
         c.req.param("battleId"),
-        await body(c),
+        input,
         now,
+        () =>
+          assertTemporaryCreationAllowed(
+            c.get("owner"),
+            c.req.param("battleId"),
+          ),
       ),
     );
   });
@@ -252,6 +324,9 @@ export function createApi(
         throw new TypeError();
       if (!c.env?.TEMPORARY_DB || c.env.TEMPORARY_DB === db)
         return error(c, 503, "unavailable");
+      if (operation === "create") {
+        await assertTemporaryCreationAllowed(c.get("owner"), battleId);
+      }
       const result = await new TemporaryBattles(
         c.env.TEMPORARY_DB,
         now,
@@ -285,6 +360,8 @@ export function createApi(
       c.env.TEMPORARY_DB,
       now,
     ).readEnvelope(c.get("owner"), battleId);
+    if (!envelope && c.get("battleRetired"))
+      c.header("X-Battle-Retired", "true");
     return envelope ? c.json(envelope) : error(c, 404, "not_found");
   });
   app.post("/api/temporary/:battleId/finish", async (c) => {
@@ -388,6 +465,36 @@ export function createApi(
   app.post("/api/resources", async (c) =>
     c.json(await resources.create(c.get("owner"), await body(c)), 201),
   );
+  app.get("/api/resources", async (c) =>
+    c.json(
+      await resources.list(
+        c.get("owner"),
+        c.req.query("kind") ?? null,
+        c.req.query("cursor") ?? null,
+      ),
+    ),
+  );
+  for (const operation of ["trash", "restore"]) {
+    app.post(`/api/resources/:id/${operation}`, async (c) =>
+      c.json(
+        await resources.lifecycle(
+          c.get("owner"),
+          c.req.param("id"),
+          operation,
+          await body(c),
+        ),
+      ),
+    );
+  }
+  app.get("/api/resources/:id/state", async (c) => {
+    const row = await resources.read(c.get("owner"), c.req.param("id"), true);
+    return c.json({
+      resourceId: row.id,
+      revision: row.revision,
+      payload: JSON.parse(row.payload),
+      deleted: row.deleted_at !== null,
+    });
+  });
   app.get("/api/resources/:id", async (c) => {
     const row = await resources.read(c.get("owner"), c.req.param("id"));
     return c.json({
@@ -413,9 +520,25 @@ export function createApi(
       ),
     );
   });
-  app.post("/api/sync", async (c) =>
-    c.json(await resources.mutate(c.get("owner"), await body(c))),
-  );
+  app.post("/api/sync", async (c) => {
+    const input = await body(c);
+    const result = await resources.mutate(c.get("owner"), input);
+    if (
+      input.payload?.kind === "battle" &&
+      input.payload.status === "finished" &&
+      config.temporaryStorageEnabled !== false &&
+      c.env?.TEMPORARY_DB
+    ) {
+      if (c.env.TEMPORARY_DB === db) return error(c, 503, "unavailable");
+      await reconcileBattleRetirement(
+        db,
+        c.env.TEMPORARY_DB,
+        c.get("owner"),
+        input.resourceId,
+      );
+    }
+    return c.json(result);
+  });
   app.notFound((c) => error(c, 404, "not_found"));
   return app;
 }
