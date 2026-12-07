@@ -6,6 +6,7 @@ import {
   hpCandidates,
   netLossCandidates,
 } from "./rounding.mjs";
+import "./presentation.test.mjs";
 
 const fixture = JSON.parse(
   readFileSync(
