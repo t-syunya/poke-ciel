@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
-import ts from "typescript";
 import { contextSchema } from "../../packages/domain/src/index";
 import build from "../fixtures/domain/build-v1.json";
+import { routeDomainModules } from "./helpers/domain-modules";
 
 test("観測HP・採用・信頼度は実outboxで再送しofflineで下書きを破棄する", async ({
   page,
@@ -649,21 +649,10 @@ test("新規一時情報の応答不明原本は再起動後も隔離し明示�
 test("期限情報のない端末一時情報は再送・更新許可を止め原本を保持する", async ({
   page,
 }) => {
-  const domain = ts.transpileModule(
-    readFileSync("packages/domain/src/index.ts", "utf8"),
-    {
-      compilerOptions: {
-        target: ts.ScriptTarget.ES2022,
-        module: ts.ModuleKind.ESNext,
-      },
-    },
-  ).outputText;
+  await routeDomainModules(page);
   const local = readFileSync("packages/sync/src/index.mjs", "utf8").replace(
     '"../../domain/src/index.ts"',
     '"/__test/domain.js"',
-  );
-  await page.route("**/__test/domain.js", (route) =>
-    route.fulfill({ contentType: "text/javascript", body: domain }),
   );
   await page.route("**/__test/sync.js", (route) =>
     route.fulfill({ contentType: "text/javascript", body: local }),
@@ -812,21 +801,10 @@ test("構築編集を端末に保存し通信断でも同じmutationを保持す
 test("IndexedDB saves state/outbox atomically and replaces only a current conflict", async ({
   page,
 }) => {
-  const domain = ts.transpileModule(
-    readFileSync("packages/domain/src/index.ts", "utf8"),
-    {
-      compilerOptions: {
-        target: ts.ScriptTarget.ES2022,
-        module: ts.ModuleKind.ESNext,
-      },
-    },
-  ).outputText;
+  await routeDomainModules(page);
   const local = readFileSync("packages/sync/src/index.mjs", "utf8").replace(
     '"../../domain/src/index.ts"',
     '"/__test/domain.js"',
-  );
-  await page.route("**/__test/domain.js", (route) =>
-    route.fulfill({ contentType: "text/javascript", body: domain }),
   );
   await page.route("**/__test/sync.js", (route) =>
     route.fulfill({ contentType: "text/javascript", body: local }),

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
-import ts from "typescript";
+import { routeDomainModules } from "./helpers/domain-modules";
 
 test("製品画面の一時情報は期限丁度で非表示となり再確認でも復活しない", async ({
   page,
@@ -110,22 +110,11 @@ test("製品画面は接続断で一時情報を隠し再接続だけでは再�
 test("一時cacheは実IDBで所有者を隔離し再照合失敗では原本を保持する", async ({
   page,
 }) => {
-  const domain = ts.transpileModule(
-    readFileSync("packages/domain/src/index.ts", "utf8"),
-    {
-      compilerOptions: {
-        target: ts.ScriptTarget.ES2022,
-        module: ts.ModuleKind.ESNext,
-      },
-    },
-  ).outputText;
+  await routeDomainModules(page);
   const local = readFileSync(
     "packages/sync/src/temporary-local.mjs",
     "utf8",
   ).replace('"../../domain/src/index.ts"', '"/__test/domain.js"');
-  await page.route("**/__test/domain.js", (route) =>
-    route.fulfill({ contentType: "text/javascript", body: domain }),
-  );
   await page.route("**/__test/temporary-rejections.mjs", (route) =>
     route.fulfill({
       contentType: "text/javascript",
