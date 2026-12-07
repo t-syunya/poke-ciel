@@ -25,7 +25,7 @@ test("only an unexpired Access token for the configured owner reaches the app", 
   mock.method(globalThis, "fetch", async () =>
     Response.json({ keys: [{ ...key, kid: "test", alg: "RS256" }] }),
   );
-  const send = async (claims) => {
+  const send = async (claims, path = "/") => {
     const header = Buffer.from(
       JSON.stringify({ alg: "RS256", kid: "test" }),
     ).toString("base64url");
@@ -37,7 +37,7 @@ test("only an unexpired Access token for the configured owner reaches the app", 
       new TextEncoder().encode(input),
     );
     return worker.fetch(
-      new Request("https://preview.example.test/", {
+      new Request(new URL(path, "https://preview.example.test"), {
         headers: {
           "Cf-Access-Jwt-Assertion": `${input}.${Buffer.from(signature).toString("base64url")}`,
         },
@@ -52,6 +52,9 @@ test("only an unexpired Access token for the configured owner reaches the app", 
     exp: Math.floor(Date.now() / 1000) + 60,
   };
   assert.equal((await send(claims)).status, 200);
+  const temporary = await send(claims, "/api/temporary/battles");
+  assert.equal(temporary.status, 503);
+  assert.equal(temporary.headers.get("X-Temporary-Disabled"), "true");
   for (const invalid of [
     { email: "other@example.test" },
     { aud: ["other"] },
@@ -65,5 +68,13 @@ test("only an unexpired Access token for the configured owner reaches the app", 
     (await worker.fetch(new Request("https://preview.example.test/"), env))
       .status,
     403,
+  );
+});
+
+test("the deployed preview rejects scheduled temporary cleanup", async () => {
+  const cron = "17 2 * * *";
+  await assert.rejects(
+    worker.scheduled({ cron }, { TEMPORARY_CLEANUP_CRON: cron }),
+    /temporary_media_unverified/,
   );
 });

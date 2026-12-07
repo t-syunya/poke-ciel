@@ -1,6 +1,6 @@
 import { verifyWithJwks } from "hono/jwt";
 import { createApi } from "../apps/api/src/app.mjs";
-import { createWorker } from "../apps/api/src/worker.mjs";
+import { createDeploymentWorker } from "../apps/api/src/worker.mjs";
 import { sha256 } from "../packages/storage/src/snapshots.mjs";
 import fixture from "../tests/fixtures/m04-catalog.json" with { type: "json" };
 
@@ -30,7 +30,7 @@ const catalog = {
   },
 };
 
-const app = createWorker((db, config) =>
+const app = createDeploymentWorker((db, config) =>
   createApi(db, config, {
     handler: () => new Response(null, { status: 404 }),
     api: { getSession: async () => ({ user: { id: owner } }) },
