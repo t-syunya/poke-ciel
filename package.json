@@ -15,7 +15,7 @@
     "build": "cd apps/web && node --run build",
     "test:e2e": "playwright test",
     "check:master": "node --test scripts/master/audit.test.mjs && node --test --experimental-test-coverage --test-coverage-include=scripts/master/{catalog,storage,update,sources}.mjs --test-coverage-include=packages/master/src/** --test-coverage-include=packages/storage/src/catalog.mjs --test-coverage-lines=85 scripts/master/catalog.test.mjs scripts/master/sources.test.mjs",
-    "check:hp": "node --test scripts/hp/rounding.test.mjs",
+    "check:hp": "node --test scripts/hp/rounding.test.mjs scripts/hp/presentation.test.mjs",
     "check": "node --run lint && node --run typecheck && node --run test && node --run check:storage && node --run check:sync && node --run check:domain && node --run check:master && node --run check:hp && node --run check:infra && node --run check:capacity && node --run check:automation && node --run build",
     "check:capacity": "node --test scripts/capacity/model.test.mjs",
     "check:automation": "node --test scripts/automation/gate.test.mjs scripts/deploy/deploy.test.mjs scripts/deploy/evidence.test.mjs scripts/deploy/terraform.test.mjs",

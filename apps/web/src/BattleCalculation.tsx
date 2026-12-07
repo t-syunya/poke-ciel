@@ -92,7 +92,7 @@ function Results({
       <table>
         <thead>
           <tr>
-            <th>攻撃側</th>
+            <th>方向</th>
             <th>技</th>
             <th>命中時</th>
             <th>ダメージ</th>
@@ -109,7 +109,7 @@ function Results({
                 : [];
             return (
               <tr key={`${row.side}-${row.moveId}-${row.critical}`}>
-                <td>{row.side === "own" ? "自分" : "相手"}</td>
+                <td>{row.side === "own" ? "与ダメージ" : "被ダメージ"}</td>
                 <td>
                   {master.moves.find((move) => move.id === row.moveId)
                     ?.nameJa ?? row.moveId}
@@ -250,13 +250,7 @@ function Comparison({
           相手の全習得技を展開（未対応技も表示）
         </label>
       </fieldset>
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
-          gap: "1rem",
-        }}
-      >
+      <div className="battle-comparisons">
         <Results
           targets={targets}
           title="実際の状態で計算"

@@ -38,6 +38,11 @@ import type {
 import { BattleCalculation, type BattleCatalog } from "./BattleCalculation";
 import { BattleColumns } from "./BattleColumns";
 import {
+  BattlefieldPreview,
+  OpponentMock,
+  PokemonFrame,
+} from "./BattlePresentation";
+import {
   type BattleLocal,
   type LocalBattle,
   openBattleLocal,
@@ -393,7 +398,7 @@ export function BattleSummary({
             side === "own" ? "保存した自分の構築" : "保存した相手の構築"
           }
         >
-          <h3>{side === "own" ? "自分" : "相手"}</h3>
+          <h3>{side === "own" ? "自分のパーティ" : "相手の判明情報・入力"}</h3>
           <ol>
             {battle[side].map((member, slot) => (
               <li key={member?.id ?? `empty-${slot}`}>
@@ -527,13 +532,23 @@ export function BattleEditorView({
             {(["own", "opponent"] as const).map((side) => (
               <section
                 key={side}
-                style={{ gridColumn: side === "own" ? 1 : 3, gridRow: 1 }}
+                className={side === "own" ? "battle-own" : "battle-known"}
                 aria-label={side === "own" ? "自分の6枠" : "相手の6枠"}
               >
-                <h3>{side === "own" ? "自分" : "相手"}</h3>
+                <h3>
+                  {side === "own" ? "自分のパーティ" : "相手の判明情報・入力"}
+                </h3>
                 {battle[side].map((member, slot) => (
                   <fieldset key={member?.id ?? `empty-${slot}`}>
                     <legend>枠{slot + 1}</legend>
+                    <PokemonFrame
+                      name={
+                        species.find((entry) => entry.id === member?.speciesId)
+                          ?.nameJa ??
+                        member?.speciesId ??
+                        "未知のポケモン"
+                      }
+                    />
                     {side === "opponent" && (
                       <CatalogChoice
                         label={`相手枠${slot + 1}`}
@@ -741,10 +756,12 @@ export function BattleEditorView({
               </section>
             ))}
             <section
-              style={{ gridColumn: 2, gridRow: 1 }}
+              className="battle-center"
               aria-label="実際と仮想の手動状態"
             >
-              <h3>実際</h3>
+              <h3>場・HP・技とダメージ</h3>
+              <BattlefieldPreview battle={battle} species={species} />
+              <h4>実際の手動状態</h4>
               {master && <BattleCalculation editor={editor} master={master} />}
               {battle.latest && (
                 <BattleStateFields
@@ -788,6 +805,7 @@ export function BattleEditorView({
                 />
               )}
             </section>
+            <OpponentMock />
           </BattleColumns>
           <fieldset>
             <legend>対戦終了</legend>
