@@ -5,7 +5,9 @@ import { sweepTemporary } from "../../../packages/storage/src/retention.mjs";
 import { createApi, MAX_IN_FLIGHT } from "./app.mjs";
 
 // Hono is constructed per request, so admission must also span those instances.
-export function createWorker(apiFactory = createApi) {
+// Internal offline composition only; never resolved from request/env settings.
+/** @param {Pick<ReturnType<typeof import("../../../packages/meta/src/runtime.ts").createLocalMetaRuntime> | ReturnType<typeof import("../../../packages/meta/src/durable-runtime.ts").createDurableMetaRuntime>, "scheduled" | "read" | "propagateBattle" | "battleMeta"> | null} localMeta */
+export function createWorker(apiFactory = createApi, localMeta = null) {
   let inFlight = 0;
   return {
     async scheduled(event, env) {
@@ -21,6 +23,14 @@ export function createWorker(apiFactory = createApi) {
           env.DATABASE_BACKUP_CRON === env.TEMPORARY_CLEANUP_CRON)
       )
         throw new Error("invalid_scheduled_route");
+      if (
+        localMeta &&
+        (env.DATABASE_BACKUP_CRON === "0 0 * * *" ||
+          env.TEMPORARY_CLEANUP_CRON === "0 0 * * *")
+      )
+        throw new Error("invalid_scheduled_route");
+      if (localMeta && event.cron === "0 0 * * *")
+        return localMeta.scheduled(event);
       if (env.DATABASE_BACKUP_CRON && event.cron === env.DATABASE_BACKUP_CRON)
         return runDatabaseBackup(env, event);
       if (
@@ -78,7 +88,15 @@ export function createWorker(apiFactory = createApi) {
             clientSecret: env.GOOGLE_CLIENT_SECRET,
           },
         };
-        return await apiFactory(env.DB, config).fetch(request, env, context);
+        return await apiFactory(
+          env.DB,
+          config,
+          undefined,
+          undefined,
+          localMeta ? (id) => localMeta.read(id) : undefined,
+          localMeta?.propagateBattle?.bind(localMeta),
+          localMeta?.battleMeta?.bind(localMeta),
+        ).fetch(request, env, context);
       } catch {
         return Response.json(
           {

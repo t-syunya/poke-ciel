@@ -7,6 +7,7 @@ import {
 } from "../../../packages/sync/src/session.mjs";
 import { AuthControls } from "./AuthControls";
 import { DiscardTemporaryPending } from "./DiscardTemporaryPending";
+import { MetaStatistics } from "./MetaStatistics";
 import { TemporaryInfo } from "./TemporaryInfo";
 
 export function SyncStatus({
@@ -89,6 +90,7 @@ export function SyncStatus({
   }, [onUpdateSafety]);
   return (
     <section aria-label="保存と同期">
+      <MetaStatistics authenticated={state.status === "ready"} />
       <AuthControls
         signedIn={state.status !== "signed_out"}
         onSignOut={() => {

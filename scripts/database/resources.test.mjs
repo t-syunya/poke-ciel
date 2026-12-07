@@ -48,6 +48,8 @@ test("deployment refuses temporary media before binding access regardless of sup
       "/api/temporary/battle/sync",
       "/api/temporary/battle/import",
       "/api/temporary/battle/retirement",
+      "/api/temporary/battle/meta",
+      "/api/temporary/battle/meta?speciesId=example&revision=1",
     ]) {
       for (const method of ["GET", "POST", "PUT", "DELETE"]) {
         const response = await worker.fetch(
