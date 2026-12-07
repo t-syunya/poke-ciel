@@ -4,6 +4,94 @@ import { individualSchema, partySchema } from "../../packages/domain/src/index";
 import raw from "../fixtures/domain/build-v1.json";
 import catalog from "../fixtures/m04-catalog.json";
 
+test("保存中も入力欄へ移動でき、直後のUndoと終了を順に実行する", async ({
+  page,
+}) => {
+  const { battle } = fixture();
+  // Delay the persistence receipt so each click overlaps the preceding save.
+  await page.addInitScript(() => {
+    const descriptor = Object.getOwnPropertyDescriptor(
+      IDBTransaction.prototype,
+      "oncomplete",
+    );
+    if (!descriptor?.set) throw new Error("Missing IDB completion setter");
+    Object.defineProperty(IDBTransaction.prototype, "oncomplete", {
+      ...descriptor,
+      set(callback: ((event: Event) => void) | null) {
+        descriptor.set?.call(
+          this,
+          callback &&
+            ((event: Event) => {
+              if (
+                this.db.name.startsWith("poke-ciel-battle-editor-v1:") &&
+                this.mode === "readwrite"
+              )
+                setTimeout(() => callback.call(this, event), 400);
+              else callback.call(this, event);
+            }),
+        );
+      },
+    });
+  });
+  await page.route("**/api/me", (route) =>
+    route.fulfill({ json: { id: "m05-input-click-e2e" } }),
+  );
+  await page.route("**/api/catalog**", (route) =>
+    route.fulfill({ status: 503, json: {} }),
+  );
+  await page.route(`**/api/resources/${battle.id}`, (route) =>
+    route.fulfill({
+      json: {
+        resourceId: battle.id,
+        revision: battle.revision,
+        payload: battle,
+      },
+    }),
+  );
+  await page.route(`**/api/resources/${battle.id}/lease`, (route) =>
+    route.fulfill({
+      json: { token: "10000000-0000-4000-8000-000000000002" },
+    }),
+  );
+  await page.route("**/api/sync", (route) => route.abort());
+  await page.goto("/");
+  const workspace = page.getByRole("region", {
+    name: "対戦ワークスペース",
+    exact: true,
+  });
+  await workspace.getByLabel("保存対戦ID", { exact: true }).fill(battle.id);
+  await workspace.getByRole("button", { name: "開く", exact: true }).click();
+  const max = workspace.getByLabel("最大HP", { exact: true });
+  const hp = workspace.getByLabel("正確HP", { exact: true });
+  const rank = workspace.getByLabel("atkランク", { exact: true });
+  await max.fill("100");
+  await hp.click();
+  await expect(hp).toBeFocused();
+  await hp.fill("75");
+  await rank.click();
+  await expect(rank).toBeFocused();
+  await rank.fill("2");
+  await workspace.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect(rank).toHaveValue("");
+  await expect(hp).toHaveValue("75");
+  await expect(max).toHaveValue("100");
+  await expect(
+    workspace.getByRole("button", { name: "端末保存を再試行", exact: true }),
+  ).toHaveCount(0);
+  await hp.fill("50");
+  await workspace
+    .getByRole("button", { name: "結果を保存して終了", exact: true })
+    .click();
+  await expect(workspace).toContainText("終了: unknown");
+  await expect(
+    workspace.getByRole("button", { name: "開く", exact: true }),
+  ).toBeEnabled();
+  await page.reload();
+  await workspace.getByLabel("保存対戦ID", { exact: true }).fill(battle.id);
+  await workspace.getByRole("button", { name: "開く", exact: true }).click();
+  await expect(workspace).toContainText("終了: unknown");
+});
+
 test("別タブで確定したHPを古い画面の定期同期が巻き戻さない", async ({
   page,
   context,

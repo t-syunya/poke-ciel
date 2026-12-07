@@ -201,6 +201,76 @@ test("deployment refuses temporary media before binding access regardless of sup
   }
 });
 
+test("deployment sync records battle finish without accessing temporary storage", async (t) => {
+  const f = fixture();
+  t.after(() => f.sqlite.close());
+  const start = battleResource();
+  await f.resources.create("owner", {
+    schemaVersion: 1,
+    revision: 0,
+    kind: "party",
+    id: start.partyId,
+    name: "test",
+    ...start.versions,
+    slots: Array(6).fill(null),
+  });
+  await f.resources.create("owner", start);
+  const lease = await f.resources.lease("owner", start.id);
+  const worker = createDeploymentWorker((db, config) =>
+    createApi(
+      db,
+      config,
+      { api: { getSession: async () => ({ user: { id: "owner" } }) } },
+      () => 1000,
+    ),
+  );
+  const mutationId = crypto.randomUUID();
+  const input = {
+    schemaVersion: 1,
+    resourceId: start.id,
+    baseRevision: 0,
+    mutationId,
+    leaseToken: lease.token,
+    payload: finishBattle(start, {
+      outcome: "unknown",
+      reason: "",
+      tags: [],
+      memo: "",
+      finishedAt: "2026-12-06T01:00:00.000Z",
+    }),
+  };
+  const env = {
+    DB: f.db,
+    ORIGIN: "https://example.test",
+    get TEMPORARY_DB() {
+      return assert.fail("deployment sync must not inspect temporary storage");
+    },
+  };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const response = await worker.fetch(
+      new Request("https://example.test/api/sync", {
+        method: "POST",
+        headers: { origin: env.ORIGIN, "content-type": "application/json" },
+        body: JSON.stringify(input),
+      }),
+      env,
+    );
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).revision, 1);
+  }
+  assert.equal(
+    JSON.parse((await f.resources.read("owner", start.id)).payload).status,
+    "finished",
+  );
+  const record = f.sqlite
+    .prepare(
+      "SELECT request, retirement_applied FROM resource_mutations WHERE mutation_id=?",
+    )
+    .get(mutationId);
+  assert.equal(JSON.parse(record.request).payload.status, "finished");
+  assert.equal(record.retirement_applied, 0);
+});
+
 test("deployment preserves long-term APIs, assets and maintenance for backup jobs", async () => {
   const worker = createDeploymentWorker(() => ({
     fetch: async () => new Response("long-term API"),

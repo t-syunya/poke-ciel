@@ -43,9 +43,13 @@ export function createWorker(apiFactory = createApi) {
       }
       let result;
       try {
+        const now = Date.now();
         result = await sweepTemporary(
           new TemporaryBattles(env.TEMPORARY_DB),
-          Date.now(),
+          now,
+          // Retirement uses at most 41 queries; one scan + eight CAS writes
+          // share the remaining nine. Tombstones preserve progress across runs.
+          { expiredAt: now, limit: 8 },
         );
       } catch (error) {
         failures.push(error);
@@ -131,7 +135,9 @@ function maintenance(env) {
 // yet. Local integration tests use createWorker/createApi directly; an env flag
 // or a claimed verification record cannot reopen this deployment boundary.
 export function createDeploymentWorker(apiFactory = createApi) {
-  const worker = createWorker(apiFactory);
+  const worker = createWorker((db, config) =>
+    apiFactory(db, { ...config, temporaryStorageEnabled: false }),
+  );
   return {
     async fetch(request, env, context) {
       const path = getPath(request);

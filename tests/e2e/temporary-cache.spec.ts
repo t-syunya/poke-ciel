@@ -139,6 +139,11 @@ test("一時cacheは実IDBで所有者を隔離し再照合失敗では原本を
   }
   for (const name of ["index", "session"]) {
     const body = readFileSync(`packages/sync/src/${name}.mjs`, "utf8")
+      .replaceAll('"../../domain/src/battle.ts"', '"/__test/domain/battle.ts"')
+      .replaceAll(
+        '"../../domain/src/battle-editor.ts"',
+        '"/__test/domain/battle-editor.ts"',
+      )
       .replaceAll('"../../domain/src/index.ts"', '"/__test/domain.js"')
       .replaceAll('"./index.mjs"', '"/__test/index.js"')
       .replaceAll('"./temporary-local.mjs"', '"/__test/temporary-local.js"');

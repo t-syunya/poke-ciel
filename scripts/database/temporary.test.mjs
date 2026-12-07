@@ -1416,6 +1416,118 @@ test("scheduled cleanup uses actual UTC time and the independent binding only", 
   }
 });
 
+test("scheduled retirement and cleanup share 50 queries and resume durable remaining work", async (t) => {
+  const permanent = fixture();
+  const temporary = fixture();
+  let queries = 0;
+  const budgeted = (db) => ({
+    prepare(query) {
+      const statement = db.prepare(query);
+      return {
+        bind(...args) {
+          const bound = statement.bind(...args);
+          return Object.fromEntries(
+            ["first", "all", "run"].map((method) => [
+              method,
+              async () => {
+                assert.ok(
+                  ++queries <= 50,
+                  "D1 invocation query limit exceeded",
+                );
+                return bound[method]();
+              },
+            ]),
+          );
+        },
+      };
+    },
+  });
+  try {
+    // Live rows sort first but must never starve the expired work.
+    temporary.insert("aaa-live", 2001);
+    temporary.insert("aaa-active", null);
+    for (let index = 0; index < 21; index++) {
+      const id = `battle-${String(index).padStart(2, "0")}`;
+      temporary.insert(id, null);
+      permanent.sql
+        .prepare(
+          "INSERT INTO resource_mutations(owner_id,resource_id,mutation_id,request,created_at) VALUES (?,?,?,?,?)",
+        )
+        .run(
+          "owner",
+          id,
+          id,
+          JSON.stringify({ payload: { kind: "battle", status: "finished" } }),
+          2000,
+        );
+    }
+    // Include an abandoned battle, which must use the same expiry predicate.
+    temporary.insert("abandoned", null);
+    temporary.sql
+      .prepare(
+        "UPDATE temporary_battles SET last_accepted_edit_at=0 WHERE id='abandoned'",
+      )
+      .run();
+    const now = 2000 + TEMPORARY_MS;
+    t.mock.method(Date, "now", () => now);
+    const env = {
+      DB: budgeted(permanent.db),
+      TEMPORARY_DB: budgeted(temporary.db),
+      TEMPORARY_CLEANUP_CRON: "*/5 * * * *",
+    };
+    for (const [expired, expectedQueries] of [
+      [8, 50],
+      [8, 50],
+      [5, 11],
+      [0, 2],
+    ]) {
+      queries = 0;
+      // Recreate the worker: continuation must survive process restarts.
+      assert.deepEqual(
+        await createWorker().scheduled(
+          { cron: env.TEMPORARY_CLEANUP_CRON },
+          env,
+        ),
+        { expired },
+      );
+      assert.equal(queries, expectedQueries);
+    }
+    assert.equal(
+      permanent.sql
+        .prepare(
+          "SELECT COUNT(*) AS n FROM resource_mutations WHERE retirement_applied=0",
+        )
+        .get().n,
+      0,
+    );
+    assert.equal(
+      temporary.sql
+        .prepare(
+          "SELECT COUNT(*) AS n FROM temporary_battles WHERE id LIKE 'battle-%' AND payload IS NOT NULL",
+        )
+        .get().n,
+      0,
+    );
+    assert.equal(
+      temporary.sql
+        .prepare(
+          "SELECT COUNT(*) AS n FROM temporary_battles WHERE id LIKE 'aaa-%' AND payload IS NOT NULL",
+        )
+        .get().n,
+      2,
+    );
+    t.mock.method(Date, "now", () => ABANDONED_MS + TEMPORARY_MS);
+    queries = 0;
+    assert.deepEqual(
+      await createWorker().scheduled({ cron: env.TEMPORARY_CLEANUP_CRON }, env),
+      { expired: 2 },
+    );
+  } finally {
+    permanent.sql.close();
+    temporary.sql.close();
+  }
+});
+
 test("scheduled cleanup erases expired payloads even when retirement handoff fails", async (t) => {
   const temporary = fixture();
   const failure = new Error("permanent database unavailable");

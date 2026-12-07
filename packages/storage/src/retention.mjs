@@ -64,10 +64,10 @@ export function mayRestoreTemporary(snapshot, authority, now) {
 // expire atomically verifies the supplied timestamps and removes every temporary
 // payload/reference for that record, retaining a payload-free tombstone. Failures
 // propagate so a scheduler retries; they must not be reported as physical erasure.
-export async function sweepTemporary(store, now) {
+export async function sweepTemporary(store, now, metadataOptions) {
   timestamp(now);
   let expired = 0;
-  for await (const record of store.listMetadata()) {
+  for await (const record of store.listMetadata(metadataOptions)) {
     const lifetime = temporaryLifetime(record, now);
     if (lifetime.expired) {
       const removed = await store.expire(record, lifetime, now);

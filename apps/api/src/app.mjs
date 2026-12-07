@@ -404,6 +404,7 @@ export function createApi(
     if (
       input.payload?.kind === "battle" &&
       input.payload.status === "finished" &&
+      config.temporaryStorageEnabled !== false &&
       c.env?.TEMPORARY_DB
     ) {
       if (c.env.TEMPORARY_DB === db) return error(c, 503, "unavailable");

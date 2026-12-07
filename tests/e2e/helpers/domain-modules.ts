@@ -11,7 +11,7 @@ export async function routeDomainModules(page: Page) {
       body: 'export * from "./domain/index.ts";',
     }),
   );
-  for (const name of ["index", "battle", "collection"]) {
+  for (const name of ["index", "battle", "battle-editor", "collection"]) {
     const body = ts.transpileModule(
       readFileSync(`packages/domain/src/${name}.ts`, "utf8"),
       {

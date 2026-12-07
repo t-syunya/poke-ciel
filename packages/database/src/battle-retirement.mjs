@@ -53,8 +53,8 @@ export async function reconcileBattleRetirement(db, temporary, owner, id) {
 }
 
 export async function reconcileBattleRetirements(db, temporary) {
-  // At most 41 queries, leaving room for physical erasure under the free
-  // invocation limit of 50. Completed rows are excluded by a partial index.
+  // At most 41 queries. The scheduled caller reserves nine for cleanup under
+  // the invocation limit of 50. Completed rows are excluded by a partial index.
   const page = await db
     .prepare(
       "SELECT owner_id,resource_id,mutation_id FROM resource_mutations WHERE retirement_applied=0 AND json_extract(request,'$.payload.kind')='battle' AND json_extract(request,'$.payload.status')='finished' ORDER BY created_at,owner_id,mutation_id LIMIT 10",

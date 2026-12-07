@@ -13,6 +13,8 @@ import {
   adoptBattleEditor,
   compareBattleState,
   createBattleEditor,
+  editBattle,
+  moveBattleHistory,
 } from "../../../packages/domain/src/battle-editor";
 import {
   individualSchema,
@@ -562,6 +564,72 @@ it("端末一覧の空結果と読取失敗を区別し、保存済み対戦を�
     ).toBe(true),
   );
   expect(hooks.values[1]).toEqual(saved);
+});
+
+it.each([
+  false,
+  true,
+])("保存中の操作を最新editorへ直列適用し、失敗時は入力を保持する (failure=%s)", async (failure) => {
+  const editor = initial();
+  const saved = { id: editor.battle.id, sequence: 3, editor };
+  let complete: () => void = () => {};
+  const receipt = new Promise<void>((resolve) => {
+    complete = resolve;
+  });
+  const save = vi.fn(async (id, sequence, next) => {
+    await receipt;
+    if (failure) throw new Error("Write failed");
+    return { id, sequence: sequence + 1, editor: next };
+  });
+  const render = () => {
+    hooks.cursor = 0;
+    return BattleWorkspace({
+      session: {} as SyncSession,
+      owner: "owner",
+      onEditing: vi.fn(),
+      onBattleState: vi.fn(),
+    });
+  };
+  render();
+  hooks.values[0] = { save };
+  hooks.values[1] = saved;
+  const view = () =>
+    elements(render()).find(
+      (e) => e.type === BattleEditorView,
+    ) as ReactElement<{
+      editor: typeof editor;
+      dispatch: (action: (value: typeof editor) => typeof editor) => void;
+    }>;
+  view().props.dispatch((value) =>
+    editBattle(
+      value,
+      setSelection(value.battle, "own", value.battle.own[0]?.id ?? "", {
+        status: "selected",
+        order: 1,
+      }),
+    ),
+  );
+  await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+  const manual = elements(render()).find(
+    (e) =>
+      e.type === "fieldset" &&
+      elements(e).some((child) => child.type === BattleEditorView),
+  );
+  expect(manual?.props.disabled).toBe(false);
+  view().props.dispatch((value) => moveBattleHistory(value, "undo"));
+  expect(save).toHaveBeenCalledTimes(1);
+  complete();
+  await vi.waitFor(() => {
+    if (failure) expect(button(render(), "端末保存を再試行")).toBeDefined();
+    else
+      expect(hooks.values[1]).toMatchObject({
+        sequence: 5,
+        editor: { battle: editor.battle },
+      });
+  });
+  expect(save).toHaveBeenCalledTimes(failure ? 1 : 2);
+  if (failure) expect(hooks.values[1]).toEqual(saved);
+  else expect(save.mock.calls[1]?.[1]).toBe(4);
 });
 
 it.each([

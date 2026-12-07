@@ -457,9 +457,11 @@ export function BattleEditorView({
   species,
   facts,
   master,
+  dispatch,
 }: {
   editor: BattleEditor;
   change: (editor: BattleEditor) => void;
+  dispatch?: (action: (editor: BattleEditor) => BattleEditor) => void;
   species: NamedEntry[];
   facts?: { moves: NamedEntry[]; abilities: NamedEntry[]; items: NamedEntry[] };
   master?: BattleCatalog;
@@ -470,9 +472,11 @@ export function BattleEditorView({
   const [reason, setReason] = useState("");
   const [memo, setMemo] = useState("");
   const [tags, setTags] = useState("");
-  const apply = (action: () => BattleEditor) => {
+  const apply = (action: (editor: BattleEditor) => BattleEditor) => {
     try {
-      change(action());
+      const next = action(editor);
+      if (dispatch) dispatch(action);
+      else change(next);
       setError("");
       return true;
     } catch {
@@ -480,7 +484,6 @@ export function BattleEditorView({
       return false;
     }
   };
-  const actual = (next: Battle) => editBattle(editor, next);
   return (
     <section aria-label="対戦編集">
       <p>
@@ -498,21 +501,25 @@ export function BattleEditorView({
           <button
             type="button"
             disabled={!editor.undo.length}
-            onClick={() => apply(() => moveBattleHistory(editor, "undo"))}
+            onClick={() => apply((editor) => moveBattleHistory(editor, "undo"))}
           >
             Undo
           </button>
           <button
             type="button"
             disabled={!editor.redo.length}
-            onClick={() => apply(() => moveBattleHistory(editor, "redo"))}
+            onClick={() => apply((editor) => moveBattleHistory(editor, "redo"))}
           >
             Redo
           </button>
           <button
             type="button"
             disabled={battle.status === "active"}
-            onClick={() => apply(() => actual(activateBattle(battle)))}
+            onClick={() =>
+              apply((editor) =>
+                editBattle(editor, activateBattle(editor.battle)),
+              )
+            }
           >
             対戦開始
           </button>
@@ -536,13 +543,15 @@ export function BattleEditorView({
                         keyboardSearch
                         onChange={(id) => {
                           if ((member?.speciesId ?? "") === id) return;
-                          apply(() =>
-                            actual(
+                          const pokemonId = crypto.randomUUID();
+                          apply((editor) =>
+                            editBattle(
+                              editor,
                               setOpponent(
-                                battle,
+                                editor.battle,
                                 slot,
                                 id || null,
-                                crypto.randomUUID(),
+                                pokemonId,
                               ),
                             ),
                           );
@@ -554,11 +563,16 @@ export function BattleEditorView({
                         <button
                           type="button"
                           onClick={() =>
-                            apply(() => {
-                              const latest = structuredClone(battle.latest);
+                            apply((editor) => {
+                              const latest = structuredClone(
+                                editor.battle.latest,
+                              );
                               if (!latest) throw new Error("Finished");
                               latest.activeSlots[side] = [member.id];
-                              return actual(setLatestState(battle, latest));
+                              return editBattle(
+                                editor,
+                                setLatestState(editor.battle, latest),
+                              );
                             })
                           }
                         >
@@ -570,17 +584,19 @@ export function BattleEditorView({
                           選出
                           <select
                             value={member.selection.status}
-                            onChange={(e) =>
-                              apply(() =>
-                                actual(
-                                  setSelection(battle, side, member.id, {
-                                    status: e.target
-                                      .value as typeof member.selection.status,
+                            onChange={(e) => {
+                              const value = e.target.value;
+                              apply((editor) =>
+                                editBattle(
+                                  editor,
+                                  setSelection(editor.battle, side, member.id, {
+                                    status:
+                                      value as typeof member.selection.status,
                                     order: null,
                                   }),
                                 ),
-                              )
-                            }
+                              );
+                            }}
                           >
                             <option value="unknown">不明</option>
                             <option value="selected">選出</option>
@@ -592,18 +608,18 @@ export function BattleEditorView({
                           <select
                             disabled={member.selection.status !== "selected"}
                             value={member.selection.order ?? ""}
-                            onChange={(e) =>
-                              apply(() =>
-                                actual(
-                                  setSelection(battle, side, member.id, {
+                            onChange={(e) => {
+                              const value = e.target.value;
+                              apply((editor) =>
+                                editBattle(
+                                  editor,
+                                  setSelection(editor.battle, side, member.id, {
                                     ...member.selection,
-                                    order: e.target.value
-                                      ? Number(e.target.value)
-                                      : null,
+                                    order: value ? Number(value) : null,
                                   }),
                                 ),
-                              )
-                            }
+                              );
+                            }}
                           >
                             <option value="">未指定</option>
                             {[1, 2, 3].map((n) => (
@@ -624,12 +640,13 @@ export function BattleEditorView({
                                 value={member.revealed.moves[index] ?? ""}
                                 empty="不明"
                                 onChange={(value) =>
-                                  apply(() => {
+                                  apply((editor) => {
                                     const moves = [...member.revealed.moves];
                                     moves[index] =
                                       value as (typeof moves)[number];
-                                    return actual(
-                                      revealBattleInfo(battle, {
+                                    return editBattle(
+                                      editor,
+                                      revealBattleInfo(editor.battle, {
                                         ...member.revealed,
                                         moves: moves.filter(Boolean),
                                       }),
@@ -644,9 +661,10 @@ export function BattleEditorView({
                               value={member.revealed.abilityId ?? ""}
                               empty="不明"
                               onChange={(value) =>
-                                apply(() =>
-                                  actual(
-                                    revealBattleInfo(battle, {
+                                apply((editor) =>
+                                  editBattle(
+                                    editor,
+                                    revealBattleInfo(editor.battle, {
                                       ...member.revealed,
                                       abilityId: (value ||
                                         null) as typeof member.revealed.abilityId,
@@ -669,9 +687,10 @@ export function BattleEditorView({
                                   : "不明"
                               }
                               onChange={(value) =>
-                                apply(() =>
-                                  actual(
-                                    revealBattleInfo(battle, {
+                                apply((editor) =>
+                                  editBattle(
+                                    editor,
+                                    revealBattleInfo(editor.battle, {
                                       ...member.revealed,
                                       itemId: value
                                         ? (value as typeof member.speciesId)
@@ -684,9 +703,10 @@ export function BattleEditorView({
                             <button
                               type="button"
                               onClick={() =>
-                                apply(() =>
-                                  actual(
-                                    revealBattleInfo(battle, {
+                                apply((editor) =>
+                                  editBattle(
+                                    editor,
+                                    revealBattleInfo(editor.battle, {
                                       ...member.revealed,
                                       itemId: null,
                                     }),
@@ -699,9 +719,10 @@ export function BattleEditorView({
                             <button
                               type="button"
                               onClick={() =>
-                                apply(() =>
-                                  actual(
-                                    revealBattleInfo(battle, {
+                                apply((editor) =>
+                                  editBattle(
+                                    editor,
+                                    revealBattleInfo(editor.battle, {
                                       ...member.revealed,
                                       itemId: { kind: "unknown" },
                                     }),
@@ -730,7 +751,9 @@ export function BattleEditorView({
                   state={battle.latest}
                   {...(facts ? { facts } : {})}
                   change={(state) =>
-                    apply(() => actual(setLatestState(battle, state)))
+                    apply((editor) =>
+                      editBattle(editor, setLatestState(editor.battle, state)),
+                    )
                   }
                 />
               )}
@@ -739,7 +762,9 @@ export function BattleEditorView({
               <button
                 type="button"
                 onClick={() =>
-                  apply(() => compareBattleState(editor, battle.latest))
+                  apply((editor) =>
+                    compareBattleState(editor, editor.battle.latest),
+                  )
                 }
               >
                 実際から仮想を作成
@@ -747,7 +772,9 @@ export function BattleEditorView({
               <button
                 type="button"
                 disabled={!editor.virtual}
-                onClick={() => apply(() => compareBattleState(editor, null))}
+                onClick={() =>
+                  apply((editor) => compareBattleState(editor, null))
+                }
               >
                 仮想を閉じる
               </button>
@@ -756,7 +783,7 @@ export function BattleEditorView({
                   state={editor.virtual}
                   {...(facts ? { facts } : {})}
                   change={(state) =>
-                    apply(() => compareBattleState(editor, state))
+                    apply((editor) => compareBattleState(editor, state))
                   }
                 />
               )}
@@ -799,9 +826,10 @@ export function BattleEditorView({
             <button
               type="button"
               onClick={() =>
-                apply(() =>
-                  actual(
-                    finishBattle(battle, {
+                apply((editor) =>
+                  editBattle(
+                    editor,
+                    finishBattle(editor.battle, {
                       outcome,
                       reason,
                       memo,
@@ -865,6 +893,14 @@ export function BattleWorkspace({
   const [listedLocalBattles, setListedLocalBattles] = useState(false);
   const generation = useRef(0);
   const locked = useRef(false);
+  const editQueue = useRef<Promise<void>>(Promise.resolve());
+  const latestSaved = useRef(saved);
+  latestSaved.current = saved;
+  const [savingEdits, setSavingEdits] = useState(false);
+  const pendingEdits = useRef(0);
+  const editFailed = useRef(false);
+  const displayedEditor = useRef<BattleEditor | null>(null);
+  displayedEditor.current = candidate ?? saved?.editor ?? null;
   const pendingStart = useRef<{ id: string; complete: () => void } | null>(
     null,
   );
@@ -968,7 +1004,7 @@ export function BattleWorkspace({
     if (adoption && expected === null) throw new Error("Saved battle required");
     // Adoption retries must repeat the reviewed session operation, including
     // outbox resolution, rather than enter the ordinary editor save path.
-    if (!adoption) setCandidate(editor);
+    if (!adoption && pendingEdits.current === 0) setCandidate(editor);
     let row: LocalBattle;
     try {
       row = adoption
@@ -991,11 +1027,49 @@ export function BattleWorkspace({
       pendingStart.current.complete();
       pendingStart.current = null;
     }
+    latestSaved.current = row;
     setSaved(row);
-    setCandidate(null);
+    if (pendingEdits.current === 0) setCandidate(null);
     setLocalConflict(false);
     setLocalReview(null);
     setMessage("端末に保存しました。");
+  }
+  function dispatchEdit(action: (editor: BattleEditor) => BattleEditor) {
+    const token = generation.current;
+    const id = latestSaved.current?.id;
+    if (!id || (locked.current && pendingEdits.current === 0)) return;
+    if (pendingEdits.current === 0) editFailed.current = false;
+    if (!displayedEditor.current || editFailed.current) return;
+    // Keep the optimistic view stable while durable writes run in order.
+    const next = action(displayedEditor.current);
+    displayedEditor.current = next;
+    setCandidate(next);
+    pendingEdits.current++;
+    setSavingEdits(true);
+    editQueue.current = editQueue.current
+      .then(async () => {
+        const row = latestSaved.current;
+        if (
+          generation.current !== token ||
+          !row ||
+          row.id !== id ||
+          editFailed.current
+        )
+          return;
+        let success = false;
+        await perform(async (active) => {
+          await save(action(row.editor), active, row.sequence);
+          success = true;
+        });
+        if (!success) editFailed.current = true;
+      })
+      .finally(() => {
+        pendingEdits.current--;
+        if (generation.current === token && pendingEdits.current === 0) {
+          setSavingEdits(false);
+          if (!editFailed.current) setCandidate(null);
+        }
+      });
   }
   const conflictActions =
     saved && review
@@ -1456,7 +1530,12 @@ export function BattleWorkspace({
         </button>
       )}
       {(candidate ?? saved?.editor) && (
-        <fieldset disabled={busy || candidate !== null || !!saved?.recoveredAs}>
+        <fieldset
+          disabled={
+            (!savingEdits && (busy || candidate !== null)) ||
+            !!saved?.recoveredAs
+          }
+        >
           <legend>手動操作</legend>
           <BattleEditorView
             key={(candidate ?? saved?.editor)?.battle.id}
@@ -1464,7 +1543,8 @@ export function BattleWorkspace({
             species={species}
             {...(master ? { master } : {})}
             {...(facts ? { facts } : {})}
-            change={(editor) => void perform((active) => save(editor, active))}
+            change={(editor) => dispatchEdit(() => editor)}
+            dispatch={dispatchEdit}
           />
         </fieldset>
       )}
