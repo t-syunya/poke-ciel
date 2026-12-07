@@ -85,17 +85,55 @@ export function packInference(value: unknown): string {
   );
 }
 
+// Bound allocations before JSON.parse creates containers. Skip string contents
+// (including escaped quotes); JSON.parse remains responsible for syntax checks.
+// Maximum generated results (4096 candidates) need about 205000 references.
+const MAX_STRUCTURE = 524_288;
+const MAX_NODES = 32_768;
+const MAX_REFERENCES = 262_144;
+
+function checkStructure(text: string): void {
+  let depth = 0;
+  let tokens = 0;
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (inString) {
+      if (char === "\\") i++;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') inString = true;
+    if (char === "[" || char === "{") {
+      if (++depth > 64) throw new TypeError("Inference structure too deep");
+    } else if (char === "]" || char === "}") depth--;
+    else if (char !== "," && char !== ":" && char !== '"') continue;
+    if (++tokens > MAX_STRUCTURE)
+      throw new TypeError("Inference structure too large");
+  }
+}
+
 export function unpackInference(value: string): unknown {
   if (value.length > TEMPORARY_BYTES)
     throw new TypeError("Inference cache too large");
-  const packed = JSON.parse(
-    value.startsWith("lzw1:") ? decompress(value) : value,
-  );
+  const text = value.startsWith("lzw1:") ? decompress(value) : value;
+  checkStructure(text);
+  const packed = JSON.parse(text);
   if (
+    packed === null ||
     packed.format !== "inference-dictionary-v1" ||
     !Array.isArray(packed.nodes)
   )
     throw new TypeError("Invalid inference cache");
+  if (packed.nodes.length > MAX_NODES)
+    throw new TypeError("Too many inference nodes");
+  // Check the total before allocating decoded containers.
+  let references = 0;
+  for (const node of packed.nodes) {
+    if (Array.isArray(node)) references += Math.max(0, node.length - 1);
+    if (references > MAX_REFERENCES)
+      throw new TypeError("Too many inference references");
+  }
   const nodes: unknown[] = [];
   const sizes: number[] = [];
   for (const node of packed.nodes) {
@@ -114,8 +152,11 @@ export function unpackInference(value: string): unknown {
     };
     let decoded: unknown;
     if (Array.isArray(node)) {
-      if (node[0] === 0) decoded = node.slice(1).map(ref);
-      else if (node[0] === 1 && node.length % 2 === 1) {
+      if (node[0] === 0) {
+        const items: unknown[] = [];
+        for (let i = 1; i < node.length; i++) items.push(ref(node[i]));
+        decoded = items;
+      } else if (node[0] === 1 && node.length % 2 === 1) {
         const entries: [string, unknown][] = [];
         for (let i = 1; i < node.length; i += 2) {
           const key = ref(node[i]);

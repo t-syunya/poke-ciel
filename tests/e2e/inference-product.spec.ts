@@ -156,11 +156,11 @@ test("推定Workerの結果を観測と保存し再読込でき、期限一致�
   const comparison = view.getByRole("region", { name: "推定候補の計算比較" });
   for (const mode of ["most-likely", "likely", "all", "specified"]) {
     await comparison
-      .getByLabel("計算モード", { exact: true })
+      .getByRole("combobox", { name: "計算モード", exact: true })
       .selectOption(mode);
     if (mode === "specified")
       await comparison
-        .getByLabel("指定候補", { exact: true })
+        .getByRole("combobox", { name: "指定候補", exact: true })
         .selectOption({ index: 1 });
     await comparison
       .getByRole("button", { name: "選択したモードを計算入力に適用" })

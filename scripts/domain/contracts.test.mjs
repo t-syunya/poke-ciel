@@ -889,6 +889,58 @@ test("compressed inference near both limits avoids excessive additional RSS", (t
   assert.throws(() => unpackInference(compressed(16_777_216)), /Expanded/);
 });
 
+test("compressed inference rejects millions of references within memory limits", (t) => {
+  const packed = packInference(Array(4_000_000).fill(null));
+  assert.ok(packed.length < TEMPORARY_BYTES);
+  const child = spawnSync(
+    process.execPath,
+    [
+      "--experimental-strip-types",
+      "--max-old-space-size=48",
+      "--input-type=module",
+      "-e",
+      `import assert from "node:assert/strict";
+       import { readFileSync } from "node:fs";
+       import { unpackInference } from "./packages/domain/src/inference-cache.ts";
+       const input = readFileSync(0, "utf8");
+       const baseline = process.resourceUsage().maxRSS;
+       assert.throws(() => unpackInference(input), /Inference structure too large/);
+       console.log(process.resourceUsage().maxRSS - baseline);`,
+    ],
+    { input: packed, encoding: "utf8" },
+  );
+  assert.equal(child.status, 0, child.stderr);
+  assert.ok(Number(child.stdout.trim()) < 128 * 1024, child.stdout);
+  t.diagnostic(`Additional peak RSS: ${child.stdout.trim()} KiB`);
+});
+
+test("inference structure, node and total reference budgets are bounded", () => {
+  const dictionary = (nodes) =>
+    JSON.stringify({
+      format: "inference-dictionary-v1",
+      nodes,
+      root: nodes.length - 1,
+    });
+  assert.equal(unpackInference(dictionary(Array(32_768).fill(null))), null);
+  assert.throws(
+    () => unpackInference(dictionary(Array(32_769).fill(null))),
+    /Too many inference nodes/,
+  );
+  const refs = [0, ...Array(131_072).fill(0)];
+  assert.equal(unpackInference(dictionary([null, refs, refs])).length, 131_072);
+  assert.throws(
+    () => unpackInference(dictionary([null, refs, [...refs, 0]])),
+    /Too many inference references/,
+  );
+  assert.throws(() => unpackInference("[".repeat(65)), /structure too deep/);
+  assert.throws(
+    () => unpackInference(`[${",".repeat(524_288)}]`),
+    /structure too large/,
+  );
+  const escaped = '"\\\\\\"[],:{}';
+  assert.equal(unpackInference(packInference(escaped)), escaped);
+});
+
 test("inference dictionary rejects malformed, cyclic and oversized expansions", () => {
   const value = {
     unicode: "日本語",

@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { TEMPORARY_BYTES } from "../../packages/domain/src/temporary-limits";
 import build from "../fixtures/domain/build-v1.json";
 
 for (const scenario of [
@@ -440,7 +441,7 @@ for (const [kind, outcome] of (["observation", "inference"] as const).flatMap(
     if (kind === "inference") {
       const oversized = JSON.stringify({
         ...payload,
-        observationHash: "x".repeat(300_000),
+        observationHash: "x".repeat(TEMPORARY_BYTES),
       });
       await draft.fill(oversized);
       await page

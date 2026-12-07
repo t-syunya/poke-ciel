@@ -2165,7 +2165,7 @@ test("temporary API enforces the durable long-term finish on reads and both edit
     now = 3000;
     const request = (path = "", body) =>
       app.request(
-        "https://example.test/api/temporary/" + id + path,
+        `https://example.test/api/temporary/${id}${path}`,
         body
           ? {
               method: "POST",
