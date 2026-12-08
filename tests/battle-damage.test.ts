@@ -1,5 +1,10 @@
 import { createHash } from "node:crypto";
 import { expect, it, vi } from "vitest";
+import { createBattleCalculationRunner } from "../apps/web/src/battleCalculationModel";
+import {
+  inferenceCalculations,
+  inferenceCalculationVersions,
+} from "../apps/web/src/inferenceCalculationModel";
 import { runMatchupBatch } from "../packages/battle-engine/src/batch-runtime";
 import { mixDamageDistribution } from "../packages/battle-engine/src/distribution";
 import { createEngineRegistry } from "../packages/battle-engine/src/engine-registry";
@@ -16,6 +21,7 @@ import { calculateMoveDistribution } from "../packages/battle-engine/src/move-di
 import { bindPinnedEngine } from "../packages/battle-engine/src/pinned-engine";
 import * as statCalculation from "../packages/battle-engine/src/stats";
 import { calculateUnconditionalDamage } from "../packages/battle-engine/src/unconditional-damage";
+import { startMatchupWorker } from "../packages/battle-engine/src/worker-browser";
 import { installCalculationWorker } from "../packages/battle-engine/src/worker-install";
 import { calculateDamage as calculateV1Damage } from "../packages/battle-engine/versions/v1/battle-engine/src/damage";
 import {
@@ -23,7 +29,10 @@ import {
   calculationResultSchema,
   canExclude,
   contextSchema,
+  observationSchema,
   showdownIdSchema,
+  type WorkerResponse,
+  workerResponseSchema,
 } from "../packages/domain/src/index";
 import fixture from "./fixtures/calc-spike.json";
 import rawBuild from "./fixtures/domain/build-v1.json";
@@ -824,6 +833,179 @@ const context = (): Context =>
     defenderScreens: { reflect: false, lightScreen: false, auroraVeil: false },
     critical: false,
   });
+
+it("runs integer-HP inference and all four comparison modes through the real calculation engine", async () => {
+  const now = Date.now();
+  const c = context();
+  c.versions.engineVersion = "m02-v2";
+  c.defender.id = contextSchema.parse({
+    ...c,
+    defender: { ...c.defender, id: "00000000-0000-4000-8000-000000000002" },
+  }).defender.id;
+  const inferenceVersions = {
+    ...c.versions,
+    inferenceVersion: "m07-v1",
+    metaVersion: null,
+  };
+  const source = observationSchema.parse({
+    schemaVersion: 1,
+    revision: 0,
+    id: "00000000-0000-4000-8000-000000000101",
+    battleId: "00000000-0000-4000-8000-000000000080",
+    targetPokemonId: c.defender.id,
+    eventId: "00000000-0000-4000-8000-000000000201",
+    type: "damage",
+    payload: {
+      before: { kind: "exact", value: 200, full: null, fainted: null },
+      after: { kind: "exact", value: 180, full: null, fainted: null },
+    },
+    context: c,
+    reliability: "verified",
+    enabled: true,
+    expiresAt: new Date(now + 60_000).toISOString(),
+  });
+  const scope: {
+    onmessage: ((event: MessageEvent) => void) | null;
+    postMessage: (value: unknown) => void;
+  } = { onmessage: null, postMessage: () => {} };
+  const output: unknown[] = [];
+  let finish: (value: WorkerResponse) => void = () => {};
+  const completed = new Promise<WorkerResponse>((resolve) => {
+    finish = resolve;
+  });
+  scope.postMessage = (value) => {
+    output.push(value);
+    if (
+      value &&
+      typeof value === "object" &&
+      "kind" in value &&
+      (value.kind === "result" || value.kind === "error")
+    )
+      finish(workerResponseSchema.parse(value));
+  };
+  vi.stubGlobal("self", scope);
+  try {
+    await import("../packages/inference/src/worker-entry");
+    scope.onmessage?.(
+      new MessageEvent("message", {
+        data: {
+          kind: "initialize-inference",
+          versions: inferenceVersions,
+          master,
+          pool: [{ build: c.defender, usage: null, stage: "unlisted" }],
+          expiresAt: now + 60_000,
+        },
+      }),
+    );
+    expect(output[0]).toEqual({
+      kind: "inference-ready",
+      versions: inferenceVersions,
+    });
+    scope.onmessage?.(
+      new MessageEvent("message", {
+        data: {
+          protocolVersion: 1,
+          requestId: "00000000-0000-4000-8000-000000000090",
+          revision: 0,
+          versions: inferenceVersions,
+          kind: "infer",
+          payload: {
+            targetPokemonId: c.defender.id,
+            speciesId: c.defender.speciesId,
+            observations: [source],
+            revealedInfo: {
+              schemaVersion: 1,
+              revision: 0,
+              pokemonId: c.defender.id,
+              moves: [],
+              abilityId: null,
+              itemId: { kind: "unknown" },
+            },
+          },
+        },
+      }),
+    );
+    const response = await completed;
+    expect(response.kind).toBe("result");
+    if (response.kind !== "result" || !("candidates" in response.payload))
+      throw new Error("Inference failed");
+    const result = response.payload;
+    expect(result.candidates).toHaveLength(1);
+    expect(result.evidence?.[0]?.reason).toBe("unverified-calculation");
+    const envelope = {
+      schemaVersion: 1 as const,
+      battleId: source.battleId,
+      ownerId: "owner",
+      revision: 0,
+      lastAcceptedEditAt: now,
+      finishedAt: null,
+      deletedAt: null,
+      payload: source,
+    };
+    for (const mode of ["most-likely", "likely", "all", "specified"] as const) {
+      const rows = inferenceCalculations(
+        envelope,
+        result,
+        mode,
+        c.defender.id,
+        Date.now(),
+      );
+      let published: unknown;
+      const runner = createBattleCalculationRunner(
+        () => {
+          const events = new EventTarget();
+          let receive: (event: MessageEvent) => void = () => {};
+          let closed = false;
+          installCalculationWorker({
+            addEventListener: (_type, listener) => {
+              receive = listener;
+            },
+            postMessage: (data) =>
+              queueMicrotask(() => {
+                if (!closed)
+                  events.dispatchEvent(new MessageEvent("message", { data }));
+              }),
+            close: () => {
+              closed = true;
+            },
+          });
+          const worker = {
+            postMessage: (data: unknown) =>
+              queueMicrotask(() => {
+                if (!closed) receive(new MessageEvent("message", { data }));
+              }),
+            addEventListener: events.addEventListener.bind(events),
+            removeEventListener: events.removeEventListener.bind(events),
+            terminate: () => {
+              closed = true;
+            },
+          };
+          return startMatchupWorker(
+            master,
+            inferenceCalculationVersions(result),
+            () => {},
+            () => worker as unknown as Worker,
+            { distribution: "conditional" },
+          );
+        },
+        (results, failed) => {
+          if (results || failed) published = { results, failed };
+        },
+      );
+      try {
+        await runner.run(rows);
+        expect(published).toMatchObject({
+          failed: false,
+          results: [{ status: "partial" }],
+        });
+      } finally {
+        runner.cancel();
+      }
+    }
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 it("selects exact local historical code and preserves registrations across mutation", async () => {
   const masterJson = JSON.stringify(master);
@@ -2434,6 +2616,7 @@ it("mixes ordinary variable hit counts after per-strike rounding", () => {
         return Math.max(1, Math.ceil(damage / 2 - 0.5));
       };
       const expected = new Map<number, number>();
+      const singleRolls = Array.from({ length: 16 }, (_, i) => single(85 + i));
       // Enumerate every ordered roll sequence, independently of production convolution.
       for (const [hits, weight] of [
         [2, 0.35],
@@ -2447,8 +2630,8 @@ it("mixes ordinary variable hit counts after per-strike rounding", () => {
             counts.set(total, (counts.get(total) ?? 0) + 1);
             return;
           }
-          for (let roll = 85; roll <= 100; roll++)
-            visit(remaining - 1, total + single(roll));
+          for (const damage of singleRolls)
+            visit(remaining - 1, total + damage);
         };
         visit(hits, 0);
         for (const [damage, count] of counts)

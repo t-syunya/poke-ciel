@@ -1,5 +1,5 @@
-import { pokemonStateSchema } from "../../domain/src/index";
-import { calculateStats, type StatMaster } from "./stats";
+import { pokemonStateSchema } from "../../domain/src/index.ts";
+import { calculateStats, type StatMaster } from "./stats.ts";
 
 export type SpeedField = {
   weather: "none" | "sun" | "rain" | "sandstorm" | "snow" | null;

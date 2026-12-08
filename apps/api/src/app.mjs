@@ -11,6 +11,7 @@ import {
   temporaryEnvelopeSchema,
   uuidSchema,
 } from "../../../packages/domain/src/index.ts";
+import { TEMPORARY_BYTES } from "../../../packages/domain/src/temporary-limits.ts";
 import { productionMeta, speciesId } from "../../../packages/meta/src/index.ts";
 import {
   CatalogError,
@@ -100,7 +101,12 @@ export function createApi(
       const { done, value } = await reader.read();
       if (done) break;
       length += value.byteLength;
-      if (length > PAYLOAD_BYTES) {
+      if (
+        length >
+        (c.req.path.startsWith("/api/temporary/")
+          ? TEMPORARY_BYTES
+          : PAYLOAD_BYTES)
+      ) {
         await reader.cancel();
         throw new TypeError();
       }

@@ -437,6 +437,125 @@ it("観測下書きの文脈を表示破棄前に検査し、修正と入力固�
   expect(original).toEqual(snapshot);
 });
 
+it("観測編集は関連付けた推定を破棄し原本を変更しない", () => {
+  const original = observationEnvelope().payload;
+  if (!original || !("eventId" in original)) throw new Error("fixture");
+  const savedInference = {
+    source: JSON.stringify(original),
+    revealedInfo: newRevealedInfo(original.targetPokemonId),
+    result: {
+      schemaVersion: 1 as const,
+      revision: 0,
+      targetPokemonId: original.targetPokemonId,
+      candidates: [],
+      weightMeaning: "approximate" as const,
+      contradictions: [],
+      observationIds: [original.id],
+      observationHash: "synthetic",
+      search: { explored: 0, unexplored: 0, cutoffReason: null },
+      versions: {
+        ...original.context.versions,
+        inferenceVersion: "m07-v1",
+        metaVersion: null,
+      },
+      calculatedAt: new Date(1000).toISOString(),
+      expiresAt: original.expiresAt,
+    },
+  };
+  const attached = { ...original, savedInference };
+  const edited = parseObservationDraft(attached, {
+    context: original.context,
+    payload: original.payload,
+    enabled: false,
+    reliability: original.reliability,
+  });
+  expect(edited).toEqual({ ...original, enabled: false });
+  expect(attached.savedInference).toEqual(savedInference);
+});
+
+it("行動順の下書きは編集・解除・再読込で観測の期限を維持する", () => {
+  const original = observationEnvelope().payload;
+  if (!original || !("eventId" in original)) throw new Error("fixture");
+  const changes = {
+    context: original.context,
+    payload: original.payload,
+    enabled: original.enabled,
+    reliability: original.reliability,
+    actionOrder: {
+      order: "before",
+      samePriority: null,
+      trickRoom: false,
+      attackerTailwind: true,
+      defenderTailwind: null,
+    },
+  };
+  const edited = parseObservationDraft(original, changes);
+  expect(edited.actionOrder).toEqual(changes.actionOrder);
+  expect(edited.expiresAt).toBe(original.expiresAt);
+  expect(edited.eventId).toBe(original.eventId);
+  expect(
+    parseNewTemporaryPayload(
+      original.battleId,
+      "observation",
+      JSON.stringify(edited),
+    ),
+  ).toEqual(edited);
+  changes.actionOrder.order = "after";
+  expect(edited.actionOrder?.order).toBe("before");
+  expect(
+    parseObservationDraft(edited, { ...changes, actionOrder: null })
+      .actionOrder,
+  ).toBeNull();
+  expect(() =>
+    parseObservationDraft(edited, {
+      ...changes,
+      actionOrder: { ...changes.actionOrder, samePriority: "unknown" },
+    }),
+  ).toThrow();
+});
+
+it("独立速度観測はHPなしで作成・編集し行動順を必須にする", () => {
+  const original = observationEnvelope().payload;
+  if (!original || !("eventId" in original)) throw new Error("fixture");
+  const changes = {
+    type: "speed" as const,
+    payload: null,
+    context: original.context,
+    enabled: true,
+    reliability: original.reliability,
+    actionOrder: {
+      order: "before",
+      samePriority: null,
+      trickRoom: false,
+      attackerTailwind: null,
+      defenderTailwind: false,
+    },
+  };
+  const speed = parseObservationDraft(original, changes);
+  expect(speed.type).toBe("speed");
+  expect(speed.payload).toBeNull();
+  expect(speed.eventId).toBe(original.eventId);
+  expect(speed.expiresAt).toBe(original.expiresAt);
+  expect(
+    parseNewTemporaryPayload(
+      original.battleId,
+      "observation",
+      JSON.stringify(speed),
+    ),
+  ).toEqual(speed);
+  expect(() =>
+    parseObservationDraft(speed, { ...changes, actionOrder: null }),
+  ).toThrow();
+  expect(() =>
+    parseObservationDraft(speed, { ...changes, payload: original.payload }),
+  ).toThrow();
+  changes.actionOrder.order = "after";
+  expect(speed.actionOrder?.order).toBe("before");
+  const updated = parseObservationDraft(speed, changes);
+  expect(updated.actionOrder?.order).toBe("after");
+  expect(original.type).toBe("damage");
+});
+
 it("観測HP・採用・信頼度変更は文脈と期限を保持して入力を固定する", async () => {
   const value = observationEnvelope();
   const f = fixture(async () => value);

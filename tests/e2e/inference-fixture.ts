@@ -1,0 +1,156 @@
+import { expect, type Page } from "@playwright/test";
+import { normalizeSynthetic } from "../../packages/meta/src/index";
+import build from "../fixtures/domain/build-v1.json";
+import catalog from "../fixtures/m04-catalog.json";
+
+/** Synthetic HTTP authority; the product inference Worker is never mocked. */
+export async function prepareInference(
+  page: Page,
+  freezeClock = true,
+  retainedMeta = false,
+  expandCandidates = false,
+) {
+  const now = Date.now();
+  const battleId = "11111111-1111-4111-8111-111111111111";
+  const ownerId = "m07-product";
+  const expiresAt = new Date(
+    now + (freezeClock ? 60_000 : 600_000),
+  ).toISOString();
+  const state = {
+    currentHp: null,
+    ranks: { atk: 0, def: 0, spa: 0, spd: 0, spe: 0, accuracy: 0, evasion: 0 },
+    status: "healthy",
+    abilityId: null,
+    itemId: null,
+  };
+  const screens = { reflect: false, lightScreen: false, auroraVeil: false };
+  const candidate = expandCandidates
+    ? {
+        ...build,
+        natureId: "hardy",
+        statPoints: { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
+        stats: { hp: 155, atk: 100, def: 100, spa: 100, spd: 100, spe: 100 },
+      }
+    : build;
+  const observation = {
+    schemaVersion: 1,
+    revision: 0,
+    id: battleId,
+    battleId,
+    targetPokemonId: build.id,
+    eventId: battleId,
+    type: "damage",
+    payload: {
+      before: { kind: "exact", value: 100, full: null, fainted: null },
+      after: { kind: "exact", value: 50, full: null, fainted: null },
+    },
+    context: {
+      versions: {
+        rulesetId: "synthetic",
+        dataVersion: catalog.dataVersion,
+        engineVersion: "m02-v2",
+      },
+      attacker: { ...candidate, speciesId: "alpha", moves: ["tackle"] },
+      defender: {
+        ...build,
+        id: battleId,
+        speciesId: "beta",
+        moves: ["tackle"],
+      },
+      attackerState: state,
+      defenderState: state,
+      moveId: "tackle",
+      weather: null,
+      terrain: null,
+      attackerScreens: screens,
+      defenderScreens: screens,
+      critical: false,
+    },
+    reliability: "unverified",
+    enabled: true,
+    expiresAt,
+  };
+  let authority: Record<string, unknown> = {
+    schemaVersion: 1,
+    battleId,
+    ownerId,
+    revision: 0,
+    lastAcceptedEditAt: now,
+    finishedAt: null,
+    deletedAt: null,
+    payload: observation,
+  };
+  const writes: Record<string, unknown>[] = [];
+  const workers: string[] = [];
+  page.on("worker", (worker) => workers.push(worker.url()));
+  if (freezeClock) {
+    await page.clock.install({ time: now });
+    await page.clock.pauseAt(now + 1000);
+  }
+  await page.route("**/api/me", (route) =>
+    route.fulfill({ json: { id: ownerId } }),
+  );
+  await page.route("**/api/catalog**", (route) =>
+    route.fulfill({ json: catalog }),
+  );
+  const metaVersion = "a".repeat(64);
+  const metaRequests: string[] = [];
+  await page.route(`**/api/temporary/${battleId}/meta?**`, (route) => {
+    if (!retainedMeta) return route.fulfill({ status: 404, json: {} });
+    metaRequests.push(route.request().url());
+    // Keep serving the old reference even after expiry to test client gates.
+    return route.fulfill({
+      json: {
+        status: "fresh",
+        version: metaVersion,
+        data: normalizeSynthetic(
+          {
+            showdownId: "alpha",
+            format: "Singles",
+            season: "Current",
+            date: null,
+            rows: [],
+          },
+          "alpha",
+          {
+            species: { alpha: "合成" },
+            move: {},
+            held_item: {},
+            ability: {},
+            stat_alignment: {},
+            teammate: {},
+          },
+          now,
+        ),
+      },
+    });
+  });
+  await page.route(`**/api/temporary/${battleId}`, (route) =>
+    route.fulfill({ json: authority }),
+  );
+  await page.route(`**/api/temporary/${battleId}/sync`, async (route) => {
+    const mutation = route.request().postDataJSON();
+    writes.push(mutation);
+    expect(mutation).toMatchObject({ operation: "edit", baseRevision: 0 });
+    authority = { ...authority, revision: 1, payload: mutation.payload };
+    await route.fulfill({ json: { id: battleId, revision: 1 } });
+  });
+  const open = async () => {
+    await page
+      .getByRole("region", { name: "対戦の一時情報", exact: true })
+      .getByLabel("対戦ID", { exact: true })
+      .fill(battleId);
+    await page
+      .getByRole("button", { name: "一時情報を確認", exact: true })
+      .click();
+  };
+  return {
+    open,
+    writes,
+    workers,
+    observation,
+    expiresAt,
+    metaVersion,
+    metaRequests,
+  };
+}
