@@ -40,7 +40,9 @@ test("適用中の待機Worker消失後も失敗通知を受け取り画面を�
   await expect(page.getByLabel("接続と更新")).toContainText(
     "更新を適用できませんでした。もう一度お試しください。",
   );
-  await expect(page.getByLabel("保存と同期")).toBeVisible();
+  await expect(
+    page.getByRole("navigation", { name: "機能切り替え" }),
+  ).toBeVisible();
 });
 
 test("再接続と画面復帰は更新を確認するが自動適用しない", async ({ page }) => {
@@ -264,6 +266,10 @@ test("未終了対戦は終了確認まで更新を止め、ログアウト後�
     });
   });
   await page.goto("/");
+  await page
+    .getByRole("navigation", { name: "機能切り替え" })
+    .getByRole("button", { name: "データ管理", exact: true })
+    .click();
   const apply = page.getByRole("button", { name: "保存を終えて更新を適用" });
   await expect(apply).toBeEnabled();
   await page

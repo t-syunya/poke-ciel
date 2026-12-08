@@ -137,6 +137,10 @@ test("観測HP・採用・信頼度は実outboxで再送しofflineで下書き�
   });
   await page.goto("/");
   await page
+    .getByRole("navigation", { name: "機能切り替え" })
+    .getByRole("button", { name: "データ管理", exact: true })
+    .click();
+  await page
     .getByRole("region", { name: "対戦の一時情報", exact: true })
     .getByLabel("対戦ID", { exact: true })
     .fill(battleId);
@@ -364,6 +368,10 @@ test("判明情報編集は実outboxを経由し応答消失後も同じ要求�
   });
   await page.goto("/");
   await page
+    .getByRole("navigation", { name: "機能切り替え" })
+    .getByRole("button", { name: "データ管理", exact: true })
+    .click();
+  await page
     .getByRole("region", { name: "対戦の一時情報", exact: true })
     .getByLabel("対戦ID", { exact: true })
     .fill(battleId);
@@ -458,6 +466,10 @@ test("一時対戦の終了応答消失後に画面から同一要求を再送�
   });
   await page.goto("/");
   await page
+    .getByRole("navigation", { name: "機能切り替え" })
+    .getByRole("button", { name: "データ管理", exact: true })
+    .click();
+  await page
     .getByRole("region", { name: "対戦の一時情報", exact: true })
     .getByLabel("対戦ID", { exact: true })
     .fill(battleId);
@@ -541,6 +553,10 @@ test("再接続後の起動は一時outboxを自動再送し同じ要求で終�
     }, envelope.ownerId);
   await page.goto("/");
   await page
+    .getByRole("navigation", { name: "機能切り替え" })
+    .getByRole("button", { name: "データ管理", exact: true })
+    .click();
+  await page
     .getByRole("region", { name: "対戦の一時情報", exact: true })
     .getByLabel("対戦ID", { exact: true })
     .fill(battleId);
@@ -555,6 +571,10 @@ test("再接続後の起動は一時outboxを自動再送し同じ要求で終�
   await expect.poll(pendingCount).toBe(1);
   connected = true;
   await page.reload();
+  await page
+    .getByRole("navigation", { name: "機能切り替え" })
+    .getByRole("button", { name: "データ管理", exact: true })
+    .click();
   await expect.poll(pendingCount).toBe(0);
   await expect(page.getByText("未同期 0 件", { exact: true })).toBeVisible();
   expect(requests.length).toBeGreaterThanOrEqual(2);
@@ -620,6 +640,10 @@ test("新規一時情報の応答不明原本は再起動後も隔離し明示�
     else await route.fulfill({ json: { id: battleId, revision: 0 } });
   });
   await page.goto("/");
+  await page
+    .getByRole("navigation", { name: "機能切り替え" })
+    .getByRole("button", { name: "データ管理", exact: true })
+    .click();
   await expect(page.getByText("未同期 0 件", { exact: true })).toBeVisible();
   await page
     .getByRole("region", { name: "対戦の一時情報", exact: true })
@@ -637,6 +661,10 @@ test("新規一時情報の応答不明原本は再起動後も隔離し明示�
   await expect(page.getByText("未同期 1 件", { exact: true })).toBeVisible();
   connected = true;
   await page.reload();
+  await page
+    .getByRole("navigation", { name: "機能切り替え" })
+    .getByRole("button", { name: "データ管理", exact: true })
+    .click();
   await expect(page.getByText("未同期 1 件", { exact: true })).toBeVisible();
   expect(requests).toHaveLength(1);
   await page
@@ -679,6 +707,10 @@ test("期限情報のない端末一時情報は再送・更新許可を止め�
     route.fulfill({ contentType: "text/javascript", body: local }),
   );
   await page.goto("/");
+  await page
+    .getByRole("navigation", { name: "機能切り替え" })
+    .getByRole("button", { name: "データ管理", exact: true })
+    .click();
   const results = await page.evaluate(async (payload) => {
     const modulePath = "/__test/sync.js";
     const { openLocal, flush } = await import(modulePath);
@@ -784,6 +816,10 @@ test("構築編集を端末に保存し通信断でも同じmutationを保持す
   );
   await page.route("**/api/sync", (route) => route.abort());
   await page.goto("/");
+  await page
+    .getByRole("navigation", { name: "機能切り替え" })
+    .getByRole("button", { name: "データ管理", exact: true })
+    .click();
   await expect(page.getByLabel("保存と同期")).toContainText("未同期 0 件");
   await page.getByLabel("構築ID", { exact: true }).fill(build.id);
   await page.getByRole("button", { name: "構築を開く", exact: true }).click();
@@ -816,6 +852,10 @@ test("構築編集を端末に保存し通信断でも同じmutationを保持す
   expect(entries[0]?.baseRevision).toBe(build.revision);
   expect(entries[0]?.status).toBe("pending");
   await page.reload();
+  await page
+    .getByRole("navigation", { name: "機能切り替え" })
+    .getByRole("button", { name: "データ管理", exact: true })
+    .click();
   await expect(page.getByLabel("保存と同期")).toContainText("未同期 1 件");
 });
 
@@ -831,6 +871,10 @@ test("IndexedDB saves state/outbox atomically and replaces only a current confli
     route.fulfill({ contentType: "text/javascript", body: local }),
   );
   await page.goto("/");
+  await page
+    .getByRole("navigation", { name: "機能切り替え" })
+    .getByRole("button", { name: "データ管理", exact: true })
+    .click();
   const result = await page.evaluate(async (payload) => {
     const modulePath = "/__test/sync.js";
     const { openLocal, flush } = await import(modulePath);
@@ -1161,6 +1205,10 @@ test("ビルドした画面がJavaScriptエラーなく起動する", async ({ p
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   const response = await page.goto("/");
+  await page
+    .getByRole("navigation", { name: "機能切り替え" })
+    .getByRole("button", { name: "データ管理", exact: true })
+    .click();
   expect(response?.status()).toBe(200);
   await expect(page).toHaveTitle("PokéCiel");
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("PokéCiel");
@@ -1172,6 +1220,10 @@ test("ビルドした画面がJavaScriptエラーなく起動する", async ({ p
   ).toBeVisible();
   await expect(page.locator("html")).toHaveAttribute("lang", "ja");
   await page.reload();
+  await page
+    .getByRole("navigation", { name: "機能切り替え" })
+    .getByRole("button", { name: "データ管理", exact: true })
+    .click();
   await expect(page.getByRole("main")).toBeVisible();
   expect(errors).toEqual([]);
 });
@@ -1202,6 +1254,10 @@ test("同期競合を表示し利用者切替で未同期情報を隔離する",
     route.fulfill({ status: 409, json: { code: "conflict" } }),
   );
   await page.goto("/");
+  await page
+    .getByRole("navigation", { name: "機能切り替え" })
+    .getByRole("button", { name: "データ管理", exact: true })
+    .click();
   await expect(page.getByLabel("保存と同期")).toContainText("未同期 0 件");
   const mutation = {
     schemaVersion: 1,
@@ -1271,6 +1327,10 @@ test("認証UIは招待を案内し不正なOAuth遷移先を拒否する", asyn
     await route.fulfill({ json: { url: "https://untrusted.invalid/" } });
   });
   await page.goto("/");
+  await page
+    .getByRole("navigation", { name: "機能切り替え" })
+    .getByRole("button", { name: "データ管理", exact: true })
+    .click();
   await expect(page.getByText("招待と管理者の承認が必要です。")).toBeVisible();
   await page.getByRole("button", { name: "Discordでログイン" }).click();
   await expect(page.getByRole("alert")).toContainText(
@@ -1289,6 +1349,10 @@ test("ログアウトはサーバー応答前に端末を隔離し再接続で�
     route.fulfill({ status: 503, json: { code: "unavailable" } }),
   );
   await page.goto("/");
+  await page
+    .getByRole("navigation", { name: "機能切り替え" })
+    .getByRole("button", { name: "データ管理", exact: true })
+    .click();
   await expect(page.getByLabel("保存と同期")).toContainText("未同期 0 件");
   await page.getByRole("button", { name: "ログアウト" }).click();
   await expect(page.getByRole("alert")).toContainText(
@@ -1306,6 +1370,10 @@ test("PWA keeps the cached shell offline and never caches authenticated API resp
   context,
 }) => {
   await page.goto("/");
+  await page
+    .getByRole("navigation", { name: "機能切り替え" })
+    .getByRole("button", { name: "データ管理", exact: true })
+    .click();
   await page.evaluate(() => navigator.serviceWorker.ready);
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   const cacheKeys = await page.evaluate(async () => {
@@ -1322,6 +1390,10 @@ test("PWA keeps the cached shell offline and never caches authenticated API resp
   expect(cacheKeys.some((path) => path.startsWith("/api/"))).toBe(false);
   await context.setOffline(true);
   await page.reload();
+  await page
+    .getByRole("navigation", { name: "機能切り替え" })
+    .getByRole("button", { name: "データ管理", exact: true })
+    .click();
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("PokéCiel");
   await expect(page.getByRole("status")).toContainText("オフラインです");
   await context.setOffline(false);
@@ -1353,6 +1425,10 @@ test("同期確認の待機と失敗中は前回の更新許可を再利用し�
     Object.defineProperty(navigator, "serviceWorker", { value: container });
   });
   await page.goto("/");
+  await page
+    .getByRole("navigation", { name: "機能切り替え" })
+    .getByRole("button", { name: "データ管理", exact: true })
+    .click();
   const apply = page.getByRole("button", { name: "保存を終えて更新を適用" });
   await expect(apply).toBeEnabled();
   checking = true;
@@ -1403,6 +1479,10 @@ test("PWA更新lockは既存タブを保護し更新中の新規タブの同期�
     Object.defineProperty(navigator, "serviceWorker", { value: container });
   });
   await page.goto("/");
+  await page
+    .getByRole("navigation", { name: "機能切り替え" })
+    .getByRole("button", { name: "データ管理", exact: true })
+    .click();
   const other = await context.newPage();
   await other.goto("/");
   await expect(other.getByRole("heading", { level: 1 })).toBeVisible();
@@ -1501,6 +1581,10 @@ test("PWA更新拒否を表示し他タブを閉じた後に再試行できる",
     Object.defineProperty(navigator, "serviceWorker", { value: container });
   });
   await page.goto("/");
+  await page
+    .getByRole("navigation", { name: "機能切り替え" })
+    .getByRole("button", { name: "データ管理", exact: true })
+    .click();
   const apply = page.getByRole("button", { name: "保存を終えて更新を適用" });
   await expect(apply).toBeEnabled();
   await apply.click();

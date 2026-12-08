@@ -15,6 +15,10 @@ test("旧版の未送信構築は応答不明とIDB abortを越えて同じ要�
     route.fulfill({ contentType: "text/javascript", body: local }),
   );
   await page.goto("/");
+  await page
+    .getByRole("navigation", { name: "機能切り替え" })
+    .getByRole("button", { name: "データ管理", exact: true })
+    .click();
   const result = await page.evaluate(async (payload) => {
     const modulePath = "/__test/sync.js";
     const { openLocal, flush } = await import(modulePath);

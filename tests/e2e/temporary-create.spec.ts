@@ -85,6 +85,10 @@ for (const scenario of [
         }
       }, ownerId);
     await page.goto("/");
+    await page
+      .getByRole("navigation", { name: "機能切り替え" })
+      .getByRole("button", { name: "データ管理", exact: true })
+      .click();
     await expect(page.getByText("未同期 0 件", { exact: true })).toBeVisible();
     await page
       .getByRole("region", { name: "対戦の一時情報", exact: true })
@@ -185,6 +189,10 @@ for (const scenario of [
     expect(bodies).toHaveLength(beforeAdopt);
     expect(bodies.every((body) => body === bodies[0])).toBe(true);
     await page.reload();
+    await page
+      .getByRole("navigation", { name: "機能切り替え" })
+      .getByRole("button", { name: "データ管理", exact: true })
+      .click();
     await expect(page.getByText("未同期 0 件", { exact: true })).toBeVisible();
     expect(await stored()).toEqual({ cache: [current], outbox: [] });
     expect(bodies).toHaveLength(beforeAdopt);
@@ -251,6 +259,10 @@ test("一時競合を実IDBから比較し明示的な新要求だけで再保�
     await route.fulfill({ json: { id: battleId, revision } });
   });
   await page.goto("/");
+  await page
+    .getByRole("navigation", { name: "機能切り替え" })
+    .getByRole("button", { name: "データ管理", exact: true })
+    .click();
   await expect(page.getByText("未同期 0 件", { exact: true })).toBeVisible();
   await page
     .getByRole("region", { name: "対戦の一時情報", exact: true })
@@ -293,6 +305,10 @@ test("一時競合を実IDBから比較し明示的な新要求だけで再保�
   );
   loseResponse = false;
   await page.reload();
+  await page
+    .getByRole("navigation", { name: "機能切り替え" })
+    .getByRole("button", { name: "データ管理", exact: true })
+    .click();
   await expect(page.getByText("未同期 0 件", { exact: true })).toBeVisible();
   expect(
     bodies
@@ -422,6 +438,10 @@ for (const [kind, outcome] of (["observation", "inference"] as const).flatMap(
       else await route.fulfill({ json: { id: battleId, revision: 0 } });
     });
     await page.goto("/");
+    await page
+      .getByRole("navigation", { name: "機能切り替え" })
+      .getByRole("button", { name: "データ管理", exact: true })
+      .click();
     await expect(page.getByText("未同期 0 件", { exact: true })).toBeVisible();
     await page
       .getByRole("region", { name: "対戦の一時情報", exact: true })
@@ -495,6 +515,10 @@ for (const [kind, outcome] of (["observation", "inference"] as const).flatMap(
     await expect(page.getByText("未同期 0 件", { exact: true })).toBeVisible();
     connected = true;
     await page.reload();
+    await page
+      .getByRole("navigation", { name: "機能切り替え" })
+      .getByRole("button", { name: "データ管理", exact: true })
+      .click();
     await expect(page.getByText("未同期 0 件", { exact: true })).toBeVisible();
     expect(requests).toHaveLength(1);
     expect(requests.every((body) => body === requests[0])).toBe(true);
@@ -549,6 +573,10 @@ for (const [kind, outcome] of (["observation", "inference"] as const).flatMap(
       ).toBeVisible();
       acceptEdit = true;
       await page.reload();
+      await page
+        .getByRole("navigation", { name: "機能切り替え" })
+        .getByRole("button", { name: "データ管理", exact: true })
+        .click();
       await expect(
         page.getByText("未同期 0 件", { exact: true }),
       ).toBeVisible();

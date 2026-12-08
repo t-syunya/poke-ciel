@@ -19,6 +19,10 @@ test("初版ケースの単技・4技・対面・6対6を実Workerで計測す�
   );
   const entry = manifest["src/calculation.ts"].file as string;
   await page.goto("/");
+  await page
+    .getByRole("navigation", { name: "機能切り替え" })
+    .getByRole("button", { name: "自由計算", exact: true })
+    .click();
   test.setTimeout(120_000);
   const samples = await page.evaluate(
     async ({ entry, master, cases }) => {

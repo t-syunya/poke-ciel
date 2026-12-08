@@ -1,5 +1,8 @@
 import { expect, test } from "@playwright/test";
-import { prepareBattle } from "../../packages/domain/src/battle";
+import {
+  activateBattle,
+  prepareBattle,
+} from "../../packages/domain/src/battle";
 import { individualSchema, partySchema } from "../../packages/domain/src/index";
 import raw from "../fixtures/domain/build-v1.json";
 import catalog from "../fixtures/m04-catalog.json";
@@ -331,6 +334,19 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
     route.fulfill({ status: 503, json: {} }),
   );
   await page.goto("/");
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  const navigation = page.getByRole("navigation", { name: "機能切り替え" });
+  await navigation
+    .getByRole("button", { name: "個体・パーティ管理", exact: true })
+    .click();
+  await page.screenshot({
+    path: test.info().outputPath("task-29-outside.png"),
+    fullPage: true,
+  });
+  await navigation
+    .getByRole("button", { name: "対戦ワークスペース", exact: true })
+    .focus();
+  await page.keyboard.press("Enter");
   const workspace = page.getByRole("region", {
     name: "対戦ワークスペース",
     exact: true,
@@ -354,6 +370,47 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
   await expect(
     opponent.getByRole("combobox", { name: "選出", exact: true }).first(),
   ).toHaveValue("unknown");
+  await expect(
+    workspace.getByRole("heading", { name: "選出", exact: true }),
+  ).toBeVisible();
+  await expect(workspace.locator(".battle-center")).toBeHidden();
+  await workspace.getByText("選出中の計算を表示", { exact: true }).click();
+  await expect(workspace.locator(".battle-center")).toBeVisible();
+  await workspace.getByText("選出中の計算を表示", { exact: true }).click();
+  const ownSelection = workspace
+    .getByRole("region", { name: "自分の6枠", exact: true })
+    .getByRole("combobox", { name: "選出", exact: true });
+  await ownSelection.selectOption("selected");
+  await workspace
+    .getByRole("region", { name: "自分の6枠", exact: true })
+    .getByRole("combobox", { name: "選出順", exact: true })
+    .selectOption("1");
+  await page.screenshot({
+    path: test.info().outputPath("task-29-selection.png"),
+    fullPage: true,
+  });
+  await workspace
+    .getByRole("button", { name: "対戦開始", exact: true })
+    .focus();
+  await page.keyboard.press("Enter");
+  await expect(
+    workspace.getByRole("heading", { name: "対戦中", exact: true }),
+  ).toBeVisible();
+  await navigation
+    .getByRole("button", { name: "自由計算", exact: true })
+    .click();
+  await expect(workspace).toBeHidden();
+  await navigation
+    .getByRole("button", { name: "対戦ワークスペース", exact: true })
+    .click();
+  await expect(
+    opponent.getByRole("combobox", { name: "相手枠1", exact: true }).first(),
+  ).toHaveValue("beta");
+  await expect(ownSelection).toHaveValue("selected");
+  await page.screenshot({
+    path: test.info().outputPath("task-29-active.png"),
+    fullPage: true,
+  });
   const targets = workspace.getByRole("region", {
     name: "計算対象",
     exact: true,
@@ -461,9 +518,6 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
       .nth(2)
       .locator("option:checked"),
   ).toHaveText("なし");
-  await workspace
-    .getByRole("button", { name: "対戦開始", exact: true })
-    .click();
   await expect(
     workspace.getByRole("button", { name: "対戦開始", exact: true }),
   ).toBeDisabled();
@@ -617,6 +671,7 @@ test("ゴミ箱の版を明示採用して同期を止め、端末の編集をUn
   await expect(workspace.getByLabel("最大HP", { exact: true })).toHaveValue(
     "100",
   );
+  await expect(workspace).toContainText("端末に保存しました。");
   const attempts = writes;
   await page.reload();
   await workspace.getByLabel("保存対戦ID", { exact: true }).fill(battle.id);
@@ -749,7 +804,7 @@ function fixture() {
       nextPokemonId: () => crypto.randomUUID(),
     },
   );
-  return { battle, individual };
+  return { battle: activateBattle(battle), individual };
 }
 
 test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・終了する", async ({

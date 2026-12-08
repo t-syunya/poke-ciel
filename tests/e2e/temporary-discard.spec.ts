@@ -18,6 +18,10 @@ for (const kind of ["expired", "incompatible"]) {
       return route.fulfill({ status: 503, json: {} });
     });
     await page.goto("/");
+    await page
+      .getByRole("navigation", { name: "機能切り替え" })
+      .getByRole("button", { name: "データ管理", exact: true })
+      .click();
     await expect(page.getByText("未同期 0 件", { exact: true })).toBeVisible();
     const entry =
       kind === "expired"
@@ -124,6 +128,10 @@ for (const kind of ["expired", "incompatible"]) {
     );
     expect(await stored()).toEqual({ cache: [cache], outbox: [] });
     await page.reload();
+    await page
+      .getByRole("navigation", { name: "機能切り替え" })
+      .getByRole("button", { name: "データ管理", exact: true })
+      .click();
     await expect(page.getByText("未同期 0 件", { exact: true })).toBeVisible();
     expect(await stored()).toEqual({ cache: [cache], outbox: [] });
     expect(posts).toBe(0);

@@ -17,6 +17,7 @@ import { DiscardTemporaryPending } from "./DiscardTemporaryPending";
 import { FreeCalculation } from "./FreeCalculation";
 import { MetaStatistics } from "./MetaStatistics";
 import { TemporaryInfo } from "./TemporaryInfo";
+import { WorkspaceNavigation } from "./WorkspaceNavigation";
 
 function isBattleOperation(
   operation: ResourceOperationComparison,
@@ -353,7 +354,6 @@ export function SyncStatus({
   }, [onUpdateSafety]);
   return (
     <section aria-label="保存と同期">
-      <MetaStatistics authenticated={state.status === "ready"} />
       <AuthControls
         signedIn={state.status !== "signed_out"}
         onSignOut={() => {
@@ -362,336 +362,376 @@ export function SyncStatus({
           broadcast.current?.postMessage("signed_out");
         }}
       />
-      {authenticated && current.current && (
-        <FreeCalculation
-          session={current.current}
-          onUnsaved={onCalculationUnsaved}
-        />
-      )}
-      {authenticated && current.current && (
-        <CollectionManager
-          session={current.current}
-          onEditing={onCollectionEditing}
-        />
-      )}
-      {authenticated && current.current?.owner && (
-        <BattleWorkspace
-          key={current.current.owner}
-          session={current.current}
-          owner={current.current.owner}
-          onEditing={onBattleEditing}
-          onBattleState={onWorkspaceBattleState}
-        />
-      )}
-      {battleRecoveryMessage && <output>{battleRecoveryMessage}</output>}
-      {state.status === "signed_out" ? (
-        <p>同期には承認済みアカウントでのログインが必要です。</p>
-      ) : state.status === "offline" ? (
-        <p>同期の接続を確認できません。端末の未同期データは保持されます。</p>
-      ) : (
-        <>
-          <p>未同期 {state.pending} 件</p>
-          {!!(state.conflicts || state.blocked) && (
-            <>
-              <p role="alert">
-                競合 {state.conflicts} 件。端末の編集を保持しています。
-                サーバーの最新版と比較して解決してください。
-              </p>
-              <button
-                type="button"
-                disabled={resolving}
-                onClick={async () => {
-                  setResolving(true);
-                  setError("");
-                  setComparisons([]);
-                  setOperations([]);
-                  const session = current.current;
-                  const generation = session?.generation;
-                  const owner = session?.owner;
-                  const active = () =>
-                    !!session &&
-                    current.current === session &&
-                    session.generation === generation &&
-                    session.owner === owner;
-                  try {
-                    const results = await Promise.allSettled([
-                      session?.conflicts(),
-                      session?.collectionOperationConflicts(),
-                    ]);
-                    if (active()) {
-                      const [edits, actions] = results;
-                      if (edits.status === "fulfilled")
-                        setComparisons(edits.value ?? []);
-                      if (actions.status === "fulfilled")
-                        setOperations(actions.value ?? []);
-                      if (
-                        results.some((result) => result.status === "rejected")
-                      )
-                        setError(
-                          "一部の最新版を取得できませんでした。取得できた競合は比較できます。",
-                        );
-                    }
-                  } catch {
-                    if (active())
-                      setError(
-                        "最新版を取得できませんでした。端末の編集は保持しています。",
-                      );
-                  } finally {
-                    if (active()) setResolving(false);
-                  }
-                }}
-              >
-                最新版と比較
-              </button>
-            </>
-          )}
-          {comparisons.map((comparison) => (
-            <div key={comparison.mutationId}>
-              <p>端末の編集</p>
-              <pre>{JSON.stringify(comparison.local, null, 2)}</pre>
+      <WorkspaceNavigation
+        dataNotice={
+          !!(state.conflicts || state.blocked) && (
+            <p role="alert">
+              競合 {state.conflicts} 件、保存停止 {state.blocked} 件。
+              端末の編集を保持しています。データ管理でサーバーの最新版と比較して解決してください。
+            </p>
+          )
+        }
+        statistics={<MetaStatistics authenticated={state.status === "ready"} />}
+        calculation={
+          authenticated &&
+          current.current && (
+            <FreeCalculation
+              session={current.current}
+              onUnsaved={onCalculationUnsaved}
+            />
+          )
+        }
+        collection={
+          authenticated &&
+          current.current && (
+            <CollectionManager
+              session={current.current}
+              onEditing={onCollectionEditing}
+            />
+          )
+        }
+        battle={
+          authenticated &&
+          current.current?.owner && (
+            <BattleWorkspace
+              key={current.current.owner}
+              session={current.current}
+              owner={current.current.owner}
+              onEditing={onBattleEditing}
+              onBattleState={onWorkspaceBattleState}
+            />
+          )
+        }
+        data={
+          <>
+            {battleRecoveryMessage && <output>{battleRecoveryMessage}</output>}
+            {state.status === "signed_out" ? (
+              <p>同期には承認済みアカウントでのログインが必要です。</p>
+            ) : state.status === "offline" ? (
               <p>
-                サーバー revision {comparison.server?.revision ?? "なし"} /{" "}
-                {comparison.deleted
-                  ? "ゴミ箱内"
-                  : comparison.server
-                    ? "保存中"
-                    : "削除済み・参照不可"}
+                同期の接続を確認できません。端末の未同期データは保持されます。
               </p>
-              <pre>{JSON.stringify(comparison.server?.payload, null, 2)}</pre>
-              <ConflictResolution
-                comparison={comparison}
-                disabled={resolving}
-                retry={async (input) => {
-                  setResolving(true);
-                  try {
-                    await current.current?.retryConflict(comparison, input);
-                    setComparisons([]);
-                  } finally {
-                    setResolving(false);
-                  }
-                }}
-                adopt={async (input) => {
-                  setResolving(true);
-                  try {
-                    await current.current?.adoptConflict(comparison, input);
-                    setComparisons([]);
-                  } finally {
-                    setResolving(false);
-                  }
-                }}
-              />
-            </div>
-          ))}
-          {operations.map((operation) => (
-            <div key={operation.mutationId}>
-              <p>
-                保存操作の競合:{" "}
-                {
-                  {
-                    create: "新規作成",
-                    trash: "ゴミ箱へ移動",
-                    restore: "復元",
-                  }[operation.operation]
-                }
-              </p>
-              <p>端末に保持した内容</p>
-              <pre>{JSON.stringify(operation.local, null, 2)}</pre>
-              {operation.server ? (
-                <>
-                  <p>クラウドの現在の内容</p>
-                  <p>
-                    revision {operation.server.revision} /{" "}
-                    {operation.deleted ? "ゴミ箱内" : "保存中"}
+            ) : (
+              <>
+                <p>未同期 {state.pending} 件</p>
+                {!!(state.conflicts || state.blocked) && (
+                  <button
+                    type="button"
+                    disabled={resolving}
+                    onClick={async () => {
+                      setResolving(true);
+                      setError("");
+                      setComparisons([]);
+                      setOperations([]);
+                      const session = current.current;
+                      const generation = session?.generation;
+                      const owner = session?.owner;
+                      const active = () =>
+                        !!session &&
+                        current.current === session &&
+                        session.generation === generation &&
+                        session.owner === owner;
+                      try {
+                        const results = await Promise.allSettled([
+                          session?.conflicts(),
+                          session?.collectionOperationConflicts(),
+                        ]);
+                        if (active()) {
+                          const [edits, actions] = results;
+                          if (edits.status === "fulfilled")
+                            setComparisons(edits.value ?? []);
+                          if (actions.status === "fulfilled")
+                            setOperations(actions.value ?? []);
+                          if (
+                            results.some(
+                              (result) => result.status === "rejected",
+                            )
+                          )
+                            setError(
+                              "一部の最新版を取得できませんでした。取得できた競合は比較できます。",
+                            );
+                        }
+                      } catch {
+                        if (active())
+                          setError(
+                            "最新版を取得できませんでした。端末の編集は保持しています。",
+                          );
+                      } finally {
+                        if (active()) setResolving(false);
+                      }
+                    }}
+                  >
+                    最新版と比較
+                  </button>
+                )}
+                {comparisons.map((comparison) => (
+                  <div key={comparison.mutationId}>
+                    <p>端末の編集</p>
+                    <pre>{JSON.stringify(comparison.local, null, 2)}</pre>
+                    <p>
+                      サーバー revision {comparison.server?.revision ?? "なし"}{" "}
+                      /{" "}
+                      {comparison.deleted
+                        ? "ゴミ箱内"
+                        : comparison.server
+                          ? "保存中"
+                          : "削除済み・参照不可"}
+                    </p>
+                    <pre>
+                      {JSON.stringify(comparison.server?.payload, null, 2)}
+                    </pre>
+                    <ConflictResolution
+                      comparison={comparison}
+                      disabled={resolving}
+                      retry={async (input) => {
+                        setResolving(true);
+                        try {
+                          await current.current?.retryConflict(
+                            comparison,
+                            input,
+                          );
+                          setComparisons([]);
+                        } finally {
+                          setResolving(false);
+                        }
+                      }}
+                      adopt={async (input) => {
+                        setResolving(true);
+                        try {
+                          await current.current?.adoptConflict(
+                            comparison,
+                            input,
+                          );
+                          setComparisons([]);
+                        } finally {
+                          setResolving(false);
+                        }
+                      }}
+                    />
+                  </div>
+                ))}
+                {operations.map((operation) => (
+                  <div key={operation.mutationId}>
+                    <p>
+                      保存操作の競合:{" "}
+                      {
+                        {
+                          create: "新規作成",
+                          trash: "ゴミ箱へ移動",
+                          restore: "復元",
+                        }[operation.operation]
+                      }
+                    </p>
+                    <p>端末に保持した内容</p>
+                    <pre>{JSON.stringify(operation.local, null, 2)}</pre>
+                    {operation.server ? (
+                      <>
+                        <p>クラウドの現在の内容</p>
+                        <p>
+                          revision {operation.server.revision} /{" "}
+                          {operation.deleted ? "ゴミ箱内" : "保存中"}
+                        </p>
+                        <pre>
+                          {JSON.stringify(operation.server.payload, null, 2)}
+                        </pre>
+                      </>
+                    ) : (
+                      <p>
+                        クラウドの内容を読み取れません（HTTP{" "}
+                        {operation.httpStatus}
+                        ）。削除状態や復元期限の判定はサーバーが行います。
+                      </p>
+                    )}
+                    {isBattleOperation(operation) &&
+                    !(
+                      operation.operation === "create" &&
+                      !operation.server &&
+                      operation.httpStatus === 404 &&
+                      operation.local.revision === 0 &&
+                      operation.local.status === "preparing"
+                    ) ? (
+                      <BattleConflictNotice />
+                    ) : operation.operation === "create" ? (
+                      <CreateConflict
+                        operation={operation}
+                        disabled={resolving}
+                        resolve={async (input) => {
+                          setResolving(true);
+                          setError("");
+                          try {
+                            await current.current?.resolveCreateConflict(
+                              operation,
+                              input,
+                            );
+                            setOperations((rows) =>
+                              rows.filter((row) => row !== operation),
+                            );
+                          } catch {
+                            setError(
+                              "要求を変更できませんでした。入力・競合状態を確認してください。保存内容は保持しています。",
+                            );
+                          } finally {
+                            setResolving(false);
+                          }
+                        }}
+                      />
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={
+                          resolving ||
+                          !operation.server ||
+                          (operation.operation === "restore" &&
+                            !operation.deleted)
+                        }
+                        onClick={async () => {
+                          setResolving(true);
+                          setError("");
+                          try {
+                            if (isBattleOperation(operation)) return;
+                            await current.current?.retryCollectionOperation(
+                              operation,
+                            );
+                            setOperations([]);
+                          } catch {
+                            setError(
+                              "保存操作を再送できませんでした。再比較してください。端末の内容は保持しています。",
+                            );
+                          } finally {
+                            setResolving(false);
+                          }
+                        }}
+                      >
+                        {operation.operation === "trash"
+                          ? "比較したクラウドの版をゴミ箱へ移動する"
+                          : "確認した削除状態の版で復元を再試行する"}
+                      </button>
+                    )}
+                    {!isBattleOperation(operation) &&
+                      operation.operation !== "create" && (
+                        <ConflictResolution
+                          comparison={operation}
+                          disabled={resolving}
+                          adopt={async (input) => {
+                            setResolving(true);
+                            try {
+                              await current.current?.adoptConflict(
+                                operation,
+                                input,
+                              );
+                              setOperations([]);
+                            } finally {
+                              setResolving(false);
+                            }
+                          }}
+                        />
+                      )}
+                  </div>
+                ))}
+                {!!state.blocked && (
+                  <p role="alert">
+                    保存停止 {state.blocked}{" "}
+                    件。自動再送せず端末の編集を保持しています。
                   </p>
-                  <pre>{JSON.stringify(operation.server.payload, null, 2)}</pre>
-                </>
-              ) : (
-                <p>
-                  クラウドの内容を読み取れません（HTTP {operation.httpStatus}
-                  ）。削除状態や復元期限の判定はサーバーが行います。
-                </p>
-              )}
-              {isBattleOperation(operation) &&
-              !(
-                operation.operation === "create" &&
-                !operation.server &&
-                operation.httpStatus === 404 &&
-                operation.local.revision === 0 &&
-                operation.local.status === "preparing"
-              ) ? (
-                <BattleConflictNotice />
-              ) : operation.operation === "create" ? (
-                <CreateConflict
-                  operation={operation}
-                  disabled={resolving}
-                  resolve={async (input) => {
-                    setResolving(true);
-                    setError("");
-                    try {
-                      await current.current?.resolveCreateConflict(
-                        operation,
-                        input,
-                      );
-                      setOperations((rows) =>
-                        rows.filter((row) => row !== operation),
-                      );
-                    } catch {
-                      setError(
-                        "要求を変更できませんでした。入力・競合状態を確認してください。保存内容は保持しています。",
-                      );
-                    } finally {
-                      setResolving(false);
-                    }
-                  }}
-                />
-              ) : (
+                )}
+              </>
+            )}
+            {error && <p role="alert">{error}</p>}
+            {state.status !== "signed_out" && current.current && (
+              <DiscardTemporaryPending session={current.current} />
+            )}
+            {state.status !== "signed_out" && current.current && (
+              <TemporaryInfo
+                available={state.status === "ready"}
+                session={current.current}
+                onEditing={onTemporaryEditing}
+                onBattleState={onTemporaryBattleState}
+              />
+            )}
+            {state.status === "ready" && (
+              <fieldset disabled={resolving}>
+                <legend>保存済み構築の編集</legend>
+                <label>
+                  構築ID
+                  <input
+                    value={resourceId}
+                    onChange={(event) => setResourceId(event.target.value)}
+                  />
+                </label>
                 <button
                   type="button"
-                  disabled={
-                    resolving ||
-                    !operation.server ||
-                    (operation.operation === "restore" && !operation.deleted)
-                  }
+                  disabled={!!draft}
                   onClick={async () => {
                     setResolving(true);
                     setError("");
                     try {
-                      if (isBattleOperation(operation)) return;
-                      await current.current?.retryCollectionOperation(
-                        operation,
-                      );
-                      setOperations([]);
+                      const session = current.current;
+                      const loaded = await session?.loadBuild(resourceId);
+                      if (
+                        loaded &&
+                        session === current.current &&
+                        !loggedOut.current
+                      ) {
+                        setDraft(loaded);
+                        editing.current = true;
+                        setLevel(loaded.payload.level);
+                        onUpdateSafety(false);
+                      }
                     } catch {
-                      setError(
-                        "保存操作を再送できませんでした。再比較してください。端末の内容は保持しています。",
-                      );
+                      setError("構築を取得できませんでした。");
                     } finally {
                       setResolving(false);
                     }
                   }}
                 >
-                  {operation.operation === "trash"
-                    ? "比較したクラウドの版をゴミ箱へ移動する"
-                    : "確認した削除状態の版で復元を再試行する"}
+                  構築を開く
                 </button>
-              )}
-              {!isBattleOperation(operation) &&
-                operation.operation !== "create" && (
-                  <ConflictResolution
-                    comparison={operation}
-                    disabled={resolving}
-                    adopt={async (input) => {
-                      setResolving(true);
-                      try {
-                        await current.current?.adoptConflict(operation, input);
-                        setOperations([]);
-                      } finally {
-                        setResolving(false);
-                      }
-                    }}
-                  />
+                {draft && (
+                  <>
+                    <p>{draft.payload.speciesId}</p>
+                    <label>
+                      レベル
+                      <input
+                        type="number"
+                        min={1}
+                        max={100}
+                        value={level}
+                        onChange={(event) =>
+                          setLevel(event.target.valueAsNumber)
+                        }
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setResolving(true);
+                        setError("");
+                        try {
+                          await current.current?.saveBuild(draft, {
+                            ...draft.payload,
+                            level,
+                          });
+                          setDraft(null);
+                          editing.current = false;
+                          await current.current?.tick();
+                        } catch {
+                          setError(
+                            "保存できませんでした。編集を保持しています。リースまたは未同期状態を確認してください。",
+                          );
+                        } finally {
+                          setResolving(false);
+                        }
+                      }}
+                    >
+                      端末に保存して同期
+                    </button>
+                  </>
                 )}
-            </div>
-          ))}
-          {!!state.blocked && (
-            <p role="alert">
-              保存停止 {state.blocked}{" "}
-              件。自動再送せず端末の編集を保持しています。
-            </p>
-          )}
-        </>
-      )}
-      {error && <p role="alert">{error}</p>}
-      {state.status !== "signed_out" && current.current && (
-        <DiscardTemporaryPending session={current.current} />
-      )}
-      {state.status !== "signed_out" && current.current && (
-        <TemporaryInfo
-          available={state.status === "ready"}
-          session={current.current}
-          onEditing={onTemporaryEditing}
-          onBattleState={onTemporaryBattleState}
-        />
-      )}
-      {state.status === "ready" && (
-        <fieldset disabled={resolving}>
-          <legend>保存済み構築の編集</legend>
-          <label>
-            構築ID
-            <input
-              value={resourceId}
-              onChange={(event) => setResourceId(event.target.value)}
-            />
-          </label>
-          <button
-            type="button"
-            disabled={!!draft}
-            onClick={async () => {
-              setResolving(true);
-              setError("");
-              try {
-                const session = current.current;
-                const loaded = await session?.loadBuild(resourceId);
-                if (
-                  loaded &&
-                  session === current.current &&
-                  !loggedOut.current
-                ) {
-                  setDraft(loaded);
-                  editing.current = true;
-                  setLevel(loaded.payload.level);
-                  onUpdateSafety(false);
-                }
-              } catch {
-                setError("構築を取得できませんでした。");
-              } finally {
-                setResolving(false);
-              }
-            }}
-          >
-            構築を開く
-          </button>
-          {draft && (
-            <>
-              <p>{draft.payload.speciesId}</p>
-              <label>
-                レベル
-                <input
-                  type="number"
-                  min={1}
-                  max={100}
-                  value={level}
-                  onChange={(event) => setLevel(event.target.valueAsNumber)}
-                />
-              </label>
-              <button
-                type="button"
-                onClick={async () => {
-                  setResolving(true);
-                  setError("");
-                  try {
-                    await current.current?.saveBuild(draft, {
-                      ...draft.payload,
-                      level,
-                    });
-                    setDraft(null);
-                    editing.current = false;
-                    await current.current?.tick();
-                  } catch {
-                    setError(
-                      "保存できませんでした。編集を保持しています。リースまたは未同期状態を確認してください。",
-                    );
-                  } finally {
-                    setResolving(false);
-                  }
-                }}
-              >
-                端末に保存して同期
-              </button>
-            </>
-          )}
-        </fieldset>
-      )}
+              </fieldset>
+            )}
+          </>
+        }
+      />
     </section>
   );
 }

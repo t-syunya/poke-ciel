@@ -73,6 +73,10 @@ test("製品の初回推定と詳細探索を実Workerで各30回計測する", 
   });
   for (let i = 0; i < 30; i++) {
     await page.goto("/");
+    await page
+      .getByRole("navigation", { name: "機能切り替え" })
+      .getByRole("button", { name: "データ管理", exact: true })
+      .click();
     await open();
     await expect(
       view.getByRole("button", { name: "観測の推定を実行" }),

@@ -10,6 +10,10 @@ test("計算専用Workerで一括処理・取消・再起動を行う", async ({
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto("/");
+  await page
+    .getByRole("navigation", { name: "機能切り替え" })
+    .getByRole("button", { name: "自由計算", exact: true })
+    .click();
   const report = await page.evaluate(
     async ({ entry, build }) => {
       const { startMatchupWorker } = await import(
