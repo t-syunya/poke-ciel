@@ -2,6 +2,7 @@ import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, expect, it, vi } from "vitest";
 import {
+  activateBattle,
   type BattleState,
   finishBattle,
   prepareBattle,
@@ -158,8 +159,34 @@ beforeEach(() => {
   hooks.cursor = 0;
 });
 
+it("保存した対戦の段階を表示し、明示開始で相手入力と選出を引き継ぐ", () => {
+  let editor = initial();
+  const opponent = editor.battle.opponent;
+  const own = editor.battle.own;
+  function render() {
+    hooks.cursor = 0;
+    return BattleEditorView({
+      editor,
+      change: (next) => {
+        editor = next;
+      },
+      species: [],
+    });
+  }
+  expect(render().props["data-phase"]).toBe("preparing");
+  button(render(), "対戦開始").props.onClick?.();
+  expect(editor.battle.status).toBe("active");
+  expect(editor.battle.opponent).toEqual(opponent);
+  expect(editor.battle.own).toEqual(own);
+  expect(editor.battle).toEqual(activateBattle(initial().battle));
+  expect(render().props["data-phase"]).toBe("active");
+  button(render(), "Undo").props.onClick?.();
+  expect(render().props["data-phase"]).toBe("preparing");
+});
+
 it("配置と全画像枠を表示し、場のHPを数値とゲージで併記する", () => {
   const editor = initial();
+  editor.battle = activateBattle(editor.battle);
   const state = editor.battle.latest;
   if (!state) throw new Error("Missing state");
   state.activeSlots.own = [uuidSchema.parse(id(22))];

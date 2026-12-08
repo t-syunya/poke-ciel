@@ -34,6 +34,10 @@ test("製品画面の一時情報は期限丁度で非表示となり再確認�
   );
   await page.goto("/");
   await page
+    .getByRole("navigation", { name: "機能切り替え" })
+    .getByRole("button", { name: "データ管理", exact: true })
+    .click();
+  await page
     .getByRole("region", { name: "対戦の一時情報", exact: true })
     .getByLabel("対戦ID", { exact: true })
     .fill(battleId);
@@ -91,6 +95,10 @@ test("製品画面は接続断で一時情報を隠し再接続だけでは再�
         }),
   );
   await page.goto("/");
+  await page
+    .getByRole("navigation", { name: "機能切り替え" })
+    .getByRole("button", { name: "データ管理", exact: true })
+    .click();
   await page
     .getByRole("region", { name: "対戦の一時情報", exact: true })
     .getByLabel("対戦ID", { exact: true })
@@ -160,6 +168,10 @@ test("一時cacheは実IDBで所有者を隔離し再照合失敗では原本を
     );
   }
   await page.goto("/");
+  await page
+    .getByRole("navigation", { name: "機能切り替え" })
+    .getByRole("button", { name: "データ管理", exact: true })
+    .click();
   const result = await page.evaluate(async () => {
     const modulePath = "/__test/temporary-local.js";
     const { openTemporaryLocal } = await import(modulePath);
@@ -553,6 +565,10 @@ test("2接続が同じ新規要求の送信権を同時に取得できない", a
     }),
   );
   await page.goto("/");
+  await page
+    .getByRole("navigation", { name: "機能切り替え" })
+    .getByRole("button", { name: "データ管理", exact: true })
+    .click();
   const granted = await page.evaluate(async () => {
     const modulePath = "/__test/temporary-rejections.mjs";
     const { TemporaryRejections } = await import(modulePath);

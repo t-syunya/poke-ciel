@@ -64,6 +64,10 @@ test("認証後だけ環境統計を表示し、フォルム切替と未確認�
     });
   });
   await page.goto("/");
+  await page
+    .getByRole("navigation", { name: "機能切り替え" })
+    .getByRole("button", { name: "環境統計", exact: true })
+    .click();
   const region = page.getByRole("region", { name: "環境統計", exact: true });
   await expect(region).toHaveCount(0);
   authenticated = true;

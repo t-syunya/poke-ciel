@@ -59,6 +59,10 @@ test("実Workerの候補生成中に取り消し、遅延結果を表示せず�
     };
   });
   await page.goto("/");
+  await page
+    .getByRole("navigation", { name: "機能切り替え" })
+    .getByRole("button", { name: "データ管理", exact: true })
+    .click();
   await open();
   const view = page.getByRole("region", {
     name: "観測からの推定",
@@ -109,6 +113,10 @@ test("推定Workerの結果を観測と保存し再読込でき、期限一致�
     metaRequests,
   } = await prepareInference(page, true, true);
   await page.goto("/");
+  await page
+    .getByRole("navigation", { name: "機能切り替え" })
+    .getByRole("button", { name: "データ管理", exact: true })
+    .click();
   await open();
   const view = page.getByRole("region", {
     name: "観測からの推定",
@@ -149,6 +157,10 @@ test("推定Workerの結果を観測と保存し再読込でき、期限一致�
   ).toBeGreaterThan(0);
   await expect(view.getByText(/保存結果の制約:/)).toBeVisible();
   await page.reload();
+  await page
+    .getByRole("navigation", { name: "機能切り替え" })
+    .getByRole("button", { name: "データ管理", exact: true })
+    .click();
   await open();
   await expect(view.getByText(/保存結果の制約:/)).toBeVisible();
   await expect(view.getByText(/探索範囲:/)).toContainText("生成未完了");
@@ -177,6 +189,10 @@ test("推定Workerの結果を観測と保存し再読込でき、期限一致�
   await open();
   await expect(page.getByLabel("確認済み一時情報")).toHaveCount(0);
   await page.reload();
+  await page
+    .getByRole("navigation", { name: "機能切り替え" })
+    .getByRole("button", { name: "データ管理", exact: true })
+    .click();
   await open();
   await expect(page.getByLabel("確認済み一時情報")).toHaveCount(0);
   await expect(view).toHaveCount(0);
@@ -187,6 +203,10 @@ test("採用解除した観測の推定は保存できない理由を表示す�
   const { open, observation, writes } = await prepareInference(page);
   observation.enabled = false;
   await page.goto("/");
+  await page
+    .getByRole("navigation", { name: "機能切り替え" })
+    .getByRole("button", { name: "データ管理", exact: true })
+    .click();
   await open();
   const view = page.getByRole("region", {
     name: "観測からの推定",

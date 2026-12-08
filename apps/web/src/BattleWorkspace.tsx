@@ -491,7 +491,39 @@ export function BattleEditorView({
     }
   };
   return (
-    <section aria-label="対戦編集">
+    <section aria-label="対戦編集" data-phase={battle.status}>
+      <style>{`
+        [data-phase="preparing"] .battle-center,
+        [data-phase="preparing"] .battle-layout-controls,
+        [data-phase="preparing"] .battle-mock { display: none; }
+        [data-phase="preparing"] .battle-columns { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
+        [data-phase="preparing"] .battle-known { grid-column: 2; grid-row: 1; }
+        [data-phase="preparing"]:has(.selection-calculations[open]) .battle-center {
+          display: block; grid-column: 1 / -1; grid-row: 2;
+        }
+        @media (max-width: 800px) {
+          [data-phase="preparing"] .battle-columns { grid-template-columns: minmax(0, 1fr) !important; }
+          [data-phase="preparing"] .battle-known { grid-column: 1; }
+        }
+      `}</style>
+      <h2>
+        {battle.status === "preparing"
+          ? "選出"
+          : battle.status === "active"
+            ? "対戦中"
+            : "対戦結果"}
+      </h2>
+      {battle.status === "preparing" && (
+        <>
+          <p>
+            ゲームで相手のパーティが見えたら入力し、自分の選出を指定してください。入力は保存され、「対戦開始」で引き継ぎます。
+          </p>
+          <details className="selection-calculations">
+            <summary>選出中の計算を表示</summary>
+            <p>パーティ入力の下で、実際と仮想を区別して比較できます。</p>
+          </details>
+        </>
+      )}
       <p>
         対戦ID: {battle.id} / {battle.status}
       </p>
@@ -535,11 +567,18 @@ export function BattleEditorView({
               ["center", "対面・HP・技比較"],
               ["known", "相手の判明情報"],
               ["mock", "推定（モック）"],
-            ].map(([area, label]) => (
-              <a key={area} href={`#${workspaceId}-${area}`}>
-                {label}
-              </a>
-            ))}
+            ]
+              .filter(
+                ([area]) =>
+                  battle.status !== "preparing" ||
+                  area === "own" ||
+                  area === "known",
+              )
+              .map(([area, label]) => (
+                <a key={area} href={`#${workspaceId}-${area}`}>
+                  {label}
+                </a>
+              ))}
           </nav>
           <BattleColumns>
             {(["own", "opponent"] as const).map((side) => (
@@ -834,7 +873,7 @@ export function BattleEditorView({
             </section>
             <OpponentMock id={`${workspaceId}-mock`} />
           </BattleColumns>
-          <fieldset>
+          <fieldset hidden={battle.status !== "active"}>
             <legend>対戦終了</legend>
             <label>
               勝敗

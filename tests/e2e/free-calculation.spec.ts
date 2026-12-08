@@ -21,6 +21,10 @@ test("自由計算の下書き保存失敗は再保存または確認した破�
     Object.defineProperty(navigator, "serviceWorker", { value: container });
   });
   await page.goto("/");
+  await page
+    .getByRole("navigation", { name: "機能切り替え" })
+    .getByRole("button", { name: "自由計算", exact: true })
+    .click();
   const view = page.getByRole("region", { name: "自由計算", exact: true });
   const apply = page.getByRole("button", { name: "保存を終えて更新を適用" });
   await expect(
@@ -62,6 +66,10 @@ test("自由計算の下書き保存失敗は再保存または確認した破�
   await page.evaluate(() => window.dispatchEvent(new Event("online")));
   await expect(apply).toBeEnabled();
   await page.reload();
+  await page
+    .getByRole("navigation", { name: "機能切り替え" })
+    .getByRole("button", { name: "自由計算", exact: true })
+    .click();
   await expect(attack.getByLabel("atk ランク", { exact: true })).toHaveValue(
     "3",
   );
@@ -78,6 +86,10 @@ test("認証済みcatalogから専用Workerで自由計算し、入力変更・�
     available ? route.fulfill({ json: catalog }) : route.abort(),
   );
   await page.goto("/");
+  await page
+    .getByRole("navigation", { name: "機能切り替え" })
+    .getByRole("button", { name: "自由計算", exact: true })
+    .click();
   const view = page.getByRole("region", { name: "自由計算", exact: true });
   await expect(
     view.getByRole("heading", { name: "通常（命中時）", exact: true }),
@@ -154,6 +166,10 @@ test("認証済みcatalogから専用Workerで自由計算し、入力変更・�
   await expect(normal).toContainText("ダメージ");
   available = false;
   await page.reload();
+  await page
+    .getByRole("navigation", { name: "機能切り替え" })
+    .getByRole("button", { name: "自由計算", exact: true })
+    .click();
   await expect(
     page.getByRole("region", { name: "自由計算", exact: true }),
   ).toContainText("端末の保存版・オフライン");
@@ -172,6 +188,10 @@ test("認証済みcatalogから専用Workerで自由計算し、入力変更・�
   );
   available = true;
   await page.reload();
+  await page
+    .getByRole("navigation", { name: "機能切り替え" })
+    .getByRole("button", { name: "自由計算", exact: true })
+    .click();
   await expect(view).toContainText("未保存の下書き");
   await expect(defense.getByLabel("atk ランク", { exact: true })).toHaveValue(
     "0",

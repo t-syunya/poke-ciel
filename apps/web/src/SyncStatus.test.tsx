@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { BattleWorkspace } from "./BattleWorkspace";
 import { SyncStatus } from "./SyncStatus";
 import { TemporaryInfo } from "./TemporaryInfo";
+import { WorkspaceNavigation } from "./WorkspaceNavigation";
 
 const harness = vi.hoisted(() => ({
   slots: [] as unknown[],
@@ -61,6 +62,14 @@ function render(
   harness.cursor = 0;
   return SyncStatus({ onUpdateSafety, onBattleState });
 }
+function descendants(node: unknown): ReactElement[] {
+  if (Array.isArray(node)) return node.flatMap(descendants);
+  if (node && typeof node === "object" && "props" in node) {
+    const element = node as ReactElement<Record<string, unknown>>;
+    return [element, ...Object.values(element.props).flatMap(descendants)];
+  }
+  return [];
+}
 function comparisonButton(
   node: unknown,
 ): ReactElement<{ onClick: () => Promise<void> }> | undefined {
@@ -75,11 +84,41 @@ function comparisonButton(
       onClick: () => Promise<void>;
     }>;
     if (element.props.children === "最新版と比較") return element;
-    return comparisonButton(element.props.children);
+    return Object.values(element.props).map(comparisonButton).find(Boolean);
   }
 }
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+it("競合・保存停止をデータ管理の非表示領域から分離して通知する", () => {
+  vi.stubGlobal("window", {
+    addEventListener() {},
+    removeEventListener() {},
+    setInterval() {},
+    clearInterval() {},
+  });
+  vi.stubGlobal("BroadcastChannel", undefined);
+  harness.slots = [];
+  harness.session.owner = "alice";
+  render();
+  const cleanup = harness.effect?.();
+  for (const [conflicts, blocked] of [
+    [1, 0],
+    [0, 1],
+    [0, 0],
+  ]) {
+    harness.notify({ status: "ready", conflicts, blocked, pending: 0 });
+    const navigation = descendants(render()).find(
+      (element) => element.type === WorkspaceNavigation,
+    ) as ReactElement<{ dataNotice: unknown; data: unknown }>;
+    const alerts = descendants(navigation.props.dataNotice).filter(
+      (element) => (element.props as { role?: string }).role === "alert",
+    );
+    expect(alerts).toHaveLength(conflicts || blocked ? 1 : 0);
+    expect(descendants(navigation.props.data)).not.toContain(alerts[0]);
+  }
+  cleanup?.();
 });
 
 it("一時情報の終了通知は対戦ワークスペースの活動状態を解除しない", () => {
@@ -100,7 +139,7 @@ it("一時情報の終了通知は対戦ワークスペースの活動状態を�
     if (value) active.add(id);
     else active.delete(id);
   });
-  const children = view.props.children as ReactElement<{
+  const children = descendants(view) as ReactElement<{
     onBattleState: (id: string, value: boolean) => void;
   }>[];
   const workspace = children.find((child) => child?.type === BattleWorkspace);
@@ -220,7 +259,7 @@ it("対戦の作成・削除・復元競合を個体管理の編集・再送へ�
       if (typeof element.type === "function")
         components.push(element.type.name);
       if (element.type === "button") buttons.push(element.props.children);
-      visit(element.props.children);
+      for (const value of Object.values(element.props)) visit(value);
     }
   };
   visit(render());
@@ -258,7 +297,7 @@ it("所有者切替で自由計算の未保存状態を解除し、対戦の回�
   );
   harness.notify({ status: "ready", pending: 0, conflicts: 0, blocked: 0 });
   const view = render(safety);
-  const children = view.props.children as ReactElement<{
+  const children = descendants(view) as ReactElement<{
     onUnsaved?: (value: boolean) => void;
   }>[];
   const calculation = children.find(
