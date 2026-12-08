@@ -36,7 +36,7 @@ export function BattlefieldPreview({
         );
         const hp = hpPresentation(row);
         return (
-          <div key={side}>
+          <div key={side} className={`battle-side battle-side-${side}`}>
             <h4>{side === "own" ? "自分の場" : "相手の場"}</h4>
             <PokemonFrame
               name={
@@ -46,7 +46,7 @@ export function BattlefieldPreview({
                 "未知のポケモン"
               }
             />
-            <p>HP: {hp.label}</p>
+            <p className="battle-hp">HP: {hp.label}</p>
             {hp.value !== null && hp.maximum ? (
               <progress
                 aria-label={`${side === "own" ? "自分" : "相手"}の現在HP`}
@@ -68,11 +68,16 @@ export const opponentMockFixture = [
   "攻撃重視（合成候補）",
 ] as const;
 
-export function OpponentMock() {
+export function OpponentMock({ id }: { id?: string } = {}) {
   return (
-    <section className="battle-mock" aria-label="相手の型推定と環境統計モック">
+    <section
+      id={id}
+      tabIndex={-1}
+      className="battle-mock"
+      aria-label="相手の型推定と環境統計モック"
+    >
       <h3>相手の型推定</h3>
-      <strong>モック・未接続</strong>
+      <strong className="battle-mock-badge">モック・未接続</strong>
       <p>合成fixtureによる配置確認用。実際の候補・確率ではありません。</p>
       <ul>
         {opponentMockFixture.map((label) => (

@@ -186,6 +186,15 @@ it("配置と全画像枠を表示し、場のHPを数値とゲージで併記�
   expect(html).toContain("75 / 200");
   expect(html).toContain('aria-label="自分の現在HP" value="75" max="200"');
   expect(html).toContain("モック・未接続");
+  expect(html).toContain('aria-label="対戦編集の領域へ移動"');
+  for (const area of ["own", "center", "known", "mock"]) {
+    expect(html).toContain(`href="#state-test-${area}"`);
+    expect(html).toContain(`id="state-test-${area}" tabindex="-1"`);
+  }
+  expect(html).toContain(
+    "技・ダメージ比較は、この対戦の検索カタログを取得すると利用できます。",
+  );
+  expect(html).toContain("確認できた情報だけを手動で記録します。");
   expect(html).not.toMatch(/<img|<image/);
 });
 

@@ -374,6 +374,9 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
   await expect(
     opponent.getByRole("combobox", { name: "選出", exact: true }).first(),
   ).toHaveValue("unknown");
+  await actual.screenshot({
+    path: test.info().outputPath("task-28-calculation.png"),
+  });
   const points = targets.getByRole("spinbutton", { name: "atk配分" });
   await points.fill("10");
   const revealedMove = opponent.getByRole("combobox", {
@@ -801,6 +804,23 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
     ).toBeVisible();
   };
   await open();
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  const navigation = workspace.getByRole("navigation", {
+    name: "対戦編集の領域へ移動",
+  });
+  const matchupLink = navigation.getByRole("link", {
+    name: "対面・HP・技比較",
+  });
+  await matchupLink.focus();
+  await page.keyboard.press("Enter");
+  await expect(workspace.locator(".battle-center")).toBeFocused();
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(1440);
+  await page.screenshot({
+    path: test.info().outputPath("task-28-desktop.png"),
+    fullPage: true,
+  });
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(workspace.locator(".pokemon-frame")).toHaveCount(14);
   await expect(workspace.locator(".battle-mock")).toContainText(
@@ -817,6 +837,13 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth),
   ).toBeLessThanOrEqual(390);
+  await navigation.getByRole("link", { name: "相手の判明情報" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(workspace.locator(".battle-known")).toBeFocused();
+  await page.screenshot({
+    path: test.info().outputPath("task-28-narrow.png"),
+    fullPage: true,
+  });
   const states = workspace.getByRole("region", {
     name: "実際と仮想の手動状態",
     exact: true,
