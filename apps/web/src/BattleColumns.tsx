@@ -34,8 +34,9 @@ export function BattleColumns({ children }: { children: ReactNode }) {
   return (
     <>
       <style>{workspaceStyles}</style>
-      <fieldset>
+      <fieldset className="battle-layout-controls">
         <legend>カラム幅</legend>
+        <p>デスクトップの表示幅を調整します。狭い画面では縦に並びます。</p>
         {(["own", "opponent"] as const).map((side) => (
           <label key={side}>
             {side === "own" ? "自分" : "相手"}（{layout[side]}%）
@@ -59,7 +60,7 @@ export function BattleColumns({ children }: { children: ReactNode }) {
         className="battle-columns"
         style={{
           display: "grid",
-          gridTemplateColumns: `${layout.own}fr ${100 - layout.own - layout.opponent}fr ${layout.opponent}fr`,
+          gridTemplateColumns: `minmax(0, ${layout.own}fr) minmax(0, ${100 - layout.own - layout.opponent}fr) minmax(0, ${layout.opponent}fr)`,
           gap: "1rem",
         }}
       >

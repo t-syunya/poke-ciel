@@ -58,7 +58,7 @@ it("保存幅を表示し、変更後の幅を端末だけへ保存する", () =
   hooks.effects[0]?.();
   expect(render().find((e) => e.type === "div")?.props.style).toEqual({
     display: "grid",
-    gridTemplateColumns: "20fr 50fr 30fr",
+    gridTemplateColumns: "minmax(0, 20fr) minmax(0, 50fr) minmax(0, 30fr)",
     gap: "1rem",
   });
   render()
@@ -67,7 +67,7 @@ it("保存幅を表示し、変更後の幅を端末だけへ保存する", () =
   expect(JSON.parse(saved)).toEqual({ own: 30, opponent: 30 });
   expect(
     render().find((e) => e.type === "div")?.props.style?.gridTemplateColumns,
-  ).toBe("30fr 40fr 30fr");
+  ).toBe("minmax(0, 30fr) minmax(0, 40fr) minmax(0, 30fr)");
   const before = saved;
   render()
     .find((e) => e.props["aria-label"] === "自分のカラム幅")
@@ -90,7 +90,7 @@ it("保存拒否でも幅変更を維持し、未保存を明示する", () => {
     ?.props.onChange?.({ target: { value: "15" } });
   expect(
     render().find((e) => e.type === "div")?.props.style?.gridTemplateColumns,
-  ).toBe("25fr 60fr 15fr");
+  ).toBe("minmax(0, 25fr) minmax(0, 60fr) minmax(0, 15fr)");
   expect(render().find((e) => e.type === "output")?.props.children).toBe(
     "幅は変更しましたが、端末への設定保存に失敗しました。",
   );

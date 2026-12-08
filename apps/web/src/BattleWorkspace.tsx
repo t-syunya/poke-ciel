@@ -472,6 +472,7 @@ export function BattleEditorView({
   master?: BattleCatalog;
 }) {
   const battle = editor.battle;
+  const workspaceId = useId();
   const [error, setError] = useState("");
   const [outcome, setOutcome] = useState<BattleResult["outcome"]>("unknown");
   const [reason, setReason] = useState("");
@@ -528,16 +529,35 @@ export function BattleEditorView({
           >
             対戦開始
           </button>
+          <nav className="battle-navigation" aria-label="対戦編集の領域へ移動">
+            {[
+              ["own", "自分のパーティ"],
+              ["center", "対面・HP・技比較"],
+              ["known", "相手の判明情報"],
+              ["mock", "推定（モック）"],
+            ].map(([area, label]) => (
+              <a key={area} href={`#${workspaceId}-${area}`}>
+                {label}
+              </a>
+            ))}
+          </nav>
           <BattleColumns>
             {(["own", "opponent"] as const).map((side) => (
               <section
                 key={side}
+                id={`${workspaceId}-${side === "own" ? "own" : "known"}`}
+                tabIndex={-1}
                 className={side === "own" ? "battle-own" : "battle-known"}
                 aria-label={side === "own" ? "自分の6枠" : "相手の6枠"}
               >
                 <h3>
                   {side === "own" ? "自分のパーティ" : "相手の判明情報・入力"}
                 </h3>
+                <p className="battle-section-hint">
+                  {side === "own"
+                    ? "選出を確認し、場に出すポケモンを選びます。"
+                    : "確認できた情報だけを手動で記録します。推定とは別に保存されます。"}
+                </p>
                 {battle[side].map((member, slot) => (
                   <fieldset key={member?.id ?? `empty-${slot}`}>
                     <legend>枠{slot + 1}</legend>
@@ -756,13 +776,20 @@ export function BattleEditorView({
               </section>
             ))}
             <section
+              id={`${workspaceId}-center`}
+              tabIndex={-1}
               className="battle-center"
               aria-label="実際と仮想の手動状態"
             >
               <h3>場・HP・技とダメージ</h3>
               <BattlefieldPreview battle={battle} species={species} />
-              <h4>実際の手動状態</h4>
               {master && <BattleCalculation editor={editor} master={master} />}
+              {!master && (
+                <p className="battle-section-hint">
+                  技・ダメージ比較は、この対戦の検索カタログを取得すると利用できます。
+                </p>
+              )}
+              <h4 className="battle-state-heading">実際の手動状態</h4>
               {battle.latest && (
                 <BattleStateFields
                   state={battle.latest}
@@ -774,7 +801,7 @@ export function BattleEditorView({
                   }
                 />
               )}
-              <h3>仮想</h3>
+              <h3 className="battle-virtual-heading">仮想</h3>
               <p>仮想の変更は実際の状態・判明情報へ反映されません。</p>
               <button
                 type="button"
@@ -805,7 +832,7 @@ export function BattleEditorView({
                 />
               )}
             </section>
-            <OpponentMock />
+            <OpponentMock id={`${workspaceId}-mock`} />
           </BattleColumns>
           <fieldset>
             <legend>対戦終了</legend>
