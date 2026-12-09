@@ -13,7 +13,7 @@ status: accepted
 ## Decision
 
 <!-- SECTION:DECISION:BEGIN -->
-ShowdownのフォルムIDと用途で承認済み素材を引く。空の台帳を出荷し、名前と記号を表示する。比較と運用はdocs/pokemon-images.md参照。
+ShowdownのフォルムIDと用途から PokéAPI Sprites の固定URLを引く。欠損時は名前と記号を表示する。比較と運用はdocs/pokemon-images.md参照。
 <!-- SECTION:DECISION:END -->
 
 ## Consequences

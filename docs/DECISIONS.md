@@ -87,4 +87,4 @@ React/Viteをapps/webに置き、pnpm Workspacesと共通strict TS設定を採�
 
 ## 対戦画面の画像
 
-フォルムIDと用途ごとの承認済み台帳を使う。初期状態は画像なしとする。[比較結果・配信と撤回の方針](pokemon-images.md)
+フォルムIDと用途ごとの台帳から PokéAPI Sprites の固定URLを選び、ブラウザが直接参照する。欠損時は名前と記号を表示する。[比較結果・配信と撤回の方針](pokemon-images.md)

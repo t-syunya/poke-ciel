@@ -1,26 +1,26 @@
 import { expect, it } from "vitest";
-import { type ImageProvider, pokemonImage } from "./pokemonImages";
+import { pokemonImage } from "./pokemonImages";
 
-it("有効な提供元からフォルムと用途の一致するローカル素材だけを選ぶ", () => {
-  const icon = {
-    file: "wash.png",
-    origin: "fixture",
-    rightsHolder: "fixture",
-    terms: "fixture",
-    approval: "fixture",
-  };
-  const provider: ImageProvider = {
-    enabled: true,
-    source: "fixture",
-    forms: new Map([["rotomwash", { icon }]]),
-  };
-  const resolve = (form: string) => pokemonImage(form, "icon", [provider]);
-  expect(resolve("rotomwash")).toBe("/pokemon-images/wash.png");
-  expect(resolve("rotom")).toBeUndefined();
-  expect(pokemonImage("rotomwash", "artwork", [provider])).toBeUndefined();
-  provider.enabled = false;
-  expect(resolve("rotomwash")).toBeUndefined();
-  provider.enabled = true;
-  icon.file = "../external.png";
-  expect(resolve("rotomwash")).toBeUndefined();
+it("固定版の手持ちアイコンと対面イラストをフォルム別に返す", () => {
+  const root =
+    "https://raw.githubusercontent.com/PokeAPI/sprites/d7b009d97244ac1454f6ef44ed808ad5b9f8edab/sprites/pokemon";
+  for (const [form, id] of Object.entries({
+    garchomp: 445,
+    garchompmega: 10058,
+    rotomwash: 10009,
+    raichualola: 10100,
+  })) {
+    expect(pokemonImage(form, "icon")).toBe(
+      `${root}/versions/generation-ix/champions/icons/${id}.png`,
+    );
+    expect(pokemonImage(form, "artwork")).toBe(
+      `${root}/other/official-artwork/${id}.png`,
+    );
+  }
+  expect(pokemonImage("maushold", "artwork")).toContain("/10257.png");
+  expect(pokemonImage("mausholdfour", "artwork")).toContain("/925.png");
+  expect(pokemonImage("bulbasaur", "icon")).toBeUndefined();
+  for (const form of [undefined, "unknown-form", "constructor", "__proto__"]) {
+    expect(pokemonImage(form, "artwork")).toBeUndefined();
+  }
 });

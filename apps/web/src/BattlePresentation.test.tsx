@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import { OpponentMock, PokemonFrame } from "./BattlePresentation";
 
-it("未知・欠損・許諾未確認で外部画像を生成しない", () => {
+it("フォルム未指定で外部画像を生成しない", () => {
   for (const name of [
     "",
     "未知のポケモン",
@@ -11,7 +11,7 @@ it("未知・欠損・許諾未確認で外部画像を生成しない", () => {
   ]) {
     const html = renderToStaticMarkup(<PokemonFrame name={name} />);
     expect(html).toContain(name || "未知のポケモン");
-    expect(html).toContain("画像未提供（許諾未確認）");
+    expect(html).toContain("画像未提供");
     expect(html).not.toMatch(/<img|https?:|src=/);
   }
 });

@@ -769,7 +769,7 @@ test("消失した対戦を別IDへ復旧し、再読込しても元IDを再作�
   expect(created).toHaveLength(1);
 });
 
-function fixture() {
+function fixture(speciesId = raw.speciesId) {
   const versions = {
     rulesetId: "test",
     dataVersion: "test",
@@ -780,7 +780,7 @@ function fixture() {
     revision: 0,
     kind: "individual",
     id: raw.id,
-    build: raw,
+    build: { ...raw, speciesId },
     boxId: null,
     memo: "原本",
   });
@@ -810,7 +810,11 @@ function fixture() {
 test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・終了する", async ({
   page,
 }) => {
-  const { battle, individual } = fixture();
+  const { battle, individual } = fixture("rotomwash");
+  await page.route(
+    "https://raw.githubusercontent.com/PokeAPI/sprites/**",
+    (route) => route.fulfill({ status: 404 }),
+  );
   let cloud = structuredClone(battle);
   let connected = true;
   const sent: (typeof battle)[] = [];
@@ -859,6 +863,11 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
     ).toBeVisible();
   };
   await open();
+  const frame = workspace.locator(".battle-own .pokemon-frame").first();
+  await frame.scrollIntoViewIfNeeded();
+  await expect(frame).toContainText("画像を表示できません");
+  await expect(frame).toContainText("rotomwash");
+  await expect(frame.locator(".pokemon-placeholder")).toBeVisible();
   await page.setViewportSize({ width: 1440, height: 1000 });
   const navigation = workspace.getByRole("navigation", {
     name: "対戦編集の領域へ移動",
@@ -958,7 +967,7 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
   expect(
     sent.every((value) => !("virtual" in value) && !("undo" in value)),
   ).toBe(true);
-  expect(individual.build).toEqual(raw);
+  expect(individual.build).toEqual({ ...raw, speciesId: "rotomwash" });
   await page.reload();
   await open();
   await expect(

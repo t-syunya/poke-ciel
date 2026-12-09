@@ -1,32 +1,18 @@
-export type ImageUse = "artwork" | "icon";
+import forms from "./pokeApiSprites.json";
 
-type Asset = {
-  file: string;
-  origin: string;
-  rightsHolder: string;
-  terms: string;
-  approval: string;
+export type ImageUse = keyof typeof forms;
+
+const enabled = true;
+const revision = "d7b009d97244ac1454f6ef44ed808ad5b9f8edab";
+const root = `https://raw.githubusercontent.com/PokeAPI/sprites/${revision}/sprites/pokemon`;
+const directories = {
+  icon: "versions/generation-ix/champions/icons",
+  artwork: "other/official-artwork",
 };
 
-export type ImageProvider = {
-  enabled: boolean;
-  source: string;
-  forms: ReadonlyMap<string, Partial<Record<ImageUse, Asset>>>;
-};
-
-// Only human-reviewed entries belong here. Battle and master data cannot supply URLs.
-const providers: ImageProvider[] = [];
-
-export function pokemonImage(
-  form: string | undefined,
-  use: ImageUse,
-  catalog: readonly ImageProvider[] = providers,
-) {
-  if (!form) return;
-  for (const provider of catalog) {
-    const asset = provider.enabled && provider.forms.get(form)?.[use];
-    if (asset && /^[a-zA-Z0-9_-]+\.(png|webp)$/.test(asset.file)) {
-      return `/pokemon-images/${asset.file}`;
-    }
+export function pokemonImage(form: string | undefined, use: ImageUse) {
+  const ids: Readonly<Record<string, number>> = forms[use];
+  if (enabled && form && Object.hasOwn(ids, form)) {
+    return `${root}/${directories[use]}/${ids[form]}.png`;
   }
 }

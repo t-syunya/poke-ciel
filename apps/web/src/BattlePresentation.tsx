@@ -23,6 +23,8 @@ export function PokemonFrame({
         <img
           className="pokemon-image"
           src={src}
+          referrerPolicy="no-referrer"
+          loading="lazy"
           alt=""
           onError={() => setFailed(src)}
         />
@@ -34,9 +36,7 @@ export function PokemonFrame({
       <span>
         {name || "未知のポケモン"}
         {!available && (
-          <small>
-            {src ? "画像を表示できません" : " / 画像未提供（許諾未確認）"}
-          </small>
+          <small>{src ? "画像を表示できません" : " / 画像未提供"}</small>
         )}
       </span>
     </div>
