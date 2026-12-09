@@ -213,7 +213,11 @@ test("個体の性格を日本語で検索し、不明への変更を保存す�
     revision: 0,
     id: build.id,
     kind: "individual",
-    build: { ...build, natureId: "futurenature" },
+    build: {
+      ...build,
+      natureId: "futurenature",
+      statPoints: { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
+    },
     memo: "性格編集",
     boxId: null,
   };
@@ -337,9 +341,6 @@ test("パーティの合法性と開始時コピーを確認し、編集・参�
     .selectOption("party");
   await view.getByRole("button", { name: "一覧を取得" }).click();
   await view.getByRole("button", { name: "編集", exact: true }).click();
-  await view
-    .getByRole("button", { name: "この版の日本語検索を有効にする" })
-    .click();
   await expect(view.getByLabel("ルールを検索", { exact: true })).toBeVisible();
   await view
     .getByLabel("ルールを検索", { exact: true })

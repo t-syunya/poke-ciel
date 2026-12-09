@@ -135,6 +135,28 @@ export class SyncSession {
   }
   // Virtual calculations stay outside the resource outbox. Owner identity
   // comes from the verified session. Synchronous writes cannot outlive logout.
+  listCalculationDraftVersions() {
+    if (!this.owner || !this.store) throw new Error("session unavailable");
+    const storage = this.calculationStorage();
+    const versions = new Set();
+    for (let index = 0; index < storage.length; index++) {
+      const key = storage.key(index);
+      try {
+        const parts = JSON.parse(key);
+        if (
+          Array.isArray(parts) &&
+          parts.length === 3 &&
+          parts[0] === "poke-ciel-calculation-v1" &&
+          parts[1] === this.owner &&
+          this.loadCalculationDraft(parts[2])
+        )
+          versions.add(parts[2]);
+      } catch {
+        // Unrelated or damaged entries must not hide other saved drafts.
+      }
+    }
+    return [...versions].sort();
+  }
   loadCalculationDraft(dataVersion) {
     if (!this.owner || !this.store) throw new Error("session unavailable");
     if (

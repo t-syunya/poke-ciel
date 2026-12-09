@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { search } from "../../../packages/master/src/catalog.mjs";
 
 export type NamedEntry = {
@@ -29,7 +29,7 @@ export function CatalogChoice({
   value,
   onChange,
   empty,
-  keyboardSearch = false,
+  keyboardSearch = true,
 }: {
   label: string;
   entries: NamedEntry[];
@@ -40,7 +40,15 @@ export function CatalogChoice({
 }) {
   const [query, setQuery] = useState("");
   const [highlight, setHighlight] = useState(0);
+  const [open, setOpen] = useState(false);
+  const [composing, setComposing] = useState(false);
+  const listId = useId();
   const filtered = catalogChoices(entries, query);
+  const activeIndex = Math.min(highlight, Math.max(0, filtered.length - 1));
+  const choose = (id: string) => {
+    onChange(id);
+    setOpen(false);
+  };
   const selected = entries.find((entry) => entry.id === value);
   const options =
     selected && !filtered.some((entry) => entry.id === value)
@@ -51,35 +59,76 @@ export function CatalogChoice({
       <label>
         {label}を検索
         <input
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded={open}
+          aria-controls={listId}
+          aria-activedescendant={
+            open && filtered[activeIndex]
+              ? `${listId}-${activeIndex}`
+              : undefined
+          }
           value={query}
+          onFocus={() => setOpen(true)}
+          onBlur={() => setOpen(false)}
+          onCompositionStart={() => setComposing(true)}
+          onCompositionEnd={() => setComposing(false)}
           onChange={(event) => {
             setQuery(event.target.value);
             setHighlight(0);
+            setOpen(true);
           }}
           onKeyDown={(event) => {
-            if (!keyboardSearch || event.nativeEvent.isComposing) return;
+            if (
+              !keyboardSearch ||
+              composing ||
+              event.nativeEvent.isComposing ||
+              event.keyCode === 229
+            )
+              return;
+            if (event.key === "Escape") {
+              setOpen(false);
+              return;
+            }
             if (event.key === "ArrowDown" || event.key === "ArrowUp") {
               event.preventDefault();
+              setOpen(true);
               if (filtered.length)
                 setHighlight(
-                  (highlight +
+                  (activeIndex +
                     (event.key === "ArrowDown" ? 1 : -1) +
                     filtered.length) %
                     filtered.length,
                 );
-            } else if (event.key === "Enter" && filtered[highlight]) {
+            } else if (event.key === "Enter" && open && filtered[activeIndex]) {
               event.preventDefault();
-              onChange(filtered[highlight].id);
+              choose(filtered[activeIndex].id);
             }
           }}
         />
       </label>
-      {keyboardSearch && filtered[highlight] && (
-        <output>
-          登録候補: {filtered[highlight].nameJa ?? filtered[highlight].id}
-          （上下キーで変更、Enterで登録）
-        </output>
-      )}
+      <div
+        id={listId}
+        role="listbox"
+        aria-label={`${label}の候補`}
+        hidden={!open}
+      >
+        {filtered.map((entry, index) => (
+          <button
+            key={entry.id}
+            id={`${listId}-${index}`}
+            type="button"
+            role="option"
+            aria-selected={index === activeIndex}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => {
+              if (!composing) choose(entry.id);
+            }}
+          >
+            {entry.nameJa ?? entry.id}
+          </button>
+        ))}
+      </div>
       <label>
         {label}
         <select
