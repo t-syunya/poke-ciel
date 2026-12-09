@@ -157,7 +157,8 @@ it("未知版・エンジン・欠落/他者参照・応答ID/revision不一致�
   const api = session();
   await expect(
     reviewCollection(api, individual, { ...selection, dataVersion: "" }),
-  ).rejects.toThrow();
+  ).resolves.toHaveProperty("status", "reviewed");
+  expect(api.loadCatalog).toHaveBeenCalledWith(null);
   await expect(
     reviewCollection(api, party, { ...selection, dataVersion: "?" }),
   ).resolves.toHaveProperty("status", "ready");

@@ -46,11 +46,14 @@ test("自由計算の下書き保存失敗は再保存または確認した破�
   const attack = view.getByRole("group", { name: "攻撃側", exact: true });
   await attack.getByLabel("atk ランク", { exact: true }).fill("2");
   await expect(view).toContainText("下書きを保存できません");
+  await expect(
+    view.getByLabel("保存済み下書き", { exact: true }),
+  ).toBeDisabled();
   await page.evaluate(() => window.dispatchEvent(new Event("online")));
   await expect(apply).toBeDisabled();
-  await expect(
-    view.getByRole("button", { name: "版を読み込む" }),
-  ).toBeDisabled();
+  await expect(view.getByRole("button", { name: "版を読み込む" })).toHaveCount(
+    0,
+  );
   page.once("dialog", (dialog) => dialog.accept());
   await view.getByRole("button", { name: "未保存の変更を破棄" }).click();
   await expect(attack.getByLabel("atk ランク", { exact: true })).toHaveValue(

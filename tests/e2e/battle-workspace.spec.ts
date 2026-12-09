@@ -1,9 +1,11 @@
+import { createHash } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import {
   activateBattle,
   prepareBattle,
 } from "../../packages/domain/src/battle";
 import { individualSchema, partySchema } from "../../packages/domain/src/index";
+import { encode } from "../../packages/master/src/catalog.mjs";
 import raw from "../fixtures/domain/build-v1.json";
 import catalog from "../fixtures/m04-catalog.json";
 
@@ -438,6 +440,7 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
   await points.fill("10");
   const revealedMove = opponent.getByRole("combobox", {
     name: "枠1の判明技1",
+    exact: true,
   });
   await revealedMove.selectOption({ index: 1 });
   await expect(points).toHaveValue("10");
@@ -974,4 +977,68 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
     workspace.getByRole("button", { name: "Undo", exact: true }),
   ).toHaveCount(0);
   await expect(workspace).toContainText("終了: win");
+});
+
+test("保存対戦の旧版取得失敗で最新版を要求せず、入力を保持して同じ版を再試行する", async ({
+  page,
+}) => {
+  const { battle } = fixture("alpha");
+  const pinned = structuredClone(catalog);
+  pinned.dataVersion = battle.versions.dataVersion;
+  pinned.master.dataVersion = pinned.dataVersion;
+  pinned.sha256 = createHash("sha256")
+    .update(encode(pinned.master))
+    .digest("hex");
+  let fail = true;
+  const requests: string[] = [];
+  await page.route("**/api/me", (route) =>
+    route.fulfill({ json: { id: "pinned-retry" } }),
+  );
+  await page.route("**/api/catalog**", (route) => {
+    requests.push(new URL(route.request().url()).pathname);
+    return route.fulfill(fail ? { status: 503, json: {} } : { json: pinned });
+  });
+  await page.route(`**/api/resources/${battle.id}`, (route) =>
+    route.fulfill({
+      json: {
+        resourceId: battle.id,
+        revision: battle.revision,
+        payload: battle,
+      },
+    }),
+  );
+  await page.route("**/api/temporary/**", (route) =>
+    route.fulfill({ status: 404 }),
+  );
+  await page.goto("/");
+  const workspace = page.getByRole("region", {
+    name: "対戦ワークスペース",
+    exact: true,
+  });
+  await workspace.getByLabel("保存対戦ID", { exact: true }).fill(battle.id);
+  await workspace.getByRole("button", { name: "開く", exact: true }).click();
+  await expect(workspace).toContainText(
+    "記録された版のカタログを取得・検証できません",
+  );
+  const states = workspace.getByRole("region", {
+    name: "実際と仮想の手動状態",
+    exact: true,
+  });
+  await states.getByLabel("最大HP", { exact: true }).fill("100");
+  await states.getByLabel("最大HP", { exact: true }).blur();
+  await states.getByLabel("正確HP", { exact: true }).fill("75");
+  await states.getByLabel("正確HP", { exact: true }).blur();
+  const beforeRetry = requests.length;
+  fail = false;
+  await workspace
+    .getByRole("button", { name: "記録版のカタログ取得を再試行", exact: true })
+    .click();
+  await expect(workspace).toContainText("記録された版のカタログを取得しました");
+  await expect(states.getByLabel("正確HP", { exact: true })).toHaveValue("75");
+  expect(requests.length).toBeGreaterThan(beforeRetry);
+  expect(
+    requests.every(
+      (path) => path === `/api/catalog/${battle.versions.dataVersion}`,
+    ),
+  ).toBe(true);
 });

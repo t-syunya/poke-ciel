@@ -76,6 +76,7 @@ export class SyncSession {
     sha256: string;
     master: unknown;
   }>;
+  listCalculationDraftVersions(): string[];
   loadCalculationDraft(dataVersion: string): {
     schemaVersion: 1;
     context: Context;

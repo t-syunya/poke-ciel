@@ -1519,7 +1519,7 @@ export function BattleWorkspace({
                 } catch {
                   if (active())
                     setMessage(
-                      "端末の保存内容を復元しました。検索カタログを取得できないため、日本語検索・判明情報入力は利用できません。",
+                      "端末の保存内容を復元しました。記録された版のカタログを取得・検証できません。入力は保持しています。接続・ログインを確認し、「記録版のカタログ取得を再試行」を押してください。最新版への置換は行いません。日本語検索・判明情報入力・計算は利用できません。",
                     );
                 }
               }
@@ -1528,6 +1528,30 @@ export function BattleWorkspace({
         >
           開く
         </button>
+        {saved && !master && (
+          <button
+            type="button"
+            onClick={() =>
+              void perform(async (active) => {
+                const version = saved.editor.battle.versions.dataVersion;
+                const catalog = await session.loadCatalog(version);
+                if (catalog.dataVersion !== version)
+                  throw new Error("Version mismatch");
+                if (!active()) return;
+                setSpecies(
+                  (catalog.master as { species: NamedEntry[] }).species,
+                );
+                setFacts(catalog.master as NonNullable<typeof facts>);
+                setMaster(catalog.master as BattleCatalog);
+                setMessage(
+                  "記録された版のカタログを取得しました。対戦の入力は保持しています。",
+                );
+              })
+            }
+          >
+            記録版のカタログ取得を再試行
+          </button>
+        )}
       </fieldset>
       <output>{message}</output>
       {candidate && localConflict && !busy && (
