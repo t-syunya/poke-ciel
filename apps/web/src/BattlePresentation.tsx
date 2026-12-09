@@ -1,17 +1,43 @@
+import { useState } from "react";
 import type { Battle } from "../../../packages/domain/src/battle";
 import { hpPresentation } from "./battleHpPresentation";
 import type { NamedEntry } from "./CatalogChoice";
 
-// No URL input: unknown, missing and unlicensed assets never trigger requests.
-export function PokemonFrame({ name }: { name: string }) {
+import { type ImageUse, pokemonImage } from "./pokemonImages";
+
+export function PokemonFrame({
+  name,
+  form,
+  use = "icon",
+}: {
+  name: string;
+  form?: string | undefined;
+  use?: ImageUse;
+}) {
+  const src = pokemonImage(form, use);
+  const [failed, setFailed] = useState<string>();
+  const available = src && failed !== src;
   return (
     <div className="pokemon-frame">
-      <span className="pokemon-placeholder" aria-hidden="true">
-        ◇
-      </span>
+      {available ? (
+        <img
+          className="pokemon-image"
+          src={src}
+          referrerPolicy="no-referrer"
+          loading="lazy"
+          alt=""
+          onError={() => setFailed(src)}
+        />
+      ) : (
+        <span className="pokemon-placeholder" aria-hidden="true">
+          ◇
+        </span>
+      )}
       <span>
         {name || "未知のポケモン"}
-        <small> / 画像未提供（許諾未確認）</small>
+        {!available && (
+          <small>{src ? "画像を表示できません" : " / 画像未提供"}</small>
+        )}
       </span>
     </div>
   );
@@ -39,6 +65,8 @@ export function BattlefieldPreview({
           <div key={side} className={`battle-side battle-side-${side}`}>
             <h4>{side === "own" ? "自分の場" : "相手の場"}</h4>
             <PokemonFrame
+              form={member?.speciesId}
+              use="artwork"
               name={
                 species.find((entry) => entry.id === member?.speciesId)
                   ?.nameJa ??

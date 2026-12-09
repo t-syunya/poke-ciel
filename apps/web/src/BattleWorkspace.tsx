@@ -601,6 +601,7 @@ export function BattleEditorView({
                   <fieldset key={member?.id ?? `empty-${slot}`}>
                     <legend>枠{slot + 1}</legend>
                     <PokemonFrame
+                      form={member?.speciesId}
                       name={
                         species.find((entry) => entry.id === member?.speciesId)
                           ?.nameJa ??

@@ -84,3 +84,7 @@ P00-13の[規約確認記録](game-tournament-terms.md)に基づき、PJCS 2026�
 ## P00-03 開発基盤
 
 React/Viteをapps/webに置き、pnpm Workspacesと共通strict TS設定を採用する。Biome、Vitestをmake checkに統合し、Playwrightはmake check-browserで追加実行する。既存Checks / checkはmake check-browserを実行する。固定バージョン・lockfileによる再現性を要求する。lockfileを同梱。単体・lint・型・ビルドのnative検証は成功。親の標準検出対象はmake checkであり、その再検証は親validation sandboxで行う。ブラウザ検証は通常ホストの成功ログを確認済みで、GitHub CIの実行結果は公開前のため未確認。[実装・検証記録](P00-03.md)参照。
+
+## 対戦画面の画像
+
+フォルムIDと用途ごとの台帳から PokéAPI Sprites の固定URLを選び、ブラウザが直接参照する。欠損時は名前と記号を表示する。[比較結果・配信と撤回の方針](pokemon-images.md)

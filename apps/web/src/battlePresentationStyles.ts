@@ -26,6 +26,7 @@ export const workspaceStyles = `
 .battle-columns table { width: 100%; table-layout: fixed; overflow-wrap: anywhere; }
 .battle-columns th, .battle-columns td { padding: 4px; text-align: left; }
 .pokemon-frame { display: flex; align-items: center; gap: 8px; margin: 8px 0; overflow-wrap: anywhere; }
+.pokemon-image { width: 64px; height: 64px; flex: 0 0 64px; object-fit: contain; }
 .pokemon-placeholder { display: grid; place-items: center; width: 64px; height: 64px; flex: 0 0 64px; background: #e0e8f0; border: 1px dashed #70869b; border-radius: 8px; font-size: 28px; }
 .pokemon-frame small { display: block; color: #405870; font-size: .75rem; }
 .battle-field, .battle-comparisons { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }

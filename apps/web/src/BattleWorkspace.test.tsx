@@ -199,6 +199,21 @@ it("配置と全画像枠を表示し、場のHPを数値とゲージで併記�
     full: false,
     fainted: false,
   };
+  for (const side of ["own", "opponent"] as const) {
+    const member = editor.battle[side].find((entry) => entry !== null);
+    if (!member) throw new Error("Missing member");
+    for (let slot = 0; slot < 6; slot++) {
+      editor.battle[side][slot] = {
+        ...member,
+        id:
+          slot === 0
+            ? member.id
+            : uuidSchema.parse(id((side === "own" ? 40 : 50) + slot)),
+        speciesId: showdownIdSchema.parse("rotomwash"),
+      };
+    }
+    state.activeSlots[side] = [member.id];
+  }
   const html = renderToStaticMarkup(
     <BattleEditorView editor={editor} change={() => {}} species={[]} />,
   );
@@ -222,7 +237,13 @@ it("配置と全画像枠を表示し、場のHPを数値とゲージで併記�
     "技・ダメージ比較は、この対戦の検索カタログを取得すると利用できます。",
   );
   expect(html).toContain("確認できた情報だけを手動で記録します。");
-  expect(html).not.toMatch(/<img|<image/);
+  const images = html.match(/<img[^>]+>/g) ?? [];
+  expect(
+    images.filter((img) => img.includes("/champions/icons/10009.png")),
+  ).toHaveLength(12);
+  expect(
+    images.filter((img) => img.includes("/official-artwork/10009.png")),
+  ).toHaveLength(2);
 });
 
 it("別ID復旧は耐久保存後に元要求を取り下げ、途中失敗では同じ復旧先を再使用する", async () => {
