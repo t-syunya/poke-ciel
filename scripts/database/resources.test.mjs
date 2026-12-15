@@ -1598,6 +1598,55 @@ test("resource pagination binds cursors to both owner and filter", async (t) => 
   );
 });
 
+test("history searches all approved battle pages or rejects the entire read", async (context) => {
+  const { sqlite, db } = fixture();
+  context.after(() => sqlite.close());
+  let authenticated = "owner";
+  const origin = "https://example.test";
+  const api = { getSession: async () => ({ user: { id: authenticated } }) };
+  const app = createApi(db, { origin }, { api });
+  const session = new SyncSession({
+    temporaryPending: async () => 0,
+    openTemporaryMaintenance: async () => ({ retireCached() {}, close() {} }),
+    open: async () => ({ entries: async () => [], close() {} }),
+    request: (path, options) => app.request(origin + path, options),
+  });
+  await session.tick();
+  assert.deepEqual(await session.searchHistory(), []);
+  const insert = sqlite.prepare(
+    "INSERT INTO resources(id,owner_id,revision,payload) VALUES (?,?,0,?)",
+  );
+  const wins = [];
+  for (let index = 0; index < 54; index++) {
+    const battle = battleResource();
+    battle.id = `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
+    const row =
+      index === 1
+        ? battle
+        : finishBattle(battle, {
+            outcome: index === 2 ? "loss" : "win",
+            reason: "",
+            memo: "",
+            tags: [],
+            finishedAt: "2026-12-06T01:00:00.000Z",
+          });
+    const owner = index === 0 ? "other" : "owner";
+    insert.run(row.id, owner, JSON.stringify(row));
+    if (index > 2) wins.push(row);
+  }
+  assert.equal((await session.searchHistory()).length, 52);
+  assert.deepEqual(await session.searchHistory({ outcome: "win" }), wins);
+  const request = session.request;
+  session.request = (path, options) => {
+    assert.equal(options.headers["X-Expected-Owner"], "owner");
+    if (path.includes("cursor=")) authenticated = "other";
+    return request(path, options);
+  };
+  await assert.rejects(session.searchHistory(), /collection unavailable/);
+  assert.equal(authenticated, "other");
+  assert.equal(session.owner, null);
+});
+
 test("battle discovery binds every page to the visible owner across delayed account switches", async (context) => {
   const { sqlite, db } = fixture();
   context.after(() => sqlite.close());

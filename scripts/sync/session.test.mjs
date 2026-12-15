@@ -1583,6 +1583,79 @@ test("collection discovery validates pagination without granting edit capabiliti
     );
 });
 
+test("history rejects broken continuations without changing the source", async () => {
+  const { session } = fixture();
+  await assert.rejects(session.searchHistory(), /session unavailable/);
+  await session.tick();
+  const payload = finishBattle(battleResource(), {
+    outcome: "win",
+    reason: "",
+    tags: ["初戦"],
+    memo: "",
+    finishedAt: "2026-12-06T01:00:00.000Z",
+  });
+  const original = structuredClone(payload);
+  const items = [{ resourceId: payload.id, revision: 0, payload }];
+  const page = (items, nextCursor = null) => ({
+    ok: true,
+    json: async () => ({ items, nextCursor }),
+  });
+  session.request = async () => page(items);
+  const matches = await session.searchHistory({ tag: "初戦" });
+  assert.ok(Object.isFrozen(matches));
+  const [match] = matches;
+  assert.notEqual(match, payload);
+  assert.ok(Object.isFrozen(match.result.tags));
+  await assert.rejects(session.searchHistory({ from: "bad" }), /Invalid date/);
+  const id = crypto.randomUUID();
+  const missingResult = {
+    resourceId: id,
+    revision: payload.revision,
+    payload: { ...payload, id, result: null },
+  };
+  for (const [expected, ...tail] of [
+    [/collection unavailable/, new Response(null, { status: 503 })],
+    [
+      { name: "TypeError", message: "Invalid domain input" },
+      page([missingResult]),
+    ],
+    [/duplicate history item/, page(items)],
+    [/repeated history cursor/, page([], "second"), page([], "first")],
+  ]) {
+    const pages = [page(items, "first"), ...tail];
+    session.request = async () => pages.shift() ?? page([]);
+    await assert.rejects(session.searchHistory(), expected);
+    assert.equal(pages.length, 0);
+  }
+  assert.deepEqual(payload, original);
+});
+
+test("history stops on cancellation or logout even when the transport ignores abort", async () => {
+  for (const mode of ["before", "during", "last", "logout"]) {
+    const { session } = fixture();
+    await session.tick();
+    const controller = new AbortController();
+    const delayed = Promise.withResolvers();
+    let calls = 0;
+    let signal;
+    session.request = async (_, options) => {
+      calls++;
+      signal = options.signal;
+      return delayed.promise;
+    };
+    if (mode === "before") controller.abort();
+    const pending = session.searchHistory({}, controller.signal);
+    if (mode === "logout") session.hide();
+    else controller.abort();
+    delayed.resolve(
+      Response.json({ items: [], nextCursor: mode === "last" ? null : "next" }),
+    );
+    await assert.rejects(pending, mode === "logout" ? /session/ : /abort/i);
+    assert.equal(calls, mode === "before" ? 0 : 1);
+    if (calls) assert.ok(signal.aborted);
+  }
+});
+
 test("collection discovery rejects wrong kinds, delayed identities and revoked access", async () => {
   for (const mode of ["kind", "response", "body", "401", "403", "503"]) {
     const f = fixture();
