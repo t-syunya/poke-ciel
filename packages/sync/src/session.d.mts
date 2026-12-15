@@ -5,6 +5,10 @@ import type {
   TemporaryEnvelope,
 } from "../../domain/src/index.ts";
 import type { Battle } from "../../domain/src/battle.ts";
+import type { HistoryFilter } from "../../history/src/search.ts";
+type DeepReadonly<Value> = {
+  readonly [Key in keyof Value]: DeepReadonly<Value[Key]>;
+};
 export type BattleDraft = {
   resourceId: string;
   revision: number;
@@ -107,9 +111,14 @@ export class SyncSession {
       payload: CollectionResource;
     }[]
   >;
+  searchHistory(
+    filter?: HistoryFilter,
+    signal?: AbortSignal,
+  ): Promise<DeepReadonly<Battle[]>>;
   listCollection(
     kind: CollectionResource["kind"],
     cursor?: string | null,
+    signal?: AbortSignal,
   ): Promise<{ items: CollectionDraft[]; nextCursor: string | null }>;
   saveCollection(draft: CollectionDraft, input: unknown): Promise<void>;
   loadLocalCollection(

@@ -1,12 +1,21 @@
 import assert from "node:assert/strict";
-import { it } from "vitest";
+import { expectTypeOf, it } from "vitest";
 import {
   activateBattle,
   finishBattle,
   setOpponent,
 } from "../packages/domain/src/battle.ts";
 import { searchHistory } from "../packages/history/src/search.ts";
+import type { SyncSession } from "../packages/sync/src/session.mjs";
 import { battleResource } from "./fixtures/battle-resource.mjs";
+
+it("exposes immutable history snapshots from sync", () => {
+  type Matches = Awaited<ReturnType<SyncSession["searchHistory"]>>;
+  type Result = NonNullable<Matches[number]["result"]>;
+  expectTypeOf<Matches>().toEqualTypeOf<readonly Matches[number][]>();
+  expectTypeOf<Result>().toEqualTypeOf<Readonly<Result>>();
+  expectTypeOf<Result["tags"]>().toEqualTypeOf<readonly string[]>();
+});
 
 const preparing = battleResource();
 const active = activateBattle(battleResource());

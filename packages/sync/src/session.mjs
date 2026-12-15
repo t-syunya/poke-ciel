@@ -12,6 +12,7 @@ import {
   temporaryEnvelopeSchema,
   uuidSchema,
 } from "../../domain/src/index.ts";
+import { searchHistory } from "../../history/src/search.ts";
 import { catalogResponse, openCatalog } from "../../master/src/browser.mjs";
 import { flush, openLocal, sameOutboxEntry } from "./index.mjs";
 import { openTemporaryLocal } from "./temporary-local.mjs";
@@ -877,7 +878,29 @@ export class SyncSession {
     // or membership of drafts, and cannot be used as a saveCollection baseline.
     return snapshot(items);
   }
-  async listCollection(kind, cursor = null) {
+  async searchHistory(filter = {}, signal) {
+    const generation = this.generation;
+    const criteria = { ...filter };
+    const battles = new Map();
+    const cursors = new Set();
+    let cursor = null;
+    do {
+      signal?.throwIfAborted();
+      const page = await this.listCollection("battle", cursor, signal);
+      signal?.throwIfAborted();
+      if (generation !== this.generation) throw new Error("session changed");
+      for (const { resourceId, payload } of page.items) {
+        if (battles.has(resourceId))
+          throw new TypeError("duplicate history item");
+        battles.set(resourceId, payload);
+      }
+      cursor = page.nextCursor;
+      if (cursors.has(cursor)) throw new TypeError("repeated history cursor");
+      cursors.add(cursor);
+    } while (cursor !== null);
+    return snapshot(searchHistory([...battles.values()], criteria));
+  }
+  async listCollection(kind, cursor = null, signal) {
     if (!["individual", "box", "party", "battle"].includes(kind))
       throw new TypeError("invalid kind");
     if (
@@ -893,7 +916,9 @@ export class SyncSession {
       ...(kind === "battle" && { headers: { "X-Expected-Owner": this.owner } }),
       credentials: "same-origin",
       cache: "no-store",
-      signal: this.abort.signal,
+      signal: signal
+        ? AbortSignal.any([this.abort.signal, signal])
+        : this.abort.signal,
     });
     if (generation !== this.generation) throw new Error("session changed");
     if ([401, 403].includes(response.status)) this.hide();
