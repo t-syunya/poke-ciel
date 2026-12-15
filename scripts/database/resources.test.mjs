@@ -1598,6 +1598,80 @@ test("resource pagination binds cursors to both owner and filter", async (t) => 
   );
 });
 
+test("battle discovery binds every page to the visible owner across delayed account switches", async (context) => {
+  const { sqlite, db } = fixture();
+  context.after(() => sqlite.close());
+  const insert = sqlite.prepare(
+    "INSERT INTO resources(id,owner_id,revision,payload) VALUES (?,?,0,?)",
+  );
+  const other = battleResource();
+  insert.run(other.id, "other", JSON.stringify(other));
+  for (let index = 0; index < 51; index++) {
+    const battle = battleResource();
+    insert.run(battle.id, "owner", JSON.stringify(battle));
+  }
+  let authenticated = "owner";
+  const origin = "https://example.test";
+  const api = { getSession: async () => ({ user: { id: authenticated } }) };
+  const app = createApi(db, { origin }, { api });
+  const url = `${origin}/api/resources?kind=battle`;
+  for (const expected of ["", "owner, owner", "other"]) {
+    const response = await app.request(url, {
+      headers: { "X-Expected-Owner": expected },
+    });
+    assert.equal(response.status, 403);
+    assert.equal((await response.json()).items, undefined);
+  }
+  const session = new SyncSession({
+    temporaryPending: async () => 0,
+    openTemporaryMaintenance: async () => ({ retireCached() {}, close() {} }),
+    open: async () => ({ entries: async () => [], close() {} }),
+    request: (path, options) => app.request(origin + path, options),
+  });
+  await session.tick();
+  const first = await session.listCollection("battle");
+  assert.equal(first.items.length, 50);
+  assert.ok(first.nextCursor);
+  const last = await session.listCollection("battle", first.nextCursor);
+  assert.equal(last.items.length, 1);
+  assert.equal(last.nextCursor, null);
+  authenticated = "other";
+  const legacy = await (await app.request(url)).json();
+  assert.equal(legacy.items.length, 1);
+  assert.equal(legacy.items[0].resourceId, other.id);
+  authenticated = "owner";
+  const request = session.request;
+  for (const cursor of [null, first.nextCursor]) {
+    await session.tick();
+    session.request = async (path, options) => {
+      const headers = new Headers(options.headers);
+      assert.equal(headers.get("X-Expected-Owner"), "owner");
+      assert.equal(
+        origin + path,
+        cursor ? `${url}&cursor=${encodeURIComponent(cursor)}` : url,
+      );
+      authenticated = "other";
+      const response = await request(path, options);
+      authenticated = "owner";
+      assert.equal(response.status, 403);
+      assert.equal((await response.clone().json()).items, undefined);
+      return response;
+    };
+    await assert.rejects(
+      session.listCollection("battle", cursor),
+      /collection unavailable/,
+    );
+    assert.equal(session.owner, null);
+    session.request = request;
+  }
+  authenticated = "other";
+  await session.tick();
+  const single = await session.listCollection("battle");
+  assert.equal(single.items.length, 1);
+  assert.equal(single.items[0].resourceId, other.id);
+  assert.equal(single.nextCursor, null);
+});
+
 test("collection HTTP routes enforce authentication, input, lease, CAS and restore boundaries", async (t) => {
   const f = fixture();
   t.after(() => f.sqlite.close());

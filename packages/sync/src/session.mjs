@@ -890,6 +890,7 @@ export class SyncSession {
     const query = new URLSearchParams({ kind });
     if (cursor !== null) query.set("cursor", cursor);
     const response = await this.request(`/api/resources?${query}`, {
+      ...(kind === "battle" && { headers: { "X-Expected-Owner": this.owner } }),
       credentials: "same-origin",
       cache: "no-store",
       signal: this.abort.signal,
