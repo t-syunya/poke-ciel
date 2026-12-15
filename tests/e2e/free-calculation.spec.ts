@@ -47,7 +47,7 @@ test("自由計算の下書き保存失敗は再保存または確認した破�
   await attack.getByLabel("atk ランク", { exact: true }).fill("2");
   await expect(view).toContainText("下書きを保存できません");
   await expect(
-    view.getByLabel("保存済み下書き", { exact: true }),
+    view.getByRole("combobox", { name: "保存済み下書き", exact: true }),
   ).toBeDisabled();
   await page.evaluate(() => window.dispatchEvent(new Event("online")));
   await expect(apply).toBeDisabled();

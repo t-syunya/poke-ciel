@@ -53,13 +53,15 @@ test("最新版更新後も保存済み下書きの版を取得して復元で�
   await expect(view).toContainText(`データ版 ${latest.dataVersion}`);
   await expect(rank).toHaveValue("0");
   await view
-    .getByLabel("保存済み下書き", { exact: true })
+    .getByRole("combobox", { name: "保存済み下書き", exact: true })
     .selectOption(catalog.dataVersion);
   await expect(view).toContainText(`データ版 ${catalog.dataVersion} /`);
   await expect(view).toContainText("この端末の下書きを復元しました");
   await expect(rank).toHaveValue("2");
   expect(requests).toContain(`/api/catalog/${catalog.dataVersion}`);
-  await view.getByLabel("保存済み下書き", { exact: true }).selectOption("");
+  await view
+    .getByRole("combobox", { name: "保存済み下書き", exact: true })
+    .selectOption("");
   await expect(view).toContainText(`データ版 ${latest.dataVersion}`);
   await expect(rank).toHaveValue("0");
 });
