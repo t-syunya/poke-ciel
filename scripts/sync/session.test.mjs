@@ -1542,6 +1542,7 @@ test("collection discovery validates pagination without granting edit capabiliti
   let requested;
   f.session.request = async (url, options) => {
     requested = url;
+    assert.equal(new Headers(options.headers).has("X-Expected-Owner"), false);
     assert.equal(options.credentials, "same-origin");
     assert.equal(options.cache, "no-store");
     return Response.json(page);

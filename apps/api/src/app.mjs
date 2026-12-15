@@ -471,15 +471,19 @@ export function createApi(
   app.post("/api/resources", async (c) =>
     c.json(await resources.create(c.get("owner"), await body(c)), 201),
   );
-  app.get("/api/resources", async (c) =>
-    c.json(
+  app.get("/api/resources", async (c) => {
+    const owner = c.get("owner");
+    const expected = c.req.header("X-Expected-Owner");
+    if (expected !== undefined && (!expected || expected !== owner))
+      return error(c, 403, "forbidden");
+    return c.json(
       await resources.list(
-        c.get("owner"),
+        owner,
         c.req.query("kind") ?? null,
         c.req.query("cursor") ?? null,
       ),
-    ),
-  );
+    );
+  });
   for (const operation of ["trash", "restore"]) {
     app.post(`/api/resources/:id/${operation}`, async (c) =>
       c.json(
