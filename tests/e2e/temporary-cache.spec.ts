@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
+import ts from "typescript";
 import { routeDomainModules } from "./helpers/domain-modules";
 
 test("製品画面の一時情報は期限丁度で非表示となり再確認でも復活しない", async ({
@@ -153,6 +154,21 @@ test("一時cacheは実IDBで所有者を隔離し再照合失敗では原本を
       route.fulfill({ contentType: "text/javascript", body }),
     );
   }
+  const history = ts.transpileModule(
+    readFileSync("packages/history/src/search.ts", "utf8").replace(
+      '"../../domain/src/battle.ts"',
+      '"/__test/domain/battle.ts"',
+    ),
+    {
+      compilerOptions: {
+        target: ts.ScriptTarget.ES2022,
+        module: ts.ModuleKind.ESNext,
+      },
+    },
+  ).outputText;
+  await page.route("**/history/src/search.ts", (route) =>
+    route.fulfill({ contentType: "text/javascript", body: history }),
+  );
   for (const name of ["index", "session"]) {
     const body = readFileSync(`packages/sync/src/${name}.mjs`, "utf8")
       .replaceAll('"../../domain/src/battle.ts"', '"/__test/domain/battle.ts"')
