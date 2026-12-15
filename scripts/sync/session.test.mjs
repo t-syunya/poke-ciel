@@ -4177,11 +4177,19 @@ test("temporary persistence notification follows enqueue commit and precedes flu
 test("calculation drafts survive reload, isolate owner/version, and never enqueue", async () => {
   const data = new Map();
   const storage = {
+    get length() {
+      return data.size;
+    },
+    key: (index) => [...data.keys()][index] ?? null,
     getItem: (key) => data.get(key) ?? null,
     setItem: (key, value) => data.set(key, value),
   };
   const f = fixture();
   f.session.calculationStorage = () => storage;
+  assert.throws(
+    () => f.session.listCalculationDraftVersions(),
+    /session unavailable/,
+  );
   assert.throws(
     () => f.session.loadCalculationDraft("synthetic"),
     /session unavailable/,
@@ -4224,7 +4232,18 @@ test("calculation drafts survive reload, isolate owner/version, and never enqueu
     defenderMoveId: "",
   };
   assert.equal(f.session.loadCalculationDraft("synthetic"), null);
+  assert.deepEqual(f.session.listCalculationDraftVersions(), []);
   f.session.saveCalculationDraft(input);
+  data.set("unrelated", "{}");
+  data.set(
+    JSON.stringify(["poke-ciel-calculation-v1", "alice", "broken"]),
+    "{",
+  );
+  data.set(
+    JSON.stringify(["poke-ciel-calculation-v1", "alice", "mismatch"]),
+    JSON.stringify(input),
+  );
+  assert.deepEqual(f.session.listCalculationDraftVersions(), ["synthetic"]);
   const saved = f.session.loadCalculationDraft("synthetic");
   assert.deepEqual(saved, input);
   assert.equal(Object.isFrozen(saved.context.attacker), true);
@@ -4235,6 +4254,9 @@ test("calculation drafts survive reload, isolate owner/version, and never enqueu
   await reloaded.session.tick();
   assert.deepEqual(reloaded.session.loadCalculationDraft("synthetic"), input);
   assert.equal(reloaded.session.loadCalculationDraft("other"), null);
+  assert.deepEqual(reloaded.session.listCalculationDraftVersions(), [
+    "synthetic",
+  ]);
   reloaded.identity("bob");
   await reloaded.session.tick();
   assert.throws(
@@ -4243,6 +4265,7 @@ test("calculation drafts survive reload, isolate owner/version, and never enqueu
   );
   await reloaded.session.tick();
   assert.equal(reloaded.session.loadCalculationDraft("synthetic"), null);
+  assert.deepEqual(reloaded.session.listCalculationDraftVersions(), []);
   reloaded.session.saveCalculationDraft({ ...input, defenderMoveId: "tackle" });
   reloaded.identity("alice");
   await reloaded.session.tick();

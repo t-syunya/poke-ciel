@@ -14,6 +14,7 @@ export function WorkspaceNavigation(
   },
 ) {
   const [page, setPage] = useState<(typeof destinations)[number][0]>("battle");
+  const [calculationVisited, setCalculationVisited] = useState(false);
   return (
     <div className="workspace-shell">
       <style>{`
@@ -43,7 +44,10 @@ export function WorkspaceNavigation(
             type="button"
             aria-current={page === id ? "page" : undefined}
             aria-controls={`workspace-${id}`}
-            onClick={() => setPage(id)}
+            onClick={() => {
+              if (id === "calculation") setCalculationVisited(true);
+              setPage(id);
+            }}
           >
             {label}
           </button>
@@ -53,7 +57,7 @@ export function WorkspaceNavigation(
         {destinations.map(([id, label]) => (
           <div key={id} id={`workspace-${id}`} hidden={page !== id}>
             <h2>{label}</h2>
-            {props[id]}
+            {(id !== "calculation" || calculationVisited) && props[id]}
           </div>
         ))}
       </div>

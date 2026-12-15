@@ -4,6 +4,7 @@ import { expect, it } from "vitest";
 import { collectionResourceSchema } from "../../../packages/domain/src/index";
 import build from "../../../tests/fixtures/domain/build-v1.json";
 import {
+  assertOwnStatPoints,
   CollectionFields,
   copyCollection,
   copyPartyMember,
@@ -28,10 +29,15 @@ it("パーティの選択枠だけを独立した個体へ差し替え、端末�
     schemaVersion: 1,
     id: build.id,
     revision: 4,
-    build: { ...build, revision: 4 },
+    build: {
+      ...build,
+      revision: 4,
+      statPoints: { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
+    },
     memo: "原本",
     boxId: null,
   });
+  if (source.kind !== "individual") throw new Error("individual required");
   const sourceBefore = structuredClone(source);
   const id = crypto.randomUUID();
   let saved: unknown;
@@ -45,6 +51,25 @@ it("パーティの選択枠だけを独立した個体へ差し替え、端末�
       saved = copy;
     },
   };
+  await expect(
+    copyPartyMember(
+      {
+        ...session,
+        loadCollection: async () => ({
+          resourceId: source.id,
+          revision: 4,
+          payload: {
+            ...source,
+            build: { ...source.build, statPoints: null },
+          },
+        }),
+      },
+      party,
+      2,
+      id,
+    ),
+  ).rejects.toThrow("配分不明");
+  expect(saved).toBeUndefined();
   const result = await copyPartyMember(session, party, 2, id);
   expect(result.slots).toEqual([build.id, null, id, null, null, null]);
   expect(saved).toMatchObject({
@@ -188,7 +213,7 @@ it("個体の全計算項目と4技枠を原本を変更せず表示する", () 
     "特性",
     "持ち物",
     "レベル",
-    "配分不明",
+    "hp 配分",
     "技1",
     "技4",
     "メモ",
@@ -335,4 +360,31 @@ it("パーティのルール検索は版・空枠・未知の既存ルールを�
   expect(html).toContain("不明・選択対象外: unknown");
   expect(html.match(/個体ID/g)).toHaveLength(6);
   expect(value).toEqual(original);
+});
+
+it("自分の個体は全能力0で新規保存でき、既存の不明配分は確定まで保存を拒否する", () => {
+  const value = newCollection("individual", crypto.randomUUID());
+  if (value.kind !== "individual") throw new Error("individual required");
+  expect(value.build.statPoints).toEqual({
+    hp: 0,
+    atk: 0,
+    def: 0,
+    spa: 0,
+    spd: 0,
+    spe: 0,
+  });
+  expect(() => assertOwnStatPoints(value)).not.toThrow();
+  value.build.statPoints = null;
+  const original = structuredClone(value);
+  const html = renderToStaticMarkup(
+    createElement(CollectionFields, { value, change: () => {} }),
+  );
+  expect(html).toContain("既存の努力値配分は不明");
+  expect(html).toContain("全能力0で配分を確定");
+  expect(html).not.toContain('type="checkbox"');
+  expect(() => assertOwnStatPoints(value)).toThrow("配分不明");
+  expect(value).toEqual(original);
+  expect(() =>
+    assertOwnStatPoints(newCollection("party", crypto.randomUUID())),
+  ).not.toThrow();
 });

@@ -10,7 +10,7 @@ export function CollectionReview({
   session: SyncSession;
   value: CollectionResource;
 }) {
-  const [dataVersion, setDataVersion] = useState("");
+  const dataVersion = "";
   const [rulesetId, setRulesetId] = useState("");
   const [request, setRequest] = useState<{
     value: CollectionResource;
@@ -58,22 +58,13 @@ export function CollectionReview({
       <h3>合法性検査</h3>
       <p>形式の保存と合法性は別です。入力変更後は再検査してください。</p>
       {value.kind === "individual" && (
-        <>
-          <label>
-            検査データ版
-            <input
-              value={dataVersion}
-              onChange={(event) => setDataVersion(event.target.value)}
-            />
-          </label>
-          <label>
-            検査ルールID
-            <input
-              value={rulesetId}
-              onChange={(event) => setRulesetId(event.target.value)}
-            />
-          </label>
-        </>
+        <label>
+          検査ルールID
+          <input
+            value={rulesetId}
+            onChange={(event) => setRulesetId(event.target.value)}
+          />
+        </label>
       )}
       <button
         type="button"

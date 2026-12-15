@@ -21,9 +21,8 @@ export async function reviewCollection(
   if (resource.kind === "box") throw new TypeError("No build to review");
   const version =
     resource.kind === "party" ? resource.dataVersion : selection.dataVersion;
-  if (!version) throw new TypeError("Choose an exact data version");
-  const catalog = await session.loadCatalog(version);
-  if (catalog.dataVersion !== version)
+  const catalog = await session.loadCatalog(version || null);
+  if (version && catalog.dataVersion !== version)
     throw new TypeError("Catalog version mismatch");
   if (resource.kind === "individual")
     return {

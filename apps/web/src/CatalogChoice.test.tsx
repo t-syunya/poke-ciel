@@ -49,3 +49,9 @@ describe("M01日本語辞書からの選択", () => {
     expect(unavailable).toContain("不明・選択対象外: unknown");
   });
 });
+
+it("ガブリアスを部分一致・かな・半角入力で検索する", () => {
+  const species = [{ id: "garchomp", nameJa: "ガブリアス" }];
+  for (const query of ["ガブ", "がぶり", "ｶﾞﾌﾞﾘｱｽ", "ガブリアス"])
+    expect(catalogChoices(species, query)).toMatchObject(species);
+});

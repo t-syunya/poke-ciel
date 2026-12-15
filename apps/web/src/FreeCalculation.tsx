@@ -803,9 +803,10 @@ export function FreeCalculation({
     master: CatalogMaster;
     stale: boolean;
   } | null>(null);
-  const [version, setVersion] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [draftVersions, setDraftVersions] = useState<string[]>([]);
+  const [draftError, setDraftError] = useState("");
   const [selection, setSelection] = useState<{ version: string | null }>({
     version: null,
   });
@@ -813,6 +814,14 @@ export function FreeCalculation({
     let active = true;
     setLoading(true);
     setCatalog(null);
+    try {
+      setDraftVersions(session.listCalculationDraftVersions());
+      setDraftError("");
+    } catch {
+      setDraftError(
+        "保存済み下書きの一覧を取得できません。端末の保存領域を確認してください。",
+      );
+    }
     void session
       .loadCatalog(selection.version)
       .then((value) => {
@@ -841,22 +850,32 @@ export function FreeCalculation({
     <section aria-label="自由計算">
       <h2>自由計算</h2>
       <label>
-        データ版（空欄は最新）
-        <input
-          value={version}
-          onChange={(event) => setVersion(event.target.value)}
-        />
+        保存済み下書き
+        <select
+          value={selection.version ?? ""}
+          disabled={loading || unsaved}
+          onChange={(event) =>
+            setSelection({ version: event.target.value || null })
+          }
+        >
+          <option value="">最新版を自動取得</option>
+          {draftVersions.map((version) => (
+            <option key={version} value={version}>
+              下書き: {version}
+            </option>
+          ))}
+        </select>
       </label>
-      <button
-        type="button"
-        disabled={loading || unsaved}
-        onClick={() => {
-          setCatalog(null);
-          setSelection({ version: version || null });
-        }}
-      >
-        版を読み込む
-      </button>
+      {draftError && <p role="alert">{draftError}</p>}
+      {error && (
+        <button
+          type="button"
+          disabled={loading || unsaved}
+          onClick={() => setSelection({ version: selection.version })}
+        >
+          カタログ取得を再試行
+        </button>
+      )}
       {loading && <output>マスター検証中</output>}
       {error && <p role="alert">{error}</p>}
       {catalog && (

@@ -11,6 +11,9 @@ import type {
 import { CatalogChoice, type NamedEntry } from "./CatalogChoice";
 import { CollectionReview } from "./CollectionReview";
 import { NatureChoice } from "./NatureChoice";
+import { assertOwnStatPoints } from "./ownStatPoints";
+
+export { assertOwnStatPoints } from "./ownStatPoints";
 
 export function newCollection(
   kind: CollectionResource["kind"],
@@ -42,7 +45,7 @@ export function newCollection(
       speciesId: "unknown",
       level: 50,
       stats: { hp: 1, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
-      statPoints: null,
+      statPoints: { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
       natureId: null,
       abilityId: null,
       itemId: null,
@@ -100,6 +103,7 @@ export async function copyPartyMember(
   if (source.payload.kind !== "individual" || source.payload.id !== sourceId)
     throw new TypeError("Individual required");
   const copy = duplicateIndividual(source.payload, newId);
+  assertOwnStatPoints(copy);
   const slots = [...party.slots];
   slots[slot] = copy.id;
   await session.createCollection(copy);
@@ -220,24 +224,32 @@ export function CollectionFields({
             }
           />
         </label>
-        <label>
-          配分不明
-          <input
-            type="checkbox"
-            checked={value.build.statPoints === null}
-            onChange={(event) =>
-              change({
-                ...value,
-                build: {
-                  ...value.build,
-                  statPoints: event.target.checked
-                    ? null
-                    : { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
-                },
-              })
-            }
-          />
-        </label>
+        {value.build.statPoints === null && (
+          <p>
+            既存の努力値配分は不明です。保存前に配分を確定してください。
+            <button
+              type="button"
+              onClick={() =>
+                change({
+                  ...value,
+                  build: {
+                    ...value.build,
+                    statPoints: {
+                      hp: 0,
+                      atk: 0,
+                      def: 0,
+                      spa: 0,
+                      spd: 0,
+                      spe: 0,
+                    },
+                  },
+                })
+              }
+            >
+              全能力0で配分を確定
+            </button>
+          </p>
+        )}
         {value.build.statPoints &&
           (["hp", "atk", "def", "spa", "spd", "spe"] as const).map((key) => (
             <label key={key}>
@@ -344,28 +356,27 @@ export function CollectionFields({
               枠の個体を複製すると、新しい個体を先に端末保存します。パーティの差し替えは別途保存してください。保存せず閉じても複製個体は残ります。
             </p>
           )}
-          {(["rulesetId", "dataVersion", "engineVersion"] as const).map(
-            (key) =>
-              catalog && key === "rulesetId" ? (
-                <CatalogChoice
-                  key={key}
-                  label="ルール"
-                  entries={catalog.rulesets}
-                  value={value.rulesetId}
-                  empty="未選択"
-                  onChange={(rulesetId) => change({ ...value, rulesetId })}
+          {(["rulesetId"] as const).map((key) =>
+            catalog && key === "rulesetId" ? (
+              <CatalogChoice
+                key={key}
+                label="ルール"
+                entries={catalog.rulesets}
+                value={value.rulesetId}
+                empty="未選択"
+                onChange={(rulesetId) => change({ ...value, rulesetId })}
+              />
+            ) : (
+              <label key={key}>
+                {key}
+                <input
+                  value={value[key]}
+                  onChange={(event) =>
+                    change({ ...value, [key]: event.target.value })
+                  }
                 />
-              ) : (
-                <label key={key}>
-                  {key}
-                  <input
-                    value={value[key]}
-                    onChange={(event) =>
-                      change({ ...value, [key]: event.target.value })
-                    }
-                  />
-                </label>
-              ),
+              </label>
+            ),
           )}
           {value.slots.map((id, index) => (
             // Slot position, including an empty slot, is its identity.
@@ -728,6 +739,7 @@ export function CollectionManager({
               type="button"
               onClick={() =>
                 void perform(async (active) => {
+                  assertOwnStatPoints(value);
                   if (creating) await session.createCollection(value);
                   else await session.saveCollectionLocally(draft, value);
                   if (!active()) return;
@@ -765,24 +777,39 @@ export function CollectionCatalogEditor({
   change: (value: CollectionResource) => void;
   copyMember?: ((slot: number) => void) | undefined;
 }) {
-  const [version, setVersion] = useState("");
-  const [request, setRequest] = useState<{ version: string } | null>(null);
+  const [retry, setRetry] = useState(0);
   const [catalog, setCatalog] = useState<CollectionCatalog>();
   const [message, setMessage] = useState("");
-  const selectedVersion = value.kind === "party" ? value.dataVersion : version;
+  const [failed, setFailed] = useState(false);
+  const latest = useRef({ value, change });
+  latest.current = { value, change };
+  const selectedVersion =
+    value.kind === "party" && value.dataVersion !== "未選択"
+      ? value.dataVersion
+      : null;
   useEffect(() => {
+    // A retry explicitly restarts the request without replacing the draft.
+    void retry;
+    if (value.kind === "box") return;
     setCatalog(undefined);
-    setMessage("");
-    if (!request || request.version !== selectedVersion) return;
+    setFailed(false);
     let active = true;
     setMessage("検索用カタログを読込中");
     void session
-      .loadCatalog(request.version)
+      .loadCatalog(selectedVersion)
       .then((result) => {
         if (!active) return;
-        if (result.dataVersion !== request.version)
+        if (selectedVersion && result.dataVersion !== selectedVersion)
           throw new TypeError("Version mismatch");
         setCatalog(result.master as CollectionCatalog);
+        const current = latest.current.value;
+        if (current.kind === "party" && selectedVersion === null) {
+          latest.current.change({
+            ...current,
+            dataVersion: result.dataVersion,
+            engineVersion: "m02-v2",
+          });
+        }
         setMessage(
           result.status === "stale"
             ? "端末の保存版で検索しています。合法性は別途検査してください。"
@@ -790,42 +817,29 @@ export function CollectionCatalogEditor({
         );
       })
       .catch(() => {
-        if (active)
+        if (active) {
+          setFailed(true);
           setMessage(
-            "検索用カタログを取得できません。入力内容は保持しています。",
+            "指定カタログを取得・検証できません。入力内容は保持しています。接続・ログインを確認して再試行してください。",
           );
+        }
       });
     return () => {
       active = false;
     };
-  }, [session, request, selectedVersion]);
+  }, [session, selectedVersion, retry, value.kind]);
   return (
     <>
-      {value.kind !== "box" && (
-        <>
-          {value.kind === "individual" && (
-            <label>
-              検索データ版
-              <input
-                value={version}
-                onChange={(event) => setVersion(event.target.value)}
-              />
-            </label>
-          )}
-          <button
-            type="button"
-            disabled={!selectedVersion}
-            onClick={() => setRequest({ version: selectedVersion })}
-          >
-            この版の日本語検索を有効にする
-          </button>
-          {message && <output>{message}</output>}
-        </>
+      {value.kind !== "box" && message && <output>{message}</output>}
+      {failed && (
+        <button type="button" onClick={() => setRetry(retry + 1)}>
+          カタログ取得を再試行
+        </button>
       )}
       <CollectionFields
         value={value}
         change={change}
-        catalog={request?.version === selectedVersion ? catalog : undefined}
+        catalog={catalog}
         copyMember={copyMember}
       />
     </>
