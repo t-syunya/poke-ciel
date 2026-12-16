@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import type { HistoryFilter } from "../../../packages/history/src/search.ts";
 import type { SyncSession } from "../../../packages/sync/src/session.mjs";
 
 type History = Awaited<ReturnType<SyncSession["searchHistory"]>>;
@@ -13,14 +14,40 @@ function team(members: History[number]["own"]) {
   return members.map((member) => member?.speciesId ?? "不明").join("・");
 }
 
+const fields = {
+  from: "開始日時（下限）",
+  to: "開始日時（上限）",
+  partyId: "構築UUID",
+  opponent: "相手の種族ID",
+  rulesetId: "ルールID",
+  tag: "タグ",
+};
+
+function instant(value: string) {
+  const match =
+    /^(\d{4}|\+(?!00)\d{6}|-(?!000000)\d{6})-(\d\d)-(\d\d)T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,3})?(?:Z|[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00))$/.exec(
+      value,
+    );
+  if (!match) return Number.NaN;
+  const cycleYear = 2000 + (Number(match[1]) % 400);
+  const month = Number(match[2]);
+  const lastDay = new Date(Date.UTC(cycleYear, month, 0)).getUTCDate();
+  return Number(match[3]) > lastDay ? Number.NaN : Date.parse(value);
+}
+
+export function validPeriod({ from, to }: HistoryFilter) {
+  return (from ? instant(from) : -Infinity) <= (to ? instant(to) : Infinity);
+}
+
 export function BattleHistory({ session }: { session: SyncSession }) {
+  const [filter, setFilter] = useState<HistoryFilter | null>({});
   const [rows, setRows] = useState<History | "failed" | null>(null);
   useEffect(() => {
     let request: AbortController | undefined;
     function refresh() {
       request?.abort();
       setRows(null);
-      if (document.hidden) return;
+      if (document.hidden || !filter) return;
       request = new AbortController();
       const { signal } = request;
       const generation = session.generation;
@@ -29,7 +56,7 @@ export function BattleHistory({ session }: { session: SyncSession }) {
           setRows(result);
       };
       void session
-        .searchHistory({}, signal)
+        .searchHistory(filter, signal)
         .then(publish, () => publish("failed"));
     }
     document.addEventListener("visibilitychange", refresh);
@@ -38,14 +65,62 @@ export function BattleHistory({ session }: { session: SyncSession }) {
       document.removeEventListener("visibilitychange", refresh);
       request?.abort();
     };
-  }, [session]);
+  }, [session, filter]);
 
+  return (
+    <>
+      <form
+        autoComplete="off"
+        onSubmit={(event) => {
+          event.preventDefault();
+          const criteria = Object.fromEntries(
+            new FormData(event.currentTarget),
+          );
+          setRows(null);
+          setFilter(validPeriod(criteria) ? criteria : null);
+        }}
+      >
+        <p>
+          開始日時は両端を含みます。例：2026-12-06T09:00:00.000+09:00（Zも可）
+        </p>
+        {Object.entries(fields).map(([name, label]) => (
+          <label key={name}>
+            {label}
+            <input name={name} />
+          </label>
+        ))}
+        <label>
+          勝敗
+          <select name="outcome">
+            <option value="">すべて</option>
+            {Object.entries(outcomes).map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <button type="submit">履歴を検索</button>
+      </form>
+      {filter ? (
+        results(rows)
+      ) : (
+        <p role="alert">
+          開始日時の形式・時差・範囲と上下限の順序を確認してください。
+        </p>
+      )}
+    </>
+  );
+}
+
+function results(rows: History | "failed" | null) {
   if (rows === null) return <output>対戦履歴を取得中です。</output>;
   if (rows === "failed")
     return (
       <p role="alert">対戦履歴を取得できません。画面を開き直してください。</p>
     );
-  if (!rows.length) return <p>同期済みの終了した対戦はありません。</p>;
+  if (!rows.length)
+    return <p>条件に一致する同期済みの終了した対戦はありません。</p>;
   return (
     <ol>
       {rows.map(
