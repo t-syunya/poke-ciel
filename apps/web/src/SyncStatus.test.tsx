@@ -2,7 +2,7 @@ import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import type { SyncSession } from "../../../packages/sync/src/session.mjs";
-import { BattleHistory } from "./BattleHistory";
+import { BattleHistory, validPeriod } from "./BattleHistory";
 import { BattleWorkspace } from "./BattleWorkspace";
 import { SyncStatus } from "./SyncStatus";
 import { TemporaryInfo } from "./TemporaryInfo";
@@ -135,6 +135,32 @@ it("別タブ通知なしでも定期確認の失敗で履歴を外し、復帰�
   harness.notify({ status: "ready" });
   expect(history()).toBeUndefined();
   cleanup?.();
+});
+
+it("開始日時は時差込みで比較し、不正な暦・時差・範囲を拒む", () => {
+  const from = "2026-12-06T09:00:00+09:00";
+  expect(validPeriod({ from, to: "2026-12-05T19:00:00.000-05:00" })).toBe(true);
+  expect(validPeriod({ from, to: "2026-12-05T23:59:59.999Z" })).toBe(false);
+  expect(validPeriod({ from, to: "" })).toBe(true);
+  const min = "-271821-04-19T19:00:00-05:00";
+  const max = "+275760-09-13T09:00:00+09:00";
+  expect(validPeriod({ from: min, to: "-271821-04-20T00:00:00Z" })).toBe(true);
+  expect(validPeriod({ from: "+275760-09-13T00:00:00Z", to: max })).toBe(true);
+  for (const to of [
+    "-271821-04-19T18:59:59.999-05:00",
+    "+275760-09-13T09:00:00.001+09:00",
+    "2026-12-06",
+    "2026-12-06T09:00:00",
+    "2026-02-29T09:00:00Z",
+    "2026-12-06T24:00:00Z",
+    "2026-12-06T09:00:00+14:01",
+    "2026-12-06T09:00:00-05:60",
+    "+275760-09-13T00:00:00.001Z",
+    "+275760-09-13T00:00:00-01:00",
+  ]) {
+    expect(validPeriod({ to })).toBe(false);
+    expect(validPeriod({ from: to })).toBe(false);
+  }
 });
 
 it("本人の一覧と詳細を表示し、復帰時の空・失敗と離脱後の遅延完了を区別する", async () => {
