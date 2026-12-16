@@ -9,6 +9,7 @@ import {
   SyncSession,
 } from "../../../packages/sync/src/session.mjs";
 import { AuthControls } from "./AuthControls";
+import { BattleHistory } from "./BattleHistory";
 import { BattleWorkspace } from "./BattleWorkspace";
 import { openBattleLocal } from "./battleLocal";
 import { recoverSavedBattles } from "./battleSync";
@@ -238,6 +239,7 @@ export function SyncStatus({
   const current = useRef<SyncSession | null>(null);
   const loggedOut = useRef(false);
   const broadcast = useRef<BroadcastChannel | null>(null);
+  const historyEpoch = useRef(0);
   const onTemporaryEditing = useCallback(
     (value: boolean) => {
       temporaryEditing.current = value;
@@ -260,6 +262,7 @@ export function SyncStatus({
       },
       notify: (value) => {
         if (!active) return;
+        if (value.status !== "ready") historyEpoch.current++;
         setState(value);
         if (value.status === "ready") setAuthenticated(true);
         if (value.status === "signed_out") {
@@ -372,6 +375,16 @@ export function SyncStatus({
           )
         }
         statistics={<MetaStatistics authenticated={state.status === "ready"} />}
+        history={
+          import.meta.env.MODE === "private-trial" &&
+          state.status === "ready" &&
+          current.current?.owner === "poke-ciel-private-trial" ? (
+            <BattleHistory
+              key={`${current.current.owner}:${historyEpoch.current}`}
+              session={current.current}
+            />
+          ) : null
+        }
         calculation={
           authenticated &&
           current.current && (
