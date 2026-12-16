@@ -1,5 +1,8 @@
 import type { ReactElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
+import type { SyncSession } from "../../../packages/sync/src/session.mjs";
+import { BattleHistory } from "./BattleHistory";
 import { BattleWorkspace } from "./BattleWorkspace";
 import { SyncStatus } from "./SyncStatus";
 import { TemporaryInfo } from "./TemporaryInfo";
@@ -88,7 +91,104 @@ function comparisonButton(
   }
 }
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.unstubAllGlobals();
+});
+
+it("別タブ通知なしでも定期確認の失敗で履歴を外し、復帰・本人変更で作り直す", async () => {
+  vi.stubGlobal("window", {
+    addEventListener() {},
+    removeEventListener() {},
+    setInterval(callback: () => void) {
+      harness.timer = callback;
+    },
+    clearInterval() {},
+  });
+  vi.stubGlobal("BroadcastChannel", undefined);
+  harness.slots = [];
+  harness.session.owner = "poke-ciel-private-trial";
+  const history = () =>
+    descendants(render()).find((element) => element.type === BattleHistory);
+  expect(history()).toBeUndefined();
+  const cleanup = harness.effect?.();
+  const ticks = harness.session.tick.mock.calls.length;
+  await vi.waitFor(() =>
+    expect(harness.session.tick).toHaveBeenCalledTimes(ticks + 1),
+  );
+  harness.notify({ status: "ready" });
+  expect(history()).toBeUndefined();
+  vi.stubEnv("MODE", "private-trial");
+  const first = history()?.key;
+  expect(first).toBeTruthy();
+  harness.session.tick.mockImplementationOnce(() =>
+    harness.notify({ status: "offline" }),
+  );
+  harness.timer();
+  expect(history()).toBeUndefined();
+  harness.notify({ status: "ready" });
+  const restored = history()?.key;
+  expect(restored).toBeTruthy();
+  expect(restored).not.toBe(first);
+  harness.notify({ status: "signed_out" });
+  expect(history()).toBeUndefined();
+  harness.session.owner = "bob";
+  harness.notify({ status: "ready" });
+  expect(history()).toBeUndefined();
+  cleanup?.();
+});
+
+it("本人の一覧と詳細を表示し、復帰時の空・失敗と離脱後の遅延完了を区別する", async () => {
+  harness.slots = [];
+  const page = Object.assign(new EventTarget(), { hidden: false });
+  vi.stubGlobal("document", page);
+  const rows = [
+    {
+      id: "battle",
+      startedAt: "2026-12-06T00:00:00.000Z",
+      versions: { rulesetId: "test" },
+      own: [null],
+      opponent: [{ speciesId: "pikachu" }],
+      result: { outcome: "win", tags: ["決勝"], memo: "本人メモ" },
+    },
+  ];
+  let finish!: (value: typeof rows) => void;
+  const late = new Promise<typeof rows>((resolve) => {
+    finish = resolve;
+  });
+  const searchHistory = vi
+    .fn()
+    .mockResolvedValueOnce(rows)
+    .mockResolvedValueOnce([])
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockReturnValueOnce(late);
+  const session = { searchHistory } as unknown as SyncSession;
+  const view = () => {
+    harness.cursor = 0;
+    return renderToStaticMarkup(BattleHistory({ session }));
+  };
+  const visibility = (hidden: boolean) => {
+    page.hidden = hidden;
+    page.dispatchEvent(new Event("visibilitychange"));
+  };
+  expect(view()).toContain("取得中");
+  const cleanup = harness.effect?.();
+  await vi.waitFor(() => expect(view()).toContain("本人メモ"));
+  expect(view()).toContain("勝ち");
+  expect(view()).toContain("相手：pikachu");
+  visibility(true);
+  expect(view()).not.toContain("本人メモ");
+  visibility(false);
+  await vi.waitFor(() => expect(view()).toContain("対戦はありません"));
+  visibility(true);
+  visibility(false);
+  await vi.waitFor(() => expect(view()).toContain("取得できません"));
+  visibility(true);
+  visibility(false);
+  cleanup?.();
+  expect(searchHistory.mock.lastCall?.[1].aborted).toBe(true);
+  finish(rows);
+  await late;
+  expect(view()).not.toContain("本人メモ");
 });
 
 it("競合・保存停止をデータ管理の非表示領域から分離して通知する", () => {

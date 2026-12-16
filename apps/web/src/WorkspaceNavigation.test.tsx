@@ -6,6 +6,7 @@ it("対戦を初期表示し、管理画面を隠して入力を保持する", (
   const html = renderToStaticMarkup(
     <WorkspaceNavigation
       battle={<p>対戦を開く</p>}
+      history={<p>非公開の履歴</p>}
       collection={<input aria-label="管理用の入力" defaultValue="保持する値" />}
       calculation={<p>自由計算</p>}
       statistics={<p>環境統計</p>}
@@ -18,8 +19,10 @@ it("対戦を初期表示し、管理画面を隠して入力を保持する", (
   expect(html).toContain('id="workspace-battle"><h2>');
   expect(html).toContain('id="workspace-collection" hidden=""');
   expect(html).toContain('value="保持する値"');
-  expect(html.match(/aria-controls="workspace-/g)).toHaveLength(5);
-  expect(html.match(/hidden=""/g)).toHaveLength(4);
+  expect(html).toContain("対戦履歴");
+  expect(html).not.toContain("非公開の履歴");
+  expect(html.match(/aria-controls="workspace-/g)).toHaveLength(6);
+  expect(html.match(/hidden=""/g)).toHaveLength(5);
   expect(html.indexOf('role="alert"')).toBeLessThan(
     html.indexOf('id="workspace-battle"'),
   );

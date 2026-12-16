@@ -28,10 +28,15 @@ export default defineConfig({
       dependencies: ["chromium"],
     },
   ],
-  webServer: {
-    command:
-      "node apps/web/node_modules/vite/bin/vite.js preview apps/web --host 127.0.0.1 --port 45173 --strictPort",
-    url: "http://127.0.0.1:45173",
-    reuseExistingServer: false,
-  },
+  webServer: [45173, 45174].map((port) => {
+    const vite = "node apps/web/node_modules/vite/bin/vite.js";
+    const trial = "--outDir node_modules/.trial-dist";
+    const build = `${vite} build apps/web --mode private-trial ${trial} && `;
+    const preview = `${vite} preview apps/web`;
+    return {
+      command: `${port === 45174 ? `${build}${preview} ${trial}` : preview} --host 127.0.0.1 --port ${port} --strictPort`,
+      url: `http://127.0.0.1:${port}`,
+      reuseExistingServer: false,
+    };
+  }),
 });

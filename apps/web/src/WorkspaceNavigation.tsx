@@ -2,6 +2,7 @@ import { type ReactNode, useState } from "react";
 
 const destinations = [
   ["battle", "対戦ワークスペース"],
+  ["history", "対戦履歴"],
   ["collection", "個体・パーティ管理"],
   ["calculation", "自由計算"],
   ["statistics", "環境統計"],
@@ -15,6 +16,7 @@ export function WorkspaceNavigation(
 ) {
   const [page, setPage] = useState<(typeof destinations)[number][0]>("battle");
   const [calculationVisited, setCalculationVisited] = useState(false);
+  const pages = destinations.filter(([id]) => id !== "history" || props[id]);
   return (
     <div className="workspace-shell">
       <style>{`
@@ -38,7 +40,7 @@ export function WorkspaceNavigation(
         </div>
       )}
       <nav className="workspace-sidebar" aria-label="機能切り替え">
-        {destinations.map(([id, label]) => (
+        {pages.map(([id, label]) => (
           <button
             key={id}
             type="button"
@@ -54,10 +56,15 @@ export function WorkspaceNavigation(
         ))}
       </nav>
       <div className="workspace-page">
-        {destinations.map(([id, label]) => (
+        {page === "history" && !props.history && (
+          <p>本人確認ができるまで対戦履歴は表示されません。</p>
+        )}
+        {pages.map(([id, label]) => (
           <div key={id} id={`workspace-${id}`} hidden={page !== id}>
             <h2>{label}</h2>
-            {(id !== "calculation" || calculationVisited) && props[id]}
+            {(id !== "history" || page === id) &&
+              (id !== "calculation" || calculationVisited) &&
+              props[id]}
           </div>
         ))}
       </div>
