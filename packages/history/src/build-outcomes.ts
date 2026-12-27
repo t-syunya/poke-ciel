@@ -2,6 +2,11 @@ import type { Battle } from "../../domain/src/battle.ts";
 import type { UUID } from "../../domain/src/index.ts";
 import { searchHistory } from "./search.ts";
 
+function buildIdentity(battle: Pick<Battle, "partyId" | "partyRevision">) {
+  const partyId = battle.partyId.toLowerCase() as UUID;
+  return { partyId, key: `${partyId}:${battle.partyRevision}` };
+}
+
 export type BuildOutcomeSummary = {
   partyId: UUID;
   partyRevision: number;
@@ -19,8 +24,7 @@ export function summarizeBuildOutcomes(
 ): BuildOutcomeSummary[] {
   const summaries = new Map<string, BuildOutcomeSummary>();
   for (const battle of searchHistory(input)) {
-    const partyId = battle.partyId.toLowerCase() as UUID;
-    const key = `${partyId}:${battle.partyRevision}`;
+    const { partyId, key } = buildIdentity(battle);
     let summary = summaries.get(key);
     if (!summary) {
       summary = {
@@ -50,4 +54,138 @@ export function summarizeBuildOutcomes(
       left.partyId.localeCompare(right.partyId) ||
       left.partyRevision - right.partyRevision,
   );
+}
+
+export type BuildSelectionMemberSummary = {
+  slot: number;
+  selected: number;
+  notSelected: number;
+  unknown: number;
+  selectionRate: number | null;
+};
+
+export type BuildSelectionCombinationSummary = {
+  slots: number[];
+  count: number;
+  selectionRate: number | null;
+};
+
+export type BuildSelectionSummary = {
+  partyId: UUID;
+  partyRevision: number;
+  total: number;
+  known: number;
+  unknown: number;
+  members: BuildSelectionMemberSummary[];
+  combinations: BuildSelectionCombinationSummary[];
+};
+
+type SelectionAccumulator = {
+  partyId: UUID;
+  partyRevision: number;
+  total: number;
+  known: number;
+  unknown: number;
+  members: Map<number, BuildSelectionMemberSummary>;
+  combinations: Map<string, { slots: number[]; count: number }>;
+};
+
+function compareSlots(left: readonly number[], right: readonly number[]) {
+  const shared = Math.min(left.length, right.length);
+  for (let index = 0; index < shared; index++) {
+    const difference = (left[index] ?? 0) - (right[index] ?? 0);
+    if (difference) return difference;
+  }
+  return left.length - right.length;
+}
+
+export function summarizeBuildSelections(
+  input: readonly Battle[],
+): BuildSelectionSummary[] {
+  const summaries = new Map<string, SelectionAccumulator>();
+  for (const battle of searchHistory(input)) {
+    const { partyId, key } = buildIdentity(battle);
+    let summary = summaries.get(key);
+    if (!summary) {
+      summary = {
+        partyId,
+        partyRevision: battle.partyRevision,
+        total: 0,
+        known: 0,
+        unknown: 0,
+        members: new Map(),
+        combinations: new Map(),
+      };
+      summaries.set(key, summary);
+    }
+    summary.total++;
+    const selected: number[] = [];
+    let hasMember = false;
+    let complete = true;
+    for (const [index, member] of battle.own.entries()) {
+      if (!member) continue;
+      hasMember = true;
+      const slot = index + 1;
+      let counts = summary.members.get(slot);
+      if (!counts) {
+        counts = {
+          slot,
+          selected: 0,
+          notSelected: 0,
+          unknown: 0,
+          selectionRate: null,
+        };
+        summary.members.set(slot, counts);
+      }
+      if (member.selection.status === "selected") {
+        counts.selected++;
+        selected.push(slot);
+      } else if (member.selection.status === "not-selected") {
+        counts.notSelected++;
+      } else {
+        counts.unknown++;
+        complete = false;
+      }
+    }
+    if (!hasMember || !complete) {
+      summary.unknown++;
+      continue;
+    }
+    summary.known++;
+    const combinationKey = selected.join(",");
+    const combination = summary.combinations.get(combinationKey);
+    if (combination) combination.count++;
+    else
+      summary.combinations.set(combinationKey, { slots: selected, count: 1 });
+  }
+  return [...summaries.values()]
+    .sort(
+      (left, right) =>
+        left.partyId.localeCompare(right.partyId) ||
+        left.partyRevision - right.partyRevision,
+    )
+    .map((summary) => ({
+      partyId: summary.partyId,
+      partyRevision: summary.partyRevision,
+      total: summary.total,
+      known: summary.known,
+      unknown: summary.unknown,
+      members: [...summary.members.values()]
+        .sort((left, right) => left.slot - right.slot)
+        .map((member) => {
+          const known = member.selected + member.notSelected;
+          return {
+            ...member,
+            selectionRate: known ? member.selected / known : null,
+          };
+        }),
+      combinations: [...summary.combinations.values()]
+        .sort((left, right) => compareSlots(left.slots, right.slots))
+        .map((combination) => ({
+          ...combination,
+          selectionRate: summary.known
+            ? combination.count / summary.known
+            : null,
+        })),
+    }));
 }

@@ -79,3 +79,29 @@ Run 164 の検索部分のみを移植。`battleSchema` で検証・複製し、
 `winRate` は勝った対戦数を `decided` で割った 0〜1 の値とし、引分・不明は分母に含めない。
 `decided` が0件（引分・不明のみ）なら `winRate` は `null` とする。
 集計は同期済みの長期対戦だけを対象にし、一時推定、7日削除、原本保持、DB・公開APIには触れない。
+
+## TASK-40 構築版別の選出率と選出の組合せ（FR-22/24/25）
+
+`summarizeBuildSelections` は、`summarizeBuildOutcomes` と同じ
+`partyId`（大小文字を同一視）と `partyRevision` のキーで、本人分に限定した
+検証済みの終了済み対戦を集計する。未終了の対戦は数えず、入力は変更しない。
+結果は `partyId`・版の昇順で返し、該当する終了済み対戦がなければ空配列とする。
+
+`total` は終了済み対戦数、`known` は自分の非null枠が1件以上あり、そのすべてが
+`selected` または `not-selected` の対戦数、`unknown` は `total - known` とする。
+自分の枠がすべてnullの対戦は、未選出ではなく不明として扱う。
+自分の非null枠が1件以上あっても `unknown` の枠があれば、選出の組合せは確定しない。
+
+`members` は観測した自分の非null枠ごとに、1始まりの `slot` 順で
+`selected`・`notSelected`・`unknown` を数える。`selectionRate` は
+`selected / (selected + notSelected)` とし、`not-selected` は分母に含め、
+`unknown` は分母から除外する。分母が0件なら `selectionRate` は `null` とする。
+選出順は個体の選出率に影響させない。
+
+`combinations` は `known` の対戦だけを対象に、`selected` の枠番号を昇順へ正規化した
+組合せごとの件数と `selectionRate`（`count / known`）を、枠番号の並びの昇順で返す。
+選出順（未指定を含む）が異なっても同じ組合せへまとめ、`known` が0件なら
+`combinations` は空配列とする。確定した対戦で `selected` の枠が0件なら、空の
+`slots` を持つ組合せとして数える。
+
+集計は同期済みの長期対戦だけを対象にし、一時推定、7日削除、原本保持、DB・公開APIには触れない。
