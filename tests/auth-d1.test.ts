@@ -10,6 +10,7 @@ import { Resources } from "../packages/database/src/resources.mjs";
 import { TemporaryBattles } from "../packages/database/src/temporary.mjs";
 import { syncTemporary } from "../packages/database/src/temporary-sync.mjs";
 import {
+  type Battle,
   finishBattle,
   prepareBattle,
   revealBattleInfo,
@@ -21,6 +22,7 @@ import {
   partySchema,
   showdownIdSchema,
 } from "../packages/domain/src/index";
+import { exportHistoryJson } from "../packages/history/src/export-json";
 import {
   sweepTemporary,
   TEMPORARY_MS,
@@ -31,6 +33,7 @@ import {
   authOptions,
   createSpike,
 } from "../scripts/auth/spike.mjs";
+import { battleResource } from "./fixtures/battle-resource.mjs";
 
 async function requireLoopback() {
   // Miniflare starts its own loopback server without forwarding listen errors.
@@ -390,6 +393,149 @@ it("product Hono verifies signed DB sessions and rechecks access on real D1", as
       items: [],
       nextCursor: null,
     });
+    const historyTemplate = battleResource();
+    const historyBattle = (memo: string, startedAt: string) =>
+      finishBattle(
+        setOpponent(
+          { ...historyTemplate, id: crypto.randomUUID(), startedAt },
+          0,
+          "pikachu",
+          crypto.randomUUID(),
+        ),
+        {
+          outcome: "win",
+          reason: "",
+          tags: ["import"],
+          memo,
+          finishedAt: "2026-12-06T00:10:00.000Z",
+        },
+      );
+    const historySources = [
+      historyBattle("newer", "2026-12-06T00:02:00.000Z"),
+      historyBattle("older", "2026-12-06T00:01:00.000Z"),
+    ];
+    const historyText = exportHistoryJson(historySources);
+    const exported = JSON.parse(historyText) as { battles: Battle[] };
+    for (const battle of exported.battles)
+      await db
+        .prepare(
+          "INSERT INTO resources(id,owner_id,revision,payload) VALUES (?,?,?,?)",
+        )
+        .bind(battle.id, "owner", battle.revision, JSON.stringify(battle))
+        .run();
+    type Stored = {
+      id: string;
+      owner_id: string;
+      revision: number;
+      payload: string;
+    };
+    const ownerRows = async () =>
+      (
+        await db
+          .prepare(
+            "SELECT id,owner_id,revision,payload FROM resources WHERE owner_id='owner' ORDER BY id",
+          )
+          .all()
+      ).results as Stored[];
+    const otherRows = async () =>
+      (
+        await db
+          .prepare(
+            "SELECT id,owner_id,revision,payload FROM resources WHERE owner_id='other' ORDER BY id",
+          )
+          .all()
+      ).results as Stored[];
+    const mutationCount = async () =>
+      (
+        await db
+          .prepare("SELECT COUNT(*) AS count FROM resource_mutations")
+          .first<{ count: number }>()
+      )?.count ?? 0;
+    const historyImport = (text: string, value = cookie) =>
+      app.request(`${config.origin}/api/history/import`, {
+        method: "POST",
+        headers: {
+          origin: config.origin,
+          ...(value ? { cookie: value } : {}),
+          "content-type": "application/json",
+        },
+        body: text,
+      });
+    const originalIds = new Set<string>(
+      exported.battles.map((battle) => battle.id),
+    );
+    const originalOwnerRows = await ownerRows();
+    const originalsBefore = originalOwnerRows.filter((row) =>
+      originalIds.has(row.id),
+    );
+    const originalCount = originalOwnerRows.length;
+    const otherBefore = await otherRows();
+    const mutationsBefore = await mutationCount();
+    expect((await historyImport(historyText, "")).status).toBe(401);
+    expect((await ownerRows()).length).toBe(originalCount);
+    const importResponse = await historyImport(historyText);
+    expect(importResponse.status).toBe(200);
+    const importedHistory = (await importResponse.json()) as {
+      imported: number;
+      resourceIds: string[];
+    };
+    expect(importedHistory.imported).toBe(exported.battles.length);
+    expect(importedHistory.resourceIds).toHaveLength(exported.battles.length);
+    const afterImport = await ownerRows();
+    expect(afterImport).toHaveLength(originalCount + exported.battles.length);
+    expect(afterImport.filter((row) => originalIds.has(row.id))).toEqual(
+      originalsBefore,
+    );
+    expect(await otherRows()).toEqual(otherBefore);
+    expect(await mutationCount()).toBe(mutationsBefore);
+    const importedBattles: Battle[] = [];
+    for (const id of importedHistory.resourceIds) {
+      expect(originalIds.has(id)).toBe(false);
+      const row = afterImport.find((candidate) => candidate.id === id);
+      expect(row?.owner_id).toBe("owner");
+      if (!row) throw new Error("Missing imported battle");
+      const payload = JSON.parse(row.payload) as Battle;
+      expect(payload.id).toBe(row.id);
+      expect(row.revision).toBe(payload.revision);
+      importedBattles.push(payload);
+    }
+    const sourceByMemo = new Map(
+      exported.battles.map((battle) => [battle.result?.memo, battle]),
+    );
+    const importedPartyIds = new Set<string>();
+    for (const payload of importedBattles) {
+      const source = sourceByMemo.get(payload.result?.memo ?? "");
+      const sourceOpponent = source?.opponent[0];
+      const opponent = payload.opponent[0];
+      if (!source || !sourceOpponent || !opponent)
+        throw new Error("Missing imported opponent");
+      expect(payload.partyId).not.toBe(source.partyId);
+      expect(opponent.id).not.toBe(sourceOpponent.id);
+      expect(opponent.revealed.pokemonId).toBe(opponent.id);
+      importedPartyIds.add(payload.partyId);
+    }
+    expect(importedPartyIds.size).toBe(1);
+    expect(exportHistoryJson(historySources)).toBe(historyText);
+    const rollbackText = exportHistoryJson([
+      historyBattle("rollback-survivor", "2026-12-06T00:04:00.000Z"),
+      historyBattle("rollback-second", "2026-12-06T00:03:00.000Z"),
+    ]);
+    const beforeRollback = (await ownerRows()).length;
+    await db
+      .prepare(
+        "CREATE TRIGGER fail_history_import BEFORE INSERT ON resources WHEN NEW.owner_id='owner' AND json_extract(NEW.payload,'$.result.memo')='rollback-second' BEGIN SELECT RAISE(ABORT,'injected history failure'); END",
+      )
+      .run();
+    expect((await historyImport(rollbackText)).status).toBe(503);
+    expect((await ownerRows()).length).toBe(beforeRollback);
+    expect(await mutationCount()).toBe(mutationsBefore);
+    expect(
+      await db
+        .prepare(
+          "SELECT COUNT(*) AS count FROM resources WHERE owner_id='owner' AND json_extract(payload,'$.result.memo') IN ('rollback-survivor','rollback-second')",
+        )
+        .first(),
+    ).toEqual({ count: 0 });
     const temporaryDb = await mf.getD1Database("TEMPORARY_DB");
     const temporaryDDL = readFileSync(
       new URL(

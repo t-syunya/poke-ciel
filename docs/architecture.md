@@ -1320,3 +1320,13 @@ traceを無効にし、他の性能試験と直列に実行する。共有CIの�
 割り当て済み新IDの重複、不正UUIDを拒否する。入力と既存値は変更せず、空履歴では
 ID生成関数を呼ばない。結果は開始日時降順・同日時は新ID昇順に正規化する。
 DB書込、所有者判定、公開API、画面は含めない。
+
+`POST /api/history/import` は、1,048,576 bytes以下のHistoryExport v1のraw JSONを
+fatal UTF-8で復号して受け付け、任意階層の重複キーを拒否する。未終了の対戦や不正入力は拒否し、
+ownerはセッションだけから決める。入力を既存の `parseHistoryJson` で検査し、
+`remapHistoryIds` で新IDへ張り替えた後、`Resources.importHistory` の単一INSERTで
+本人へ一括追加保存する。成功時は200と `{imported,resourceIds}` を返し、空履歴は0件で成功する。
+新IDで保存する対戦リソースでは、`revision` をDB列・payloadとも0に初期化する。取込元と開始時構築内の値は変更しない。
+DBは承認状態をSQL内でも確認し、全件成功または全件失敗とする。既存行と入力原本は
+変更せず、`resource_mutations` は作らない。ID衝突やDB・認可失敗時は全件ロールバックする。
+冪等キーを持たないため、再送は新しいIDの別履歴として追加される。
