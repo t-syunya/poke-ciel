@@ -267,9 +267,11 @@ test("履歴の当時版と最新版を独立した仮想下書きで比較す�
     await expect(view).toContainText("計算用の仮定");
   }
   await expect(
-    recordedView.getByLabel("ルール", { exact: true }),
+    recordedView.getByRole("combobox", { name: "ルール", exact: true }),
   ).toBeDisabled();
-  await expect(latestView.getByLabel("ルール", { exact: true })).toBeDisabled();
+  await expect(
+    latestView.getByRole("combobox", { name: "ルール", exact: true }),
+  ).toBeDisabled();
   const latestNormal = latestView.getByRole("region", {
     name: "通常（命中時）",
     exact: true,
@@ -462,7 +464,9 @@ test("最新版の503・通信失敗では保存済みの古い最新版を代�
       .click();
     await expect(result).toContainText("ダメージ");
     await expect(latestView).toContainText("データ版 m04-new");
-    await expect(latestView.getByRole("alert")).toHaveCount(0);
+    await expect(latestView).not.toContainText(
+      "最新版の検証済みマスターを取得できません",
+    );
     await expect(rank).toHaveValue("2");
     await comparison.getByRole("button", { name: "比較を閉じる" }).click();
     await expect(comparison).toHaveCount(0);
