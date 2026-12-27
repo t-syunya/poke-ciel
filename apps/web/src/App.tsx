@@ -19,7 +19,7 @@ export function App() {
     setUpdating(value);
   }, []);
   return (
-    <main>
+    <main className="app-main">
       <h1>PokéCiel</h1>
       <p>すべての対戦に、智慧を</p>
       <p>非公式のファン向け対戦支援ツールです。</p>
