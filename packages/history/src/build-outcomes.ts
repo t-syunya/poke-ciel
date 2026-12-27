@@ -1,5 +1,5 @@
 import type { Battle } from "../../domain/src/battle.ts";
-import type { UUID } from "../../domain/src/index.ts";
+import type { ShowdownId, UUID } from "../../domain/src/index.ts";
 import { searchHistory } from "./search.ts";
 
 function buildIdentity(battle: Pick<Battle, "partyId" | "partyRevision">) {
@@ -97,6 +97,30 @@ function compareSlots(left: readonly number[], right: readonly number[]) {
     if (difference) return difference;
   }
   return left.length - right.length;
+}
+
+export type EncounteredBuildSummary = {
+  speciesIds: ShowdownId[];
+  count: number;
+};
+
+export function summarizeEncounteredBuilds(
+  input: readonly Battle[],
+): EncounteredBuildSummary[] {
+  const summaries = new Map<string, EncounteredBuildSummary>();
+  for (const battle of searchHistory(input)) {
+    if (battle.opponent.some((member) => member === null)) continue;
+    const speciesIds = battle.opponent
+      .flatMap((member) => (member ? [member.speciesId] : []))
+      .sort();
+    const key = speciesIds.join(",");
+    const summary = summaries.get(key);
+    if (summary) summary.count++;
+    else summaries.set(key, { speciesIds, count: 1 });
+  }
+  return [...summaries.values()].sort((left, right) =>
+    left.speciesIds.join(",").localeCompare(right.speciesIds.join(",")),
+  );
 }
 
 export function summarizeBuildSelections(
