@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { HistoryFilter } from "../../../packages/history/src/search.ts";
 import type { SyncSession } from "../../../packages/sync/src/session.mjs";
+import { HistoryCalculation } from "./HistoryCalculation";
 
 type History = Awaited<ReturnType<SyncSession["searchHistory"]>>;
 const outcomes = {
@@ -42,11 +43,13 @@ export function validPeriod({ from, to }: HistoryFilter) {
 export function BattleHistory({ session }: { session: SyncSession }) {
   const [filter, setFilter] = useState<HistoryFilter | null>({});
   const [rows, setRows] = useState<History | "failed" | null>(null);
+  const [comparison, setComparison] = useState<string | null>(null);
   useEffect(() => {
     let request: AbortController | undefined;
     function refresh() {
       request?.abort();
       setRows(null);
+      setComparison(null);
       if (document.hidden || !filter) return;
       request = new AbortController();
       const { signal } = request;
@@ -77,6 +80,7 @@ export function BattleHistory({ session }: { session: SyncSession }) {
             new FormData(event.currentTarget),
           );
           setRows(null);
+          setComparison(null);
           setFilter(validPeriod(criteria) ? criteria : null);
         }}
       >
@@ -103,7 +107,7 @@ export function BattleHistory({ session }: { session: SyncSession }) {
         <button type="submit">履歴を検索</button>
       </form>
       {filter ? (
-        results(rows)
+        results(rows, comparison, setComparison, session)
       ) : (
         <p role="alert">
           開始日時の形式・時差・範囲と上下限の順序を確認してください。
@@ -113,7 +117,12 @@ export function BattleHistory({ session }: { session: SyncSession }) {
   );
 }
 
-function results(rows: History | "failed" | null) {
+function results(
+  rows: History | "failed" | null,
+  comparison: string | null,
+  setComparison: (id: string | null) => void,
+  session: SyncSession,
+) {
   if (rows === null) return <output>対戦履歴を取得中です。</output>;
   if (rows === "failed")
     return (
@@ -123,8 +132,10 @@ function results(rows: History | "failed" | null) {
     return <p>条件に一致する同期済みの終了した対戦はありません。</p>;
   return (
     <ol>
-      {rows.map(
-        ({ id, startedAt, partyId, versions, own, opponent, result }) => (
+      {rows.map((battle) => {
+        const { id, startedAt, partyId, versions, own, opponent, result } =
+          battle;
+        return (
           <li key={String(id)}>
             <details>
               <summary>
@@ -141,9 +152,19 @@ function results(rows: History | "failed" | null) {
               <p>タグ：{result?.tags.join("、")}</p>
               <p>メモ：{result?.memo}</p>
             </details>
+            <button type="button" onClick={() => setComparison(String(id))}>
+              当時版と最新版を比較
+            </button>
+            {comparison === String(id) && (
+              <HistoryCalculation
+                session={session}
+                battle={battle}
+                onClose={() => setComparison(null)}
+              />
+            )}
           </li>
-        ),
-      )}
+        );
+      })}
     </ol>
   );
 }

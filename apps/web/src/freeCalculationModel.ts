@@ -233,7 +233,10 @@ export function createFreeCalculationRunner(
       const draft = structuredClone(input);
       publish(null, false);
       try {
-        const requests = [false, true, false].map((critical) => ({
+        const conditionalOnly = draft.versions.engineVersion === "m02-v1";
+        const requests = (
+          conditionalOnly ? [false, true] : [false, true, false]
+        ).map((critical) => ({
           protocolVersion: 1,
           requestId: crypto.randomUUID(),
           revision: 0,
@@ -249,8 +252,21 @@ export function createFreeCalculationRunner(
         const result = await host.run(requests);
         if (token !== generation) return;
         const complete =
-          result.status === "completed" && result.results.length === 3;
-        publish(complete ? result.results : null, !complete);
+          result.status === "completed" &&
+          result.results.length === requests.length;
+        const results = complete
+          ? conditionalOnly
+            ? [
+                ...result.results,
+                {
+                  status: "unsupported" as const,
+                  versions: draft.versions,
+                  reason: "エンジン m02-v1 では無条件分布は未対応です",
+                },
+              ]
+            : result.results
+          : null;
+        publish(results, !complete);
       } catch {
         if (token === generation) publish(null, true);
       } finally {

@@ -1,6 +1,18 @@
+import { createHash } from "node:crypto";
 import { expect, test } from "@playwright/test";
-import { finishBattle, setOpponent } from "../../packages/domain/src/battle";
+import {
+  finishBattle,
+  prepareBattle,
+  setOpponent,
+} from "../../packages/domain/src/battle";
+import {
+  buildSchema,
+  individualSchema,
+  partySchema,
+} from "../../packages/domain/src/index";
+import { encode } from "../../packages/master/src/catalog.mjs";
 import { battleResource } from "../fixtures/battle-resource.mjs";
+import rawCatalog from "../fixtures/m04-catalog.json";
 
 const owner = "poke-ciel-private-trial";
 const url = "http://127.0.0.1:45174/";
@@ -15,6 +27,80 @@ const payload = finishBattle(
   },
 );
 const items = [{ resourceId: payload.id, revision: payload.revision, payload }];
+
+function catalogAt(version: string) {
+  const value = structuredClone(rawCatalog);
+  value.dataVersion = version;
+  value.master.dataVersion = version;
+  value.sha256 = createHash("sha256")
+    .update(encode(value.master))
+    .digest("hex");
+  return value;
+}
+
+function historyBattle(version: string, engineVersion = "m02-v2") {
+  const versions = {
+    rulesetId: "synthetic",
+    dataVersion: version,
+    engineVersion,
+  };
+  const build = buildSchema.parse({
+    schemaVersion: 1,
+    revision: 0,
+    id: crypto.randomUUID(),
+    speciesId: "alpha",
+    level: 50,
+    stats: { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
+    statPoints: { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
+    natureId: "hardy",
+    abilityId: "pressure",
+    itemId: null,
+    moves: ["tackle"],
+  });
+  const party = partySchema.parse({
+    schemaVersion: 1,
+    revision: 0,
+    kind: "party",
+    id: crypto.randomUUID(),
+    name: "履歴比較",
+    ...versions,
+    slots: [build.id, null, null, null, null, null],
+  });
+  const individual = individualSchema.parse({
+    schemaVersion: 1,
+    revision: build.revision,
+    id: build.id,
+    kind: "individual",
+    build,
+    memo: "",
+    boxId: null,
+  });
+  return finishBattle(
+    setOpponent(
+      prepareBattle(
+        party,
+        [individual],
+        versions,
+        () => ({ status: "legal", reasons: [] }),
+        {
+          id: crypto.randomUUID(),
+          startedAt: "2026-12-06T00:00:00.000Z",
+          nextPokemonId: () => crypto.randomUUID(),
+        },
+      ),
+      0,
+      "beta",
+      crypto.randomUUID(),
+    ),
+    {
+      outcome: "win",
+      reason: "",
+      tags: ["比較"],
+      memo: "版比較メモ",
+      finishedAt: "2026-12-06T01:00:00.000Z",
+    },
+  );
+}
 
 test.beforeEach(async ({ page }) => {
   await page.route("**/api/me", (route) =>
@@ -73,6 +159,432 @@ test("本人一覧を開始日時の両端と全条件で検索し詳細・空�
   await search.click();
   await expect(view.getByRole("alert")).toBeVisible();
   expect(requests).toBe(2 + mismatches.length);
+});
+
+test("履歴の当時版と最新版を独立した仮想下書きで比較する", async ({ page }) => {
+  const recorded = catalogAt("m04-old");
+  const latest = catalogAt("m04-new");
+  const battle = historyBattle(recorded.dataVersion);
+  const catalogRequests: string[] = [];
+  await page.route("**/api/resources?kind=battle", (route) =>
+    route.fulfill({
+      json: {
+        items: [
+          {
+            resourceId: battle.id,
+            revision: battle.revision,
+            payload: battle,
+          },
+        ],
+        nextCursor: null,
+      },
+    }),
+  );
+  await page.route("**/api/catalog**", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    catalogRequests.push(path);
+    return route.fulfill({
+      json: path === "/api/catalog" ? latest : recorded,
+    });
+  });
+  await page.addInitScript(() => {
+    const waiting = Object.assign(new EventTarget(), { postMessage() {} });
+    const registration = Object.assign(new EventTarget(), { waiting });
+    const container = Object.assign(new EventTarget(), {
+      controller: {},
+      register: async () => registration,
+    });
+    Object.defineProperty(navigator, "serviceWorker", { value: container });
+  });
+  await page.goto(url);
+  await page.getByRole("button", { name: "対戦履歴" }).click();
+  const history = page.locator("#workspace-history");
+  await history.locator("summary").click();
+  await history.getByRole("button", { name: "当時版と最新版を比較" }).click();
+  const comparison = history.getByRole("region", {
+    name: "履歴の当時版と最新版の計算比較",
+  });
+  const recordedView = comparison.getByRole("region", {
+    name: "当時版（m04-old）",
+    exact: true,
+  });
+  const latestView = comparison.getByRole("region", {
+    name: "最新版",
+    exact: true,
+  });
+  await expect(recordedView).toContainText("データ版 m04-old / エンジン");
+  await expect(latestView).toContainText("データ版 m04-new / エンジン");
+  for (const view of [recordedView, latestView]) {
+    await expect(view).toContainText(
+      "計算用の仮定（履歴の判明情報ではありません）",
+    );
+    await expect(view).toContainText("相手の特性は未判明のため");
+    await expect(view).toContainText("相手の技は未判明のため");
+    await expect(view).toContainText(
+      "相手の持ち物は未判明のため、計算用に「なし」として補います",
+    );
+    await expect(
+      view
+        .getByRole("group", { name: "防御側", exact: true })
+        .getByRole("combobox", { name: "持ち物", exact: true }),
+    ).toHaveValue("");
+    await expect(
+      view
+        .getByRole("group", { name: "攻撃側", exact: true })
+        .getByRole("combobox", { name: "持ち物", exact: true })
+        .locator("option:checked"),
+    ).toHaveText("なし");
+    await expect(
+      view
+        .getByRole("group", { name: "防御側", exact: true })
+        .getByRole("combobox", { name: "持ち物", exact: true })
+        .locator("option:checked"),
+    ).toHaveText("未判明（計算用になし）");
+    await expect(
+      view.getByRole("region", { name: "通常（命中時）", exact: true }),
+    ).toContainText("ダメージ");
+    await expect(
+      view.getByRole("region", { name: "急所（命中時）", exact: true }),
+    ).toContainText("ダメージ");
+  }
+  for (const view of [recordedView, latestView]) {
+    const swap = view.getByRole("button", { name: "攻守を入れ替え" });
+    const itemOption = (side: "攻撃側" | "防御側") =>
+      view
+        .getByRole("group", { name: side, exact: true })
+        .getByRole("combobox", { name: "持ち物", exact: true })
+        .locator("option:checked");
+    await swap.click();
+    await expect(view).not.toContainText("計算用の仮定");
+    await expect(itemOption("攻撃側")).toHaveText("未判明（計算用になし）");
+    await expect(itemOption("防御側")).toHaveText("なし");
+    await swap.click();
+    await expect(itemOption("攻撃側")).toHaveText("なし");
+    await expect(itemOption("防御側")).toHaveText("未判明（計算用になし）");
+    await view
+      .getByRole("button", { name: "仮想編集を複製時点へ戻す" })
+      .click();
+    await expect(view).toContainText("計算用の仮定");
+  }
+  await expect(
+    recordedView.getByRole("combobox", { name: "ルール", exact: true }),
+  ).toBeDisabled();
+  await expect(
+    latestView.getByRole("combobox", { name: "ルール", exact: true }),
+  ).toBeDisabled();
+  const latestNormal = latestView.getByRole("region", {
+    name: "通常（命中時）",
+    exact: true,
+  });
+  const latestCritical = latestView.getByRole("region", {
+    name: "急所（命中時）",
+    exact: true,
+  });
+  const latestNormalText = await latestNormal.textContent();
+  const latestCriticalText = await latestCritical.textContent();
+  await recordedView
+    .getByRole("group", { name: "攻撃側", exact: true })
+    .getByLabel("atk ランク", { exact: true })
+    .fill("2");
+  await expect(
+    recordedView
+      .getByRole("group", { name: "攻撃側", exact: true })
+      .getByLabel("atk ランク", { exact: true }),
+  ).toHaveValue("2");
+  await expect(
+    latestView
+      .getByRole("group", { name: "攻撃側", exact: true })
+      .getByLabel("atk ランク", { exact: true }),
+  ).toHaveValue("0");
+  await expect(latestNormal).toHaveText(latestNormalText ?? "");
+  await expect(latestCritical).toHaveText(latestCriticalText ?? "");
+  const applyUpdate = page.getByRole("button", {
+    name: "保存を終えて更新を適用",
+  });
+  await expect(applyUpdate).toBeEnabled();
+  let identityResponses = 0;
+  const synced = new Promise<void>((resolve) => {
+    const listener = (response: { url(): string }) => {
+      if (new URL(response.url()).pathname !== "/api/me") return;
+      identityResponses++;
+      if (identityResponses < 2) return;
+      page.off("response", listener);
+      resolve();
+    };
+    page.on("response", listener);
+  });
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await synced;
+  await expect(applyUpdate).toBeEnabled();
+  await expect(
+    recordedView
+      .getByRole("group", { name: "攻撃側", exact: true })
+      .getByLabel("atk ランク", { exact: true }),
+  ).toHaveValue("2");
+  await expect(latestNormal).toHaveText(latestNormalText ?? "");
+  await expect(latestCritical).toHaveText(latestCriticalText ?? "");
+  expect(catalogRequests).toContain("/api/catalog/m04-old");
+  expect(catalogRequests).toContain("/api/catalog");
+  expect(catalogRequests).toHaveLength(2);
+  const source = battle.own[0]?.startBuild;
+  if (!source) throw new Error("Missing history build");
+  const importedBuild = buildSchema.parse({
+    ...structuredClone(source),
+    id: crypto.randomUUID(),
+    statPoints: { ...(source.statPoints ?? {}), atk: 32 },
+  });
+  const imported = individualSchema.parse({
+    schemaVersion: 1,
+    revision: 0,
+    id: importedBuild.id,
+    kind: "individual",
+    build: importedBuild,
+    memo: "",
+    boxId: null,
+  });
+  let releaseImport!: () => void;
+  const importGate = new Promise<void>((resolve) => {
+    releaseImport = resolve;
+  });
+  await page.route(`**/api/resources/${imported.id}`, async (route) => {
+    await importGate;
+    await route.fulfill({
+      json: {
+        resourceId: imported.id,
+        revision: imported.revision,
+        payload: imported,
+      },
+    });
+  });
+  const importedResponse = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === `/api/resources/${imported.id}`,
+  );
+  await recordedView.getByLabel("個体ID", { exact: true }).fill(imported.id);
+  await recordedView
+    .getByRole("button", { name: "個体を仮想下書きへ読み込む" })
+    .click();
+  await expect(
+    recordedView.getByRole("button", { name: "個体を仮想下書きへ読み込む" }),
+  ).toBeDisabled();
+  await recordedView
+    .getByRole("button", { name: "仮想編集を複製時点へ戻す" })
+    .click();
+  releaseImport();
+  await importedResponse;
+  await page.waitForTimeout(200);
+  await expect(
+    recordedView
+      .getByRole("group", { name: "攻撃側", exact: true })
+      .getByLabel("atk 配分", { exact: true }),
+  ).toHaveValue("0");
+  await expect(
+    recordedView.getByRole("button", { name: "仮想編集を複製時点へ戻す" }),
+  ).toHaveCount(0);
+  expect(
+    await page.evaluate(() =>
+      Object.keys(localStorage).filter((key) =>
+        key.includes("poke-ciel-calculation-v1"),
+      ),
+    ),
+  ).toEqual([]);
+  await comparison.getByRole("button", { name: "比較を閉じる" }).click();
+  await expect(comparison).toHaveCount(0);
+});
+
+test("最新版の503・通信失敗では保存済みの古い最新版を代用しない", async ({
+  page,
+}) => {
+  const recorded = catalogAt("m04-old");
+  const latest = catalogAt("m04-new");
+  const battle = historyBattle(recorded.dataVersion);
+  let failure: "503" | "abort" | null = null;
+  await page.route("**/api/resources?kind=battle", (route) =>
+    route.fulfill({
+      json: {
+        items: [
+          {
+            resourceId: battle.id,
+            revision: battle.revision,
+            payload: battle,
+          },
+        ],
+        nextCursor: null,
+      },
+    }),
+  );
+  await page.route("**/api/catalog**", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/api/catalog") {
+      if (failure === "503") return route.fulfill({ status: 503, json: {} });
+      if (failure === "abort") return route.abort();
+    }
+    return route.fulfill({
+      json: path === "/api/catalog" ? latest : recorded,
+    });
+  });
+  await page.goto(url);
+  await page.getByRole("button", { name: "対戦履歴" }).click();
+  const history = page.locator("#workspace-history");
+  await history.locator("summary").click();
+  const compare = history.getByRole("button", {
+    name: "当時版と最新版を比較",
+  });
+  await compare.click();
+  const comparison = history.getByRole("region", {
+    name: "履歴の当時版と最新版の計算比較",
+  });
+  await expect(
+    comparison.getByRole("region", { name: "最新版", exact: true }),
+  ).toContainText("データ版 m04-new");
+  await comparison.getByRole("button", { name: "比較を閉じる" }).click();
+  for (const mode of ["503", "abort"] as const) {
+    failure = mode;
+    await compare.click();
+    const latestView = comparison.getByRole("region", {
+      name: "最新版",
+      exact: true,
+    });
+    await expect(latestView.getByRole("alert")).toContainText(
+      "最新版の検証済みマスターを取得できません。別の版で代用しません。",
+    );
+    const result = latestView.getByRole("region", {
+      name: "通常（命中時）",
+      exact: true,
+    });
+    await expect(result).toHaveCount(0);
+    const rank = comparison
+      .getByRole("region", { name: "当時版（m04-old）", exact: true })
+      .getByRole("group", { name: "攻撃側", exact: true })
+      .getByLabel("atk ランク", { exact: true });
+    await rank.fill("2");
+    failure = null;
+    await latestView
+      .getByRole("button", { name: "カタログ取得を再試行" })
+      .click();
+    await expect(result).toContainText("ダメージ");
+    await expect(latestView).toContainText("データ版 m04-new");
+    await expect(latestView).not.toContainText(
+      "最新版の検証済みマスターを取得できません",
+    );
+    await expect(rank).toHaveValue("2");
+    await comparison.getByRole("button", { name: "比較を閉じる" }).click();
+    await expect(comparison).toHaveCount(0);
+  }
+});
+
+test("当時エンジンm02-v1は構築支援を表示せず無条件分布を未対応と示す", async ({
+  page,
+}) => {
+  const recorded = catalogAt("m04-old");
+  const latest = catalogAt("m04-new");
+  const battle = historyBattle(recorded.dataVersion, "m02-v1");
+  await page.route("**/api/resources?kind=battle", (route) =>
+    route.fulfill({
+      json: {
+        items: [
+          {
+            resourceId: battle.id,
+            revision: battle.revision,
+            payload: battle,
+          },
+        ],
+        nextCursor: null,
+      },
+    }),
+  );
+  await page.route("**/api/catalog**", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    return route.fulfill({
+      json: path === "/api/catalog" ? latest : recorded,
+    });
+  });
+  await page.goto(url);
+  await page.getByRole("button", { name: "対戦履歴" }).click();
+  const history = page.locator("#workspace-history");
+  await history.locator("summary").click();
+  await history.getByRole("button", { name: "当時版と最新版を比較" }).click();
+  const comparison = history.getByRole("region", {
+    name: "履歴の当時版と最新版の計算比較",
+  });
+  const recordedView = comparison.getByRole("region", {
+    name: "当時版（m04-old）",
+    exact: true,
+  });
+  const latestView = comparison.getByRole("region", {
+    name: "最新版",
+    exact: true,
+  });
+  await expect(
+    recordedView.getByRole("region", { name: "通常（命中時）", exact: true }),
+  ).toContainText("ダメージ");
+  await expect(
+    recordedView.getByRole("region", { name: "急所（命中時）", exact: true }),
+  ).toContainText("ダメージ");
+  await expect(
+    recordedView.getByRole("region", {
+      name: "命中・急所率を含む無条件分布",
+      exact: true,
+    }),
+  ).toContainText("数値未対応: エンジン m02-v1 では無条件分布は未対応です");
+  await expect(recordedView).toContainText(
+    "育成・構築支援はエンジン m02-v1 では未対応です。",
+  );
+  await expect(
+    recordedView.getByRole("button", { name: "配分・対面を一括比較" }),
+  ).toHaveCount(0);
+  for (const name of ["通常（命中時）", "急所（命中時）"]) {
+    await expect(
+      latestView.getByRole("region", { name, exact: true }),
+    ).toContainText("ダメージ");
+  }
+  await expect(
+    latestView.getByRole("heading", { name: "育成・構築支援", exact: true }),
+  ).toBeVisible();
+  await expect(
+    latestView.getByRole("button", { name: "配分・対面を一括比較" }),
+  ).toBeVisible();
+});
+
+test("当時版の欠損を最新版で代用しない", async ({ page }) => {
+  const latest = catalogAt("m04-new");
+  const battle = historyBattle("m04-missing");
+  await page.route("**/api/resources?kind=battle", (route) =>
+    route.fulfill({
+      json: {
+        items: [
+          {
+            resourceId: battle.id,
+            revision: battle.revision,
+            payload: battle,
+          },
+        ],
+        nextCursor: null,
+      },
+    }),
+  );
+  await page.route("**/api/catalog**", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    return path === "/api/catalog"
+      ? route.fulfill({ json: latest })
+      : route.fulfill({ status: 404, json: {} });
+  });
+  await page.goto(url);
+  await page.getByRole("button", { name: "対戦履歴" }).click();
+  const history = page.locator("#workspace-history");
+  await history.locator("summary").click();
+  await history.getByRole("button", { name: "当時版と最新版を比較" }).click();
+  const comparison = history.getByRole("region", {
+    name: "履歴の当時版と最新版の計算比較",
+  });
+  await expect(
+    comparison
+      .getByRole("region", { name: "当時版（m04-missing）", exact: true })
+      .getByRole("alert"),
+  ).toContainText("別の版で代用しません");
+  await expect(
+    comparison.getByRole("region", { name: "最新版", exact: true }),
+  ).toContainText("データ版 m04-new / エンジン");
 });
 
 for (const action of ["再検索", "履歴離脱", "ログアウト"]) {

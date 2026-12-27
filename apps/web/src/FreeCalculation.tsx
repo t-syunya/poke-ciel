@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { DamageMaster } from "../../../packages/battle-engine/src/damage";
 import { ordinaryMoveRates } from "../../../packages/battle-engine/src/move-distribution";
 import {
@@ -31,7 +31,7 @@ import {
 import { NatureChoice } from "./NatureChoice";
 import { PlanningSupport } from "./PlanningSupport";
 
-type CatalogMaster = Omit<DamageMaster, "species" | "moves"> & {
+export type CatalogMaster = Omit<DamageMaster, "species" | "moves"> & {
   species: (DamageMaster["species"][number] & NamedEntry)[];
   moves: (DamageMaster["moves"][number] & NamedEntry)[];
   abilities: NamedEntry[];
@@ -68,12 +68,14 @@ function SideEditor({
   master,
   rulesetId,
   change,
+  itemEmpty = "なし",
 }: {
   label: string;
   value: CalculationSide;
   master: CatalogMaster;
   rulesetId: string;
   change: (side: CalculationSide) => void;
+  itemEmpty?: string;
 }) {
   const species = master.species.find(
     (row) => row.id === value.build.speciesId,
@@ -92,11 +94,16 @@ function SideEditor({
         value={value.build.speciesId}
         onChange={(id) => {
           const next = master.species.find((row) => row.id === id);
-          if (!next) return;
+          if (!next || next.id === value.build.speciesId) return;
+          const { level } = value.build;
           change(
             calculationSide(
               buildSchema.parse({
                 ...value.build,
+                level:
+                  Number.isInteger(level) && level >= 1 && level <= 100
+                    ? level
+                    : 50,
                 speciesId: next.id,
                 abilityId: next.abilities[0] ?? null,
                 itemId: next.requiredItems?.[0] ?? null,
@@ -112,7 +119,7 @@ function SideEditor({
           type="number"
           min={1}
           max={100}
-          value={value.build.level}
+          value={value.build.level || ""}
           onChange={(event) =>
             buildChange({ level: Number(event.target.value) })
           }
@@ -143,7 +150,7 @@ function SideEditor({
       <CatalogChoice
         label="持ち物"
         entries={master.items.filter((row) => rule?.items.includes(row.id))}
-        empty="なし"
+        empty={itemEmpty}
         value={value.build.itemId ?? ""}
         onChange={(id) => {
           const itemId = (id || null) as Build["itemId"];
@@ -162,7 +169,10 @@ function SideEditor({
             min={0}
             max={32}
             value={value.build.statPoints?.[key] ?? 0}
-            onChange={(event) =>
+            onChange={(event) => {
+              const points = Number(event.target.value);
+              if (!Number.isInteger(points) || points < 0 || points > 32)
+                return;
               buildChange({
                 statPoints: {
                   hp: 0,
@@ -172,10 +182,10 @@ function SideEditor({
                   spd: 0,
                   spe: 0,
                   ...value.build.statPoints,
-                  [key]: Number(event.target.value),
+                  [key]: points,
                 },
-              })
-            }
+              });
+            }}
           />
         </label>
       ))}
@@ -457,13 +467,30 @@ function Calculator({
   stale,
   session,
   onUnsaved,
+  initialDraft,
+  persist = true,
+  assumptionNote,
+  opponentUnknownItem = false,
 }: {
   master: CatalogMaster;
   stale: boolean;
   session: SyncSession;
-  onUnsaved?: (value: boolean) => void;
+  onUnsaved?: ((value: boolean) => void) | undefined;
+  initialDraft?: FreeDraft | undefined;
+  persist?: boolean;
+  assumptionNote?: string[] | undefined;
+  opponentUnknownItem?: boolean;
 }) {
   const [initial] = useState(() => {
+    if (initialDraft) {
+      if (initialDraft.versions.dataVersion !== master.dataVersion)
+        throw new Error("Catalog version mismatch");
+      return {
+        draft: structuredClone(initialDraft),
+        message:
+          "履歴から複製した仮想下書きです。保存済みの履歴やほかの版には反映しません",
+      };
+    }
     let message = "未保存の下書き";
     try {
       const saved = session.loadCalculationDraft(master.dataVersion);
@@ -495,8 +522,12 @@ function Calculator({
   });
   const [persistence, setPersistence] = useState(initial.message);
   const [unsaved, setUnsaved] = useState(false);
-  const [persisted, setPersisted] = useState(initial.draft);
-  const [draft, setDraft] = useState<FreeDraft>(initial.draft);
+  const [persisted, setPersisted] = useState(() =>
+    structuredClone(initial.draft),
+  );
+  const [draft, setDraft] = useState<FreeDraft>(() =>
+    structuredClone(initial.draft),
+  );
   const [report, setReport] = useState<{
     draft: FreeDraft;
     results: CalculationResult[];
@@ -508,8 +539,14 @@ function Calculator({
   );
   const [importError, setImportError] = useState("");
   const [importing, setImporting] = useState(false);
+  const importToken = useRef(0);
+  const [unknownItemSide, setUnknownItemSide] = useState<
+    "attacker" | "defender" | null
+  >(opponentUnknownItem ? "defender" : null);
   const change = useCallback(
     (next: FreeDraft) => {
+      importToken.current++;
+      setImporting(false);
       next = {
         ...next,
         attacker: refreshCalculationHp(
@@ -526,6 +563,13 @@ function Calculator({
       setReport(null);
       setError("");
       setDraft(next);
+      if (!persist) {
+        setUnsaved(true);
+        setPersistence(
+          "仮想下書きを編集しています。保存済みの履歴やほかの版には反映しません",
+        );
+        return;
+      }
       onUnsaved?.(true);
       setUnsaved(true);
       try {
@@ -544,30 +588,34 @@ function Calculator({
         );
       }
     },
-    [session, onUnsaved, master],
+    [session, onUnsaved, master, persist],
   );
   useEffect(() => {
     if (!importing) return;
     let active = true;
+    const token = ++importToken.current;
     void session
       .loadCollection(individualId)
       .then((loaded) => {
-        if (!active) return;
+        if (!active || token !== importToken.current) return;
         // Parse before the state updater so invalid resources follow the error path.
         const individual = individualSchema.parse(loaded.payload);
         setImporting(false);
         setReport(null);
+        setUnknownItemSide((current) =>
+          current === importSide ? null : current,
+        );
         change(importCalculationIndividual(draft, importSide, individual));
         setImportError("");
       })
       .catch(() => {
-        if (active)
+        if (active && token === importToken.current)
           setImportError(
             "個体を読み込めません。個体ID・接続・ログインを確認してください。入力は保持しています。",
           );
       })
       .finally(() => {
-        if (active) setImporting(false);
+        if (active && token === importToken.current) setImporting(false);
       });
     return () => {
       active = false;
@@ -576,6 +624,15 @@ function Calculator({
   useEffect(() => {
     const runner = createFreeCalculationRunner(
       (value) => {
+        if (value.versions.engineVersion === "m02-v1") {
+          return startMatchupWorker(
+            structuredClone(master),
+            value.versions,
+            () => {},
+            undefined,
+            { summarizeKO: true },
+          );
+        }
         const conditional = startMatchupWorker(
           structuredClone(master),
           value.versions,
@@ -641,9 +698,12 @@ function Calculator({
         データ版 {master.dataVersion} / エンジン {draft.versions.engineVersion}
         {stale ? "（端末の保存版・オフライン）" : ""}
       </p>
-      <p>自由計算の変更は登録個体へ保存されません。</p>
+      <p>仮想計算の変更は登録個体へ保存されません。</p>
+      {!persist &&
+        !unsaved &&
+        assumptionNote?.map((line) => <p key={line}>{line}</p>)}
       <output>{persistence}。クラウド同期はしません。</output>
-      {unsaved && (
+      {unsaved && persist && (
         <>
           <button type="button" onClick={() => change(draft)}>
             下書きの保存を再試行
@@ -653,6 +713,8 @@ function Calculator({
             onClick={() => {
               if (!window.confirm("未保存の自由計算の変更を破棄しますか？"))
                 return;
+              importToken.current++;
+              setImporting(false);
               setDraft(structuredClone(persisted));
               setReport(null);
               setUnsaved(false);
@@ -663,6 +725,25 @@ function Calculator({
             未保存の変更を破棄
           </button>
         </>
+      )}
+      {unsaved && !persist && (
+        <button
+          type="button"
+          onClick={() => {
+            importToken.current++;
+            setImporting(false);
+            setDraft(structuredClone(persisted));
+            setUnknownItemSide(opponentUnknownItem ? "defender" : null);
+            setReport(null);
+            setError("");
+            setUnsaved(false);
+            setPersistence(
+              "複製時点の仮想下書きへ戻しました。保存済みの履歴は変更していません",
+            );
+          }}
+        >
+          仮想編集を複製時点へ戻す
+        </button>
       )}
       <fieldset disabled={importing}>
         <legend>登録個体から読み込む</legend>
@@ -694,6 +775,7 @@ function Calculator({
         ルール
         <select
           value={draft.versions.rulesetId}
+          disabled={!persist}
           onChange={(event) =>
             change({
               ...draft,
@@ -713,10 +795,29 @@ function Calculator({
           master={master}
           rulesetId={draft.versions.rulesetId}
           value={draft[key]}
-          change={(side) => change({ ...draft, [key]: side })}
+          itemEmpty={
+            key === unknownItemSide ? "未判明（計算用になし）" : "なし"
+          }
+          change={(side) => {
+            if (
+              key === unknownItemSide &&
+              side.build.speciesId !== draft[key].build.speciesId
+            )
+              setUnknownItemSide(null);
+            change({ ...draft, [key]: side });
+          }}
         />
       ))}
-      <button type="button" onClick={() => change(swapCalculation(draft))}>
+      <button
+        type="button"
+        onClick={() => {
+          change(swapCalculation(draft));
+          if (unknownItemSide)
+            setUnknownItemSide(
+              unknownItemSide === "attacker" ? "defender" : "attacker",
+            );
+        }}
+      >
         攻守を入れ替え
       </button>
       <label>
@@ -760,7 +861,8 @@ function Calculator({
           : move?.accuracy === undefined
             ? "不明"
             : `${move.accuracy}%`}
-        （最終命中・急所率を含む無条件分布はWorkerが判定）
+        {draft.versions.engineVersion === "m02-v2" &&
+          "（最終命中・急所率を含む無条件分布はWorkerが判定）"}
       </p>
       <p>
         タイプ相性:{" "}
@@ -779,7 +881,14 @@ function Calculator({
             master={master}
           />
         ))}
-      <PlanningSupport master={master} draft={draft} />
+      {draft.versions.engineVersion === "m02-v2" ? (
+        <PlanningSupport master={master} draft={draft} />
+      ) : (
+        <p>
+          育成・構築支援はエンジン {draft.versions.engineVersion}{" "}
+          では未対応です。
+        </p>
+      )}
     </>
   );
 }
@@ -787,10 +896,24 @@ function Calculator({
 export function FreeCalculation({
   session,
   onUnsaved,
+  embedded = false,
+  heading = "自由計算",
+  version,
+  initialDraft,
+  assumptionNote,
+  opponentUnknownItem = false,
 }: {
   session: SyncSession;
-  onUnsaved?: (value: boolean) => void;
+  onUnsaved?: ((value: boolean) => void) | undefined;
+  embedded?: boolean;
+  heading?: string;
+  version?: string | null;
+  initialDraft?: (master: CatalogMaster) => FreeDraft;
+  assumptionNote?: string[];
+  opponentUnknownItem?: boolean;
 }) {
+  const fixed = initialDraft !== undefined;
+  const requestedVersion = fixed ? (version ?? null) : null;
   const [unsaved, setUnsaved] = useState(false);
   const reportUnsaved = useCallback(
     (value: boolean) => {
@@ -802,25 +925,28 @@ export function FreeCalculation({
   const [catalog, setCatalog] = useState<{
     master: CatalogMaster;
     stale: boolean;
+    draft?: FreeDraft;
   } | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [draftVersions, setDraftVersions] = useState<string[]>([]);
   const [draftError, setDraftError] = useState("");
   const [selection, setSelection] = useState<{ version: string | null }>({
-    version: null,
+    version: requestedVersion,
   });
   useEffect(() => {
     let active = true;
     setLoading(true);
     setCatalog(null);
-    try {
-      setDraftVersions(session.listCalculationDraftVersions());
-      setDraftError("");
-    } catch {
-      setDraftError(
-        "保存済み下書きの一覧を取得できません。端末の保存領域を確認してください。",
-      );
+    if (!fixed) {
+      try {
+        setDraftVersions(session.listCalculationDraftVersions());
+        setDraftError("");
+      } catch {
+        setDraftError(
+          "保存済み下書きの一覧を取得できません。端末の保存領域を確認してください。",
+        );
+      }
     }
     void session
       .loadCatalog(selection.version)
@@ -830,13 +956,42 @@ export function FreeCalculation({
         const master = value.master as CatalogMaster;
         if (!master.species.length || !master.rulesets.length)
           throw new Error("Empty catalog");
-        setCatalog({ master, stale: value.status === "stale" });
+        if (
+          selection.version !== null &&
+          value.dataVersion !== selection.version
+        )
+          throw new Error("Catalog version mismatch");
+        if (fixed && selection.version === null && value.status === "stale")
+          throw new Error("Latest catalog unconfirmed");
+        let draft: FreeDraft | undefined;
+        if (initialDraft) {
+          try {
+            draft = initialDraft(master);
+          } catch (reason) {
+            if (active)
+              setError(
+                reason instanceof Error
+                  ? reason.message
+                  : "履歴の計算入力を準備できません",
+              );
+            return;
+          }
+        }
+        setCatalog(
+          draft
+            ? { master, stale: value.status === "stale", draft }
+            : { master, stale: value.status === "stale" },
+        );
         setError("");
       })
       .catch(() => {
         if (active)
           setError(
-            "検証済みのマスターを取得できません。版・接続・ログインを確認してください。",
+            fixed && selection.version === null
+              ? "最新版の検証済みマスターを取得できません。別の版で代用しません。版・接続・ログインを確認してください。"
+              : fixed
+                ? "この版の検証済みマスターを取得できません。別の版で代用しません。版・接続・ログインを確認してください。"
+                : "検証済みのマスターを取得できません。版・接続・ログインを確認してください。",
           );
       })
       .finally(() => {
@@ -845,28 +1000,32 @@ export function FreeCalculation({
     return () => {
       active = false;
     };
-  }, [session, selection]);
+  }, [session, selection, fixed, initialDraft]);
   return (
-    <section aria-label="自由計算">
-      <h2>自由計算</h2>
-      <label>
-        保存済み下書き
-        <select
-          value={selection.version ?? ""}
-          disabled={loading || unsaved}
-          onChange={(event) =>
-            setSelection({ version: event.target.value || null })
-          }
-        >
-          <option value="">最新版を自動取得</option>
-          {draftVersions.map((version) => (
-            <option key={version} value={version}>
-              下書き: {version}
-            </option>
-          ))}
-        </select>
-      </label>
-      {draftError && <p role="alert">{draftError}</p>}
+    <section aria-label={embedded ? heading : "自由計算"}>
+      {embedded ? <h3>{heading}</h3> : <h2>自由計算</h2>}
+      {!fixed && (
+        <>
+          <label>
+            保存済み下書き
+            <select
+              value={selection.version ?? ""}
+              disabled={loading || unsaved}
+              onChange={(event) =>
+                setSelection({ version: event.target.value || null })
+              }
+            >
+              <option value="">最新版を自動取得</option>
+              {draftVersions.map((version) => (
+                <option key={version} value={version}>
+                  下書き: {version}
+                </option>
+              ))}
+            </select>
+          </label>
+          {draftError && <p role="alert">{draftError}</p>}
+        </>
+      )}
       {error && (
         <button
           type="button"
@@ -880,11 +1039,15 @@ export function FreeCalculation({
       {error && <p role="alert">{error}</p>}
       {catalog && (
         <Calculator
-          key={catalog.master.dataVersion}
+          key={`${catalog.master.dataVersion}:${selection.version ?? "latest"}`}
           master={catalog.master}
           stale={catalog.stale}
           session={session}
-          onUnsaved={reportUnsaved}
+          onUnsaved={fixed ? undefined : reportUnsaved}
+          initialDraft={catalog.draft}
+          persist={!fixed}
+          assumptionNote={assumptionNote}
+          opponentUnknownItem={opponentUnknownItem}
         />
       )}
     </section>
