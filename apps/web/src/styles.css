@@ -1,0 +1,144 @@
+:root {
+  --ui-nav: #202536;
+  --ui-surface: #f7f8fc;
+  --ui-accent: #5750c7;
+  --ui-card: #ffffff;
+  --ui-line: #d1d5e5;
+  --ui-focus: #8981ed;
+  --ui-shadow: 0 2px 7px #262b4d12;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  background: var(--ui-surface);
+  margin: 0;
+  color: #151826;
+  font:
+    600 15px / 1.45 -apple-system,
+    BlinkMacSystemFont,
+    "Hiragino Sans",
+    "Yu Gothic",
+    Meiryo,
+    sans-serif;
+  overflow-wrap: anywhere;
+}
+.app-main {
+  min-width: 0;
+  padding: 1rem;
+}
+button,
+input,
+select,
+textarea {
+  max-width: 100%;
+  color: inherit;
+  font: inherit;
+}
+button,
+select {
+  cursor: pointer;
+}
+button {
+  border: 1px solid var(--ui-line);
+  border-radius: 10px;
+  background: #f3f4fa;
+  padding: 10px 16px;
+  white-space: normal;
+}
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+select,
+textarea {
+  min-width: 0;
+  border: 1px solid var(--ui-line);
+  border-radius: 10px;
+  background: var(--ui-card);
+  padding: 8px 10px;
+}
+pre {
+  max-width: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+input:is([type="checkbox"], [type="radio"], [type="range"]) {
+  accent-color: var(--ui-accent);
+}
+button:disabled,
+input:disabled,
+select:disabled,
+textarea:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+:where(button, input, select, textarea, a, summary):focus-visible {
+  outline: 3px solid var(--ui-focus);
+  outline-offset: 2px;
+}
+[role="alert"] {
+  border: 1px solid #e2a5a5;
+  border-left: 4px solid #b33;
+  border-radius: 10px;
+  background: #fff5f5;
+  color: #8c2424;
+  padding: 10px 12px;
+}
+.workspace-shell {
+  display: grid;
+  grid-template-columns: 12rem minmax(0, 1fr);
+  gap: 1rem;
+  align-items: start;
+}
+.workspace-sidebar {
+  position: sticky;
+  top: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  align-self: start;
+  border-radius: 0.75rem;
+  background: var(--ui-nav);
+  padding: 0.5rem;
+}
+.workspace-sidebar button {
+  min-height: 44px;
+  border: 0;
+  border-radius: 0.5rem;
+  background: transparent;
+  color: #eef0f8;
+  text-align: left;
+}
+.workspace-sidebar button[aria-current="page"] {
+  background: var(--ui-accent);
+  color: #fff;
+}
+.workspace-page {
+  min-width: 0;
+}
+.ui-card {
+  min-width: 0;
+  border: 1px solid var(--ui-line);
+  border-radius: 13px;
+  background: var(--ui-card);
+  box-shadow: var(--ui-shadow);
+  padding: 15px;
+}
+.workspace-notice {
+  grid-column: 1 / -1;
+}
+@media (max-width: 800px) {
+  .workspace-shell {
+    display: block;
+  }
+  .app-main {
+    padding: 0.75rem;
+  }
+  .workspace-sidebar {
+    position: static;
+    flex-direction: row;
+    flex-wrap: wrap;
+    margin-bottom: 1rem;
+  }
+  .workspace-sidebar button {
+    flex: 1 1 10rem;
+  }
+}
