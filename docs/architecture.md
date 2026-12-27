@@ -501,8 +501,8 @@ M07の内部推定コアは `packages/inference/src`。既存公開契約の供�
 | inference_results | battle_pokemon_id,result JSON,observation_hash,search_status,versions,expires_at |
 | data_versions / meta_snapshots | version,source,format,season,regulation,observed/fetched_at,hash,R2 key |
 | archived_pokemon_meta / battle_meta_refs | 内容ハッシュ・R2 key・参照期限（推定用途のみ7日） |
-| groups / group_members | 単一グループ、所属、匿名集計同意 |
-| team_shares / battle_shares | 所有者による明示的閲覧権限 |
+
+グループ所属・共有権限・匿名集計同意のテーブルは初版の設計対象から外す。本人確認と所有者によるアクセス制限は維持する。
 
 最新状態JSONはactiveSlots own/opponent配列、pokemonStates、field、sides。状態ログなし。長期判明情報と一時推定は別領域にし、終了時には不要な最新状態を削減する案。PK/FK/unique(team,slot),(battle,side,slot)、owner制約、検索索引(user,started_at),(species,selection_status),(battle,target),(expires_at)等。具体DDLはPhase 00以降。IDはクライアント生成可能な衝突耐性IDを候補とする。
 
