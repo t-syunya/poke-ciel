@@ -483,6 +483,51 @@ describe("自由計算のWorker寿命", () => {
     expect(publish).toHaveBeenLastCalledWith(null, false);
   });
 
+  it("当時エンジンm02-v1は条件分布だけを送り、無条件分布を未対応と明示する", async () => {
+    const publish = vi.fn();
+    let requests: unknown[] = [];
+    let finish!: (value: {
+      status: string;
+      results: CalculationResult[];
+    }) => void;
+    const runner = createFreeCalculationRunner(
+      () => ({
+        dispose: vi.fn(),
+        run: (sent) => {
+          requests = sent;
+          return new Promise((resolve) => {
+            finish = resolve;
+          });
+        },
+      }),
+      publish,
+    );
+    const value = draft();
+    value.versions = { ...value.versions, engineVersion: "m02-v1" };
+    const running = runner.run(value);
+    expect(requests).toHaveLength(2);
+    expect(
+      requests.map((request) => {
+        const parsed = workerRequestSchema.parse(request);
+        return parsed.kind === "calculate" ? parsed.payload.critical : null;
+      }),
+    ).toEqual([false, true]);
+    const results = [calculate(value), calculate(value)];
+    finish({ status: "completed", results });
+    await running;
+    expect(publish).toHaveBeenLastCalledWith(
+      [
+        ...results,
+        {
+          status: "unsupported",
+          versions: value.versions,
+          reason: "エンジン m02-v1 では無条件分布は未対応です",
+        },
+      ],
+      false,
+    );
+  });
+
   it("起動失敗、入力エラー、失敗・不完全応答で数値を公開しない", async () => {
     const publish = vi.fn();
     const launch = vi.fn(() => {

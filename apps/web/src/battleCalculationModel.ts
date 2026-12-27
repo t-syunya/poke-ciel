@@ -2,6 +2,7 @@ import type { DamageMaster } from "../../../packages/battle-engine/src/damage";
 import { calculateStats } from "../../../packages/battle-engine/src/stats";
 import {
   type Battle,
+  type BattleMember,
   battleContext,
   battleSchema,
 } from "../../../packages/domain/src/battle";
@@ -19,15 +20,12 @@ export type BattleCalculation = {
   context: Context;
 };
 
-/** A visible, calculation-only baseline. Never written back to a member. */
-export function opponentBaseline(
+export function opponentBaselineFromMember(
   master: DamageMaster,
-  battle: Battle,
-  id: string,
+  member: BattleMember,
 ): Build {
-  const member = battle.opponent.find((row) => row?.id === id);
-  const species = master.species.find((row) => row.id === member?.speciesId);
-  if (!member || !species) throw new TypeError("Opponent unavailable");
+  const species = master.species.find((row) => row.id === member.speciesId);
+  if (!species) throw new TypeError("Opponent species unavailable");
   return buildSchema.parse({
     schemaVersion: 1,
     revision: 0,
@@ -47,6 +45,17 @@ export function opponentBaseline(
       ? member.revealed.moves
       : species.learnset.slice(0, 4),
   });
+}
+
+/** A visible, calculation-only baseline. Never written back to a member. */
+export function opponentBaseline(
+  master: DamageMaster,
+  battle: Battle,
+  id: string,
+): Build {
+  const member = battle.opponent.find((row) => row?.id === id);
+  if (!member) throw new TypeError("Opponent unavailable");
+  return opponentBaselineFromMember(master, member);
 }
 
 export type CalculationTargets = { own: string; opponent: string };

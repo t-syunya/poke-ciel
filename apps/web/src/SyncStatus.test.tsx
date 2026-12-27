@@ -1,9 +1,14 @@
 import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
+import { buildSchema } from "../../../packages/domain/src/index";
 import type { SyncSession } from "../../../packages/sync/src/session.mjs";
+import catalogFixture from "../../../tests/fixtures/m04-catalog.json";
 import { BattleHistory, validPeriod } from "./BattleHistory";
 import { BattleWorkspace } from "./BattleWorkspace";
+import { type CatalogMaster, FreeCalculation } from "./FreeCalculation";
+import { calculationSide, type FreeDraft } from "./freeCalculationModel";
+import { HistoryCalculation } from "./HistoryCalculation";
 import { SyncStatus } from "./SyncStatus";
 import { TemporaryInfo } from "./TemporaryInfo";
 import { WorkspaceNavigation } from "./WorkspaceNavigation";
@@ -32,7 +37,9 @@ vi.mock("react", async (importOriginal) => ({
   ...(await importOriginal<typeof import("react")>()),
   useState: (initial: unknown) => {
     const index = harness.cursor++;
-    if (!(index in harness.slots)) harness.slots[index] = initial;
+    if (!(index in harness.slots))
+      harness.slots[index] =
+        typeof initial === "function" ? (initial as () => unknown)() : initial;
     return [
       harness.slots[index],
       (value: unknown) => {
@@ -161,6 +168,261 @@ it("開始日時は時差込みで比較し、不正な暦・時差・範囲を�
     expect(validPeriod({ to })).toBe(false);
     expect(validPeriod({ from: to })).toBe(false);
   }
+});
+
+it("固定版の履歴計算は下書きを読まず、仮想編集を端末へ保存しない", async () => {
+  harness.slots = [];
+  harness.cursor = 0;
+  const master = {
+    ...structuredClone(catalogFixture.master),
+    dataVersion: "old",
+  } as unknown as CatalogMaster;
+  const build = buildSchema.parse({
+    schemaVersion: 1,
+    revision: 0,
+    id: crypto.randomUUID(),
+    speciesId: "alpha",
+    level: 50,
+    stats: { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
+    statPoints: { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
+    natureId: "hardy",
+    abilityId: "pressure",
+    itemId: null,
+    moves: ["tackle"],
+  });
+  const draft: FreeDraft = {
+    versions: {
+      rulesetId: "synthetic",
+      dataVersion: "old",
+      engineVersion: "m02-v2",
+    },
+    attacker: calculationSide(build),
+    defender: calculationSide(build),
+    weather: "none",
+    terrain: "none",
+  };
+  const loadCatalog = vi.fn(async () => ({
+    status: "fresh" as const,
+    schemaVersion: 1 as const,
+    dataVersion: "old",
+    sha256: "0".repeat(64),
+    master,
+  }));
+  const saveCalculationDraft = vi.fn();
+  const listCalculationDraftVersions = vi.fn(() => ["old"]);
+  const loadCalculationDraft = vi.fn();
+  const session = {
+    loadCatalog,
+    saveCalculationDraft,
+    listCalculationDraftVersions,
+    loadCalculationDraft,
+  } as unknown as SyncSession;
+  const element = () => {
+    harness.cursor = 0;
+    return FreeCalculation({
+      session,
+      embedded: true,
+      heading: "当時版（old）",
+      version: "old",
+      initialDraft: () => structuredClone(draft),
+      opponentUnknownItem: true,
+    });
+  };
+  element();
+  const cleanup = harness.effect?.();
+  expect(renderToStaticMarkup(element())).toContain("マスター検証中");
+  await vi.waitFor(() => expect(loadCatalog).toHaveBeenCalledWith("old"));
+  await vi.waitFor(() =>
+    expect(renderToStaticMarkup(element())).toContain(
+      "履歴から複製した仮想下書き",
+    ),
+  );
+  expect(renderToStaticMarkup(element())).not.toContain("保存済み下書き");
+  const tree = element();
+  const calculatorCursor = harness.cursor;
+  const calculator = descendants(tree).find(
+    (child) =>
+      typeof child.type === "function" &&
+      "initialDraft" in (child.props as Record<string, unknown>),
+  );
+  expect(calculator).toBeDefined();
+  const rendered = (
+    calculator?.type as (props: Record<string, unknown>) => unknown
+  )(calculator?.props as Record<string, unknown>);
+  const attacker = descendants(rendered).find(
+    (child) =>
+      typeof child.type === "function" &&
+      (child.props as { label?: string }).label === "攻撃側",
+  );
+  expect(attacker).toBeDefined();
+  const defender = descendants(rendered).find(
+    (child) =>
+      typeof child.type === "function" &&
+      (child.props as { label?: string }).label === "防御側",
+  );
+  expect((attacker?.props as { itemEmpty?: string }).itemEmpty).toBe("なし");
+  expect((defender?.props as { itemEmpty?: string }).itemEmpty).toBe(
+    "未判明（計算用になし）",
+  );
+  const swapButton = descendants(rendered).find(
+    (child) =>
+      child.type === "button" &&
+      (child.props as { children?: unknown }).children === "攻守を入れ替え",
+  ) as ReactElement<{ onClick?: () => void }> | undefined;
+  expect(swapButton).toBeDefined();
+  swapButton?.props.onClick?.();
+  harness.cursor = calculatorCursor;
+  const swapped = (
+    calculator?.type as (props: Record<string, unknown>) => unknown
+  )(calculator?.props as Record<string, unknown>);
+  const itemEmpty = (renderedTree: unknown, label: string) =>
+    (
+      descendants(renderedTree).find(
+        (child) =>
+          typeof child.type === "function" &&
+          (child.props as { label?: string }).label === label,
+      )?.props as { itemEmpty?: string } | undefined
+    )?.itemEmpty;
+  expect(itemEmpty(swapped, "攻撃側")).toBe("未判明（計算用になし）");
+  expect(itemEmpty(swapped, "防御側")).toBe("なし");
+  const swapBack = descendants(swapped).find(
+    (child) =>
+      child.type === "button" &&
+      (child.props as { children?: unknown }).children === "攻守を入れ替え",
+  ) as ReactElement<{ onClick?: () => void }> | undefined;
+  swapBack?.props.onClick?.();
+  harness.cursor = calculatorCursor;
+  const restored = (
+    calculator?.type as (props: Record<string, unknown>) => unknown
+  )(calculator?.props as Record<string, unknown>);
+  expect(itemEmpty(restored, "攻撃側")).toBe("なし");
+  expect(itemEmpty(restored, "防御側")).toBe("未判明（計算用になし）");
+  const editor = (
+    attacker?.type as (props: Record<string, unknown>) => unknown
+  )(attacker?.props as Record<string, unknown>);
+  const input = descendants(editor).find(
+    (child) =>
+      child.type === "input" &&
+      (child.props as { max?: unknown }).max === 32 &&
+      typeof (child.props as { onChange?: unknown }).onChange === "function",
+  ) as ReactElement<{
+    onChange?: (event: { target: { value: string } }) => void;
+  }>;
+  expect(input).toBeDefined();
+  input.props.onChange?.({ target: { value: "1" } });
+  expect(renderToStaticMarkup(element())).toContain(
+    "仮想下書きを編集しています",
+  );
+  expect(saveCalculationDraft).not.toHaveBeenCalled();
+  expect(listCalculationDraftVersions).not.toHaveBeenCalled();
+  expect(loadCalculationDraft).not.toHaveBeenCalled();
+  expect(draft.attacker.build.statPoints?.hp).toBe(0);
+  cleanup?.();
+});
+
+it("履歴比較の最新版は取得結果が古い保存版なら別版として計算しない", async () => {
+  harness.slots = [];
+  harness.cursor = 0;
+  const master = {
+    ...structuredClone(catalogFixture.master),
+    dataVersion: "old",
+  } as unknown as CatalogMaster;
+  const loadCatalog = vi.fn(async () => ({
+    status: "stale" as const,
+    schemaVersion: 1 as const,
+    dataVersion: "old",
+    sha256: "0".repeat(64),
+    master,
+  }));
+  const initialDraft = vi.fn();
+  const session = {
+    loadCatalog,
+  } as unknown as SyncSession;
+  const element = () => {
+    harness.cursor = 0;
+    return FreeCalculation({
+      session,
+      embedded: true,
+      heading: "最新版",
+      version: null,
+      initialDraft,
+    });
+  };
+  element();
+  const cleanup = harness.effect?.();
+  await vi.waitFor(() =>
+    expect(renderToStaticMarkup(element())).toContain(
+      "最新版の検証済みマスターを取得できません。別の版で代用しません。",
+    ),
+  );
+  expect(loadCatalog).toHaveBeenCalledWith(null);
+  expect(initialDraft).not.toHaveBeenCalled();
+  expect(renderToStaticMarkup(element())).not.toContain("マスター検証中");
+  expect(renderToStaticMarkup(element())).toContain("カタログ取得を再試行");
+  cleanup?.();
+});
+
+it("履歴比較は親の再描画で検索済みの履歴行を再解析しない", async () => {
+  harness.slots = [];
+  const page = Object.assign(new EventTarget(), { hidden: false });
+  vi.stubGlobal("document", page);
+  const battle = {
+    schemaVersion: 1,
+    kind: "battle",
+    id: crypto.randomUUID(),
+    revision: 1,
+    startedAt: "2026-12-06T00:00:00.000Z",
+    status: "finished",
+    versions: {
+      rulesetId: "synthetic",
+      dataVersion: "old",
+      engineVersion: "m02-v2",
+    },
+    partyId: crypto.randomUUID(),
+    partyRevision: 0,
+    own: [null, null, null, null, null, null],
+    opponent: [null, null, null, null, null, null],
+    latest: null,
+    result: {
+      outcome: "win",
+      reason: "",
+      tags: [],
+      memo: "",
+      finishedAt: "2026-12-06T01:00:00.000Z",
+    },
+  };
+  const rows = [battle];
+  const session = {
+    generation: 0,
+    searchHistory: vi.fn().mockResolvedValue(rows),
+  } as unknown as SyncSession;
+  const view = () => {
+    harness.cursor = 0;
+    return BattleHistory({ session });
+  };
+  view();
+  const cleanup = harness.effect?.();
+  await vi.waitFor(() =>
+    expect(
+      descendants(view()).some(
+        (node) =>
+          (node.props as { children?: unknown }).children ===
+          "当時版と最新版を比較",
+      ),
+    ).toBe(true),
+  );
+  const open = descendants(view()).find(
+    (node) =>
+      (node.props as { children?: unknown }).children ===
+      "当時版と最新版を比較",
+  ) as ReactElement<{ onClick: () => void }>;
+  open.props.onClick();
+  view();
+  const comparison = descendants(view()).find(
+    (node) => node.type === HistoryCalculation,
+  ) as ReactElement<{ battle: unknown }> | undefined;
+  expect(comparison?.props.battle).toBe(battle);
+  cleanup?.();
 });
 
 it("本人の一覧と詳細を表示し、復帰時の空・失敗と離脱後の遅延完了を区別する", async () => {
