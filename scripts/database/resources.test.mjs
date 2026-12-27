@@ -1598,6 +1598,137 @@ test("resource pagination binds cursors to both owner and filter", async (t) => 
   );
 });
 
+test("事前確認後に利用停止された場合はゴミ箱一覧の取得を403で拒否する", async (t) => {
+  const f = fixture();
+  t.after(() => f.sqlite.close());
+  await f.resources.create("owner", {
+    schemaVersion: 1,
+    revision: 0,
+    id: crypto.randomUUID(),
+    kind: "box",
+    name: "試験",
+  });
+  f.sqlite.exec("UPDATE resources SET deleted_at=1000 WHERE owner_id='owner'");
+  const approved = f.resources.approved.bind(f.resources);
+  f.resources.approved = async (owner) => {
+    await approved(owner);
+    f.sqlite.exec(
+      "UPDATE resource_access SET status='suspended' WHERE user_id='owner'",
+    );
+  };
+  await assert.rejects(f.resources.list("owner", "box", null, true), {
+    status: 403,
+  });
+});
+
+test("事前確認後に利用停止された場合は通常一覧の続きページ取得も403で拒否する", async (t) => {
+  const f = fixture();
+  t.after(() => f.sqlite.close());
+  for (let n = 0; n < 51; n++)
+    await f.resources.create("owner", {
+      schemaVersion: 1,
+      revision: 0,
+      id: crypto.randomUUID(),
+      kind: "box",
+      name: `page ${n}`,
+    });
+  const first = await f.resources.list("owner", "box");
+  assert.equal(first.items.length, 50);
+  assert.ok(first.nextCursor);
+  const approved = f.resources.approved.bind(f.resources);
+  f.resources.approved = async (owner) => {
+    await approved(owner);
+    f.sqlite.exec(
+      "UPDATE resource_access SET status='suspended' WHERE user_id='owner'",
+    );
+  };
+  await assert.rejects(f.resources.list("owner", "box", first.nextCursor), {
+    status: 403,
+  });
+});
+
+test("trash listing is owner only, approved only and keeps active and trash cursors separate", async (t) => {
+  const f = fixture();
+  t.after(() => f.sqlite.close());
+  for (let n = 0; n < 51; n++)
+    await f.resources.create("owner", {
+      schemaVersion: 1,
+      revision: 0,
+      id: crypto.randomUUID(),
+      kind: "box",
+      name: `trash ${n}`,
+    });
+  const active = await f.resources.list("owner", "box");
+  assert.equal(active.items.length, 50);
+  assert.ok(active.nextCursor);
+  f.sqlite
+    .prepare("UPDATE resources SET deleted_at=1000 WHERE owner_id='owner'")
+    .run();
+  assert.equal((await f.resources.list("owner", "box")).items.length, 0);
+  const trash = await f.resources.list("owner", "box", null, true);
+  assert.equal(trash.items.length, 50);
+  assert.ok(trash.nextCursor);
+  const last = await f.resources.list("owner", "box", trash.nextCursor, true);
+  assert.equal(last.items.length, 1);
+  assert.equal(last.nextCursor, null);
+  assert.equal(
+    new Set([...trash.items, ...last.items].map((item) => item.resourceId))
+      .size,
+    51,
+  );
+  assert.equal(
+    (await f.resources.list("other", "box", null, true)).items.length,
+    0,
+  );
+  await assert.rejects(
+    f.resources.list("other", "box", trash.nextCursor, true),
+    TypeError,
+  );
+  await assert.rejects(
+    f.resources.list("owner", "box", active.nextCursor, true),
+    TypeError,
+  );
+  await assert.rejects(
+    f.resources.list("owner", "box", trash.nextCursor),
+    TypeError,
+  );
+  const id = trash.items[0].resourceId;
+  const lease = await f.resources.lease("owner", id);
+  const restore = (mutationId) => ({
+    baseRevision: 0,
+    mutationId: mutationId ?? crypto.randomUUID(),
+    leaseToken: lease.token,
+  });
+  await assert.rejects(
+    f.resources.lifecycle("other", id, "restore", restore()),
+    { status: 404 },
+  );
+  f.sqlite
+    .prepare(
+      "UPDATE resource_access SET status='suspended' WHERE user_id='owner'",
+    )
+    .run();
+  await assert.rejects(f.resources.list("owner", null, null, true), {
+    status: 403,
+  });
+  await assert.rejects(
+    f.resources.lifecycle("owner", id, "restore", restore()),
+    { status: 403 },
+  );
+  f.sqlite
+    .prepare(
+      "UPDATE resource_access SET status='approved' WHERE user_id='owner'",
+    )
+    .run();
+  await f.resources.lifecycle("owner", id, "restore", restore());
+  assert.equal(
+    (await f.resources.list("owner", null, null, true)).items.some(
+      (item) => item.resourceId === id,
+    ),
+    false,
+  );
+});
+
 test("history searches all approved battle pages or rejects the entire read", async (context) => {
   const { sqlite, db } = fixture();
   context.after(() => sqlite.close());
@@ -1733,10 +1864,10 @@ test("collection HTTP routes enforce authentication, input, lease, CAS and resto
     },
     () => 1000,
   );
-  const request = (path, body) =>
+  const request = (path, body, headers = {}) =>
     app.request(`https://example.test/api/${path}`, {
       method: body === undefined ? "GET" : "POST",
-      headers: { origin: "https://example.test" },
+      headers: { origin: "https://example.test", ...headers },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
   const box = {
@@ -1775,6 +1906,33 @@ test("collection HTTP routes enforce authentication, input, lease, CAS and resto
     409,
   );
   assert.equal((await request(`resources/${box.id}/trash`, trash)).status, 200);
+  for (const path of ["resources/trash", "resources/trash?kind=box"]) {
+    const response = await request(path);
+    assert.equal(response.status, 200);
+    assert.deepEqual(
+      (await response.json()).items.map((item) => item.resourceId),
+      [box.id],
+    );
+  }
+  assert.equal((await request("resources/trash?kind=invalid")).status, 400);
+  assert.equal((await request("resources/trash?cursor=invalid")).status, 400);
+  for (const expectedOwner of ["", "other"])
+    assert.equal(
+      (
+        await request("resources/trash", undefined, {
+          "X-Expected-Owner": expectedOwner,
+        })
+      ).status,
+      403,
+    );
+  assert.equal(
+    (
+      await request("resources/trash", undefined, {
+        "X-Expected-Owner": "owner",
+      })
+    ).status,
+    200,
+  );
   assert.equal((await request(`resources/${box.id}`)).status, 410);
   const deletedState = await request(`resources/${box.id}/state`);
   assert.equal(deletedState.status, 200);
@@ -1787,6 +1945,19 @@ test("collection HTTP routes enforce authentication, input, lease, CAS and resto
   });
   owner = "other";
   assert.equal((await request(`resources/${box.id}/state`)).status, 404);
+  const otherTrash = await request("resources/trash");
+  assert.equal(otherTrash.status, 200);
+  assert.deepEqual((await otherTrash.json()).items, []);
+  assert.equal(
+    (
+      await request(`resources/${box.id}/restore`, {
+        ...trash,
+        baseRevision: 1,
+        mutationId: crypto.randomUUID(),
+      })
+    ).status,
+    404,
+  );
   owner = "owner";
   assert.equal(
     (
@@ -1808,8 +1979,26 @@ test("collection HTTP routes enforce authentication, input, lease, CAS and resto
     200,
   );
   assert.equal((await request(`resources/${box.id}`)).status, 200);
+  assert.deepEqual((await (await request("resources/trash")).json()).items, []);
   owner = "other";
   assert.equal((await request(`resources/${box.id}/trash`, trash)).status, 404);
+  owner = "owner";
+  f.sqlite
+    .prepare(
+      "UPDATE resource_access SET status='suspended' WHERE user_id='owner'",
+    )
+    .run();
+  assert.equal((await request("resources/trash")).status, 403);
+  assert.equal(
+    (
+      await request(`resources/${box.id}/restore`, {
+        ...trash,
+        baseRevision: 2,
+        mutationId: crypto.randomUUID(),
+      })
+    ).status,
+    403,
+  );
   owner = "";
   assert.equal((await request(`resources/${box.id}/state`)).status, 401);
   assert.equal((await request("resources")).status, 401);

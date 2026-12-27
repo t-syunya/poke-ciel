@@ -247,7 +247,7 @@ export class Resources {
       args: rows.flatMap((row) => [row.id, owner, row.revision, row.payload]),
     };
   }
-  async list(owner, kind = null, cursor = null) {
+  async list(owner, kind = null, cursor = null, trash = false) {
     if (
       kind !== null &&
       !["individual", "box", "party", "battle"].includes(kind)
@@ -266,7 +266,9 @@ export class Resources {
         if (
           decoded.owner !== owner ||
           decoded.kind !== kind ||
-          Object.keys(decoded).sort().join(",") !== "after,kind,owner"
+          Object.keys(decoded).sort().join(",") !==
+            (trash ? "after,kind,owner,trash" : "after,kind,owner") ||
+          (trash && decoded.trash !== true)
         )
           throw new TypeError();
         after = uuidSchema.parse(decoded.after);
@@ -275,15 +277,22 @@ export class Resources {
       }
     }
     await this.approved(owner);
+    const state = trash
+      ? "deleted_at IS NOT NULL AND deleted_at>?"
+      : "deleted_at IS NULL";
+    const stateArgs = trash ? [this.now() - TRASH_MS] : [];
     const result = await this.statement(
-      `SELECT * FROM resources WHERE owner_id=? AND deleted_at IS NULL AND id>?
+      `SELECT * FROM resources WHERE owner_id=? AND ${state} AND id>?
+       AND EXISTS(SELECT 1 FROM resource_access WHERE user_id=resources.owner_id AND status='approved')
        AND (? IS NULL OR json_extract(payload,'$.kind')=?) ORDER BY id LIMIT 51`,
       owner,
+      ...stateArgs,
       after,
       kind,
       kind,
     ).all();
     const rows = result.results;
+    if (rows.length === 0) await this.approved(owner);
     // Never expose legacy temporary records through the new discovery API.
     const items = rows.slice(0, 50).flatMap((row) => {
       try {
@@ -300,7 +309,12 @@ export class Resources {
           ? btoa(
               String.fromCharCode(
                 ...new TextEncoder().encode(
-                  JSON.stringify({ owner, kind, after: rows[49].id }),
+                  JSON.stringify({
+                    owner,
+                    kind,
+                    ...(trash ? { trash: true } : {}),
+                    after: rows[49].id,
+                  }),
                 ),
               ),
             )
