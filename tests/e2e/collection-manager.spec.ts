@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import build from "../fixtures/domain/build-v1.json";
 import catalog from "../fixtures/m04-catalog.json";
+import { mockOwner, switchWorkspace } from "./helpers/workspace";
 
 test("新規ボックスを作成しゴミ箱状態を再読込後も保持して復元する", async ({
   page,
@@ -60,10 +61,7 @@ test("新規ボックスを作成しゴミ箱状態を再読込後も保持し�
       return route.fulfill({ json: { resourceId: saved?.id, revision } });
     });
   await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "機能切り替え" })
-    .getByRole("button", { name: "個体・パーティ管理", exact: true })
-    .click();
+  await switchWorkspace(page, "個体・パーティ管理");
   const view = page.getByRole("region", {
     name: "個体・ボックス・パーティ管理",
     exact: true,
@@ -89,16 +87,10 @@ test("新規ボックスを作成しゴミ箱状態を再読込後も保持し�
   connected = true;
   await page.evaluate(() => window.dispatchEvent(new Event("online")));
   await expect.poll(() => deleted).toBe(true);
-  await page
-    .getByRole("navigation", { name: "機能切り替え" })
-    .getByRole("button", { name: "データ管理", exact: true })
-    .click();
+  await switchWorkspace(page, "データ管理");
   await expect(page.getByText("未同期 0 件", { exact: true })).toBeVisible();
   await page.reload();
-  await page
-    .getByRole("navigation", { name: "機能切り替え" })
-    .getByRole("button", { name: "個体・パーティ管理", exact: true })
-    .click();
+  await switchWorkspace(page, "個体・パーティ管理");
   await view
     .getByRole("combobox", { name: "種類", exact: true })
     .selectOption("box");
@@ -149,10 +141,7 @@ test("新規登録をオフラインで端末保存し、再読込・応答消�
     }),
   );
   await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "機能切り替え" })
-    .getByRole("button", { name: "個体・パーティ管理", exact: true })
-    .click();
+  await switchWorkspace(page, "個体・パーティ管理");
   const view = page.getByRole("region", {
     name: "個体・ボックス・パーティ管理",
     exact: true,
@@ -170,20 +159,11 @@ test("新規登録をオフラインで端末保存し、再読込・応答消�
   await expect(view).toContainText("同期状態: pending");
   connected = true;
   await page.reload();
-  await page
-    .getByRole("navigation", { name: "機能切り替え" })
-    .getByRole("button", { name: "個体・パーティ管理", exact: true })
-    .click();
+  await switchWorkspace(page, "個体・パーティ管理");
   await expect.poll(() => posts.length, { timeout: 15000 }).toBe(2);
-  await page
-    .getByRole("navigation", { name: "機能切り替え" })
-    .getByRole("button", { name: "データ管理", exact: true })
-    .click();
+  await switchWorkspace(page, "データ管理");
   await expect(page.getByText("未同期 0 件", { exact: true })).toBeVisible();
-  await page
-    .getByRole("navigation", { name: "機能切り替え" })
-    .getByRole("button", { name: "個体・パーティ管理", exact: true })
-    .click();
+  await switchWorkspace(page, "個体・パーティ管理");
   expect(posts[1]).toEqual(posts[0]);
   expect(saved).toMatchObject({
     kind: "individual",
@@ -196,10 +176,7 @@ test("新規登録をオフラインで端末保存し、再読込・応答消�
     .click();
   await expect(view).toContainText("同期状態: synced");
   await page.reload();
-  await page
-    .getByRole("navigation", { name: "機能切り替え" })
-    .getByRole("button", { name: "個体・パーティ管理", exact: true })
-    .click();
+  await switchWorkspace(page, "個体・パーティ管理");
   await view
     .getByRole("button", { name: "端末の保存内容を表示（オフライン可）" })
     .click();
@@ -223,9 +200,7 @@ test("個体の性格を日本語で検索し、不明への変更を保存す�
   };
   const item = { resourceId: resource.id, revision: 0, payload: resource };
   let sent: Record<string, unknown> | undefined;
-  await page.route("**/api/me", (route) =>
-    route.fulfill({ json: { id: "m04-nature-ui" } }),
-  );
+  await mockOwner(page, "m04-nature-ui");
   await page.route("**/api/catalog**", (route) =>
     route.fulfill({ status: 503, json: {} }),
   );
@@ -245,10 +220,7 @@ test("個体の性格を日本語で検索し、不明への変更を保存す�
     return route.fulfill({ status: 409, json: { error: "revision_conflict" } });
   });
   await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "機能切り替え" })
-    .getByRole("button", { name: "個体・パーティ管理", exact: true })
-    .click();
+  await switchWorkspace(page, "個体・パーティ管理");
   const view = page.getByRole("region", {
     name: "個体・ボックス・パーティ管理",
     exact: true,
@@ -303,9 +275,7 @@ test("パーティの合法性と開始時コピーを確認し、編集・参�
     engineVersion: "m02-v2",
     slots: [individual.id, null, null, null, null, null],
   };
-  await page.route("**/api/me", (route) =>
-    route.fulfill({ json: { id: "m04-review-ui" } }),
-  );
+  await mockOwner(page, "m04-review-ui");
   await page.route("**/api/catalog**", (route) =>
     route.fulfill({ json: catalog }),
   );
@@ -328,10 +298,7 @@ test("パーティの合法性と開始時コピーを確認し、編集・参�
     }),
   );
   await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "機能切り替え" })
-    .getByRole("button", { name: "個体・パーティ管理", exact: true })
-    .click();
+  await switchWorkspace(page, "個体・パーティ管理");
   const view = page.getByRole("region", {
     name: "個体・ボックス・パーティ管理",
     exact: true,
@@ -415,9 +382,7 @@ test("保存済みボックスの編集を端末保存し、リース競合の�
   const item = { resourceId: resource.id, revision: 0, payload: resource };
   let leaseAvailable = false;
   let sent: Record<string, unknown> | undefined;
-  await page.route("**/api/me", (route) =>
-    route.fulfill({ json: { id: "m04-collection-ui" } }),
-  );
+  await mockOwner(page, "m04-collection-ui");
   await page.route("**/api/catalog", (route) =>
     route.fulfill({ status: 503, json: {} }),
   );
@@ -445,10 +410,7 @@ test("保存済みボックスの編集を端末保存し、リース競合の�
     return route.fulfill({ status: 409, json: { error: "revision_conflict" } });
   });
   await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "機能切り替え" })
-    .getByRole("button", { name: "個体・パーティ管理", exact: true })
-    .click();
+  await switchWorkspace(page, "個体・パーティ管理");
   const view = page.getByRole("region", {
     name: "個体・ボックス・パーティ管理",
     exact: true,
@@ -466,10 +428,7 @@ test("保存済みボックスの編集を端末保存し、リース競合の�
   await view.getByLabel("名前", { exact: true }).fill("編集を保持");
   await view.getByRole("button", { name: "端末に保存して同期" }).click();
   await expect(view).toContainText("端末に保存しました");
-  await page
-    .getByRole("navigation", { name: "機能切り替え" })
-    .getByRole("button", { name: "データ管理", exact: true })
-    .click();
+  await switchWorkspace(page, "データ管理");
   await expect(page.getByText(/競合 1 件/)).toBeVisible();
   expect(sent).toBeUndefined();
   leaseAvailable = true;
@@ -488,10 +447,7 @@ test("保存済みボックスの編集を端末保存し、リース競合の�
       payload: { ...resource, name: "編集を保持" },
     });
   await expect(page.getByText(/競合 1 件/)).toBeVisible();
-  await page
-    .getByRole("navigation", { name: "機能切り替え" })
-    .getByRole("button", { name: "個体・パーティ管理", exact: true })
-    .click();
+  await switchWorkspace(page, "個体・パーティ管理");
   await page.context().setOffline(true);
   await view
     .getByRole("button", { name: "端末の保存内容を表示（オフライン可）" })
@@ -545,10 +501,7 @@ test("同期済みボックスをオフライン編集して再読込し、保�
       : route.abort();
   });
   await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "機能切り替え" })
-    .getByRole("button", { name: "個体・パーティ管理", exact: true })
-    .click();
+  await switchWorkspace(page, "個体・パーティ管理");
   const view = page.getByRole("region", {
     name: "個体・ボックス・パーティ管理",
     exact: true,
@@ -578,22 +531,13 @@ test("同期済みボックスをオフライン編集して再読込し、保�
   connected = true;
   await page.context().setOffline(false);
   await page.reload();
-  await page
-    .getByRole("navigation", { name: "機能切り替え" })
-    .getByRole("button", { name: "個体・パーティ管理", exact: true })
-    .click();
+  await switchWorkspace(page, "個体・パーティ管理");
   await expect.poll(() => sends.length, { timeout: 15000 }).toBeGreaterThan(0);
   // Restart once the capability has been persisted and the reply was lost.
   await page.reload();
-  await page
-    .getByRole("navigation", { name: "機能切り替え" })
-    .getByRole("button", { name: "個体・パーティ管理", exact: true })
-    .click();
+  await switchWorkspace(page, "個体・パーティ管理");
   acknowledge = true;
-  await page
-    .getByRole("navigation", { name: "機能切り替え" })
-    .getByRole("button", { name: "データ管理", exact: true })
-    .click();
+  await switchWorkspace(page, "データ管理");
   await expect(page.getByText("未同期 0 件", { exact: true })).toBeVisible({
     timeout: 20000,
   });

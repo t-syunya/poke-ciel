@@ -3,6 +3,7 @@ import { expect, test } from "@playwright/test";
 import { encode } from "../../packages/master/src/catalog.mjs";
 import build from "../fixtures/domain/build-v1.json";
 import raw from "../fixtures/m04-catalog.json";
+import { mockOwner, switchWorkspace } from "./helpers/workspace";
 
 // Synthetic catalog: exercise Japanese UX without claiming real game legality.
 const catalog = structuredClone(raw);
@@ -24,9 +25,7 @@ test("最新版更新後も保存済み下書きの版を取得して復元で�
     .digest("hex");
   let updated = false;
   const requests: string[] = [];
-  await page.route("**/api/me", (route) =>
-    route.fulfill({ json: { id: "draft-version-recovery" } }),
-  );
+  await mockOwner(page, "draft-version-recovery");
   await page.route("**/api/catalog**", (route) => {
     const path = new URL(route.request().url()).pathname;
     requests.push(path);
@@ -36,10 +35,7 @@ test("最新版更新後も保存済み下書きの版を取得して復元で�
   });
   const open = async () => {
     await page.goto("/");
-    await page
-      .getByRole("navigation", { name: "機能切り替え" })
-      .getByRole("button", { name: "自由計算", exact: true })
-      .click();
+    await switchWorkspace(page, "自由計算");
   };
   await open();
   const view = page.getByRole("region", { name: "自由計算", exact: true });
@@ -71,9 +67,7 @@ test("通常の画面遷移で最新版を取得しIME・部分一致・キー�
 }) => {
   const requests: string[] = [];
   let saved: { build: { speciesId: string; statPoints: unknown } } | undefined;
-  await page.route("**/api/me", (route) =>
-    route.fulfill({ json: { id: "catalog-selection" } }),
-  );
+  await mockOwner(page, "catalog-selection");
   await page.route("**/api/catalog**", (route) => {
     requests.push(new URL(route.request().url()).pathname);
     return route.fulfill({ json: catalog });
@@ -160,9 +154,7 @@ test("既存の配分不明は閲覧でき、確定前の保存を拒否して�
     boxId: null,
   };
   let writes = 0;
-  await page.route("**/api/me", (route) =>
-    route.fulfill({ json: { id: "legacy-allocation" } }),
-  );
+  await mockOwner(page, "legacy-allocation");
   await page.route("**/api/catalog**", (route) =>
     route.fulfill({ json: catalog }),
   );
@@ -186,10 +178,7 @@ test("既存の配分不明は閲覧でき、確定前の保存を拒否して�
     });
   });
   await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "機能切り替え" })
-    .getByRole("button", { name: "個体・パーティ管理", exact: true })
-    .click();
+  await switchWorkspace(page, "個体・パーティ管理");
   const view = page.getByRole("region", {
     name: "個体・ボックス・パーティ管理",
     exact: true,
