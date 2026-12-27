@@ -1,12 +1,11 @@
 import { expect, test } from "@playwright/test";
 import catalog from "../fixtures/m04-catalog.json";
+import { mockOwner, switchWorkspace } from "./helpers/workspace";
 
 test("自由計算の下書き保存失敗は再保存または確認した破棄まで更新を抑止する", async ({
   page,
 }) => {
-  await page.route("**/api/me", (route) =>
-    route.fulfill({ json: { id: "draft-safety" } }),
-  );
+  await mockOwner(page, "draft-safety");
   await page.route("**/api/catalog", (route) =>
     route.fulfill({ json: catalog }),
   );
@@ -21,10 +20,7 @@ test("自由計算の下書き保存失敗は再保存または確認した破�
     Object.defineProperty(navigator, "serviceWorker", { value: container });
   });
   await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "機能切り替え" })
-    .getByRole("button", { name: "自由計算", exact: true })
-    .click();
+  await switchWorkspace(page, "自由計算");
   const view = page.getByRole("region", { name: "自由計算", exact: true });
   const apply = page.getByRole("button", { name: "保存を終えて更新を適用" });
   await expect(
@@ -69,10 +65,7 @@ test("自由計算の下書き保存失敗は再保存または確認した破�
   await page.evaluate(() => window.dispatchEvent(new Event("online")));
   await expect(apply).toBeEnabled();
   await page.reload();
-  await page
-    .getByRole("navigation", { name: "機能切り替え" })
-    .getByRole("button", { name: "自由計算", exact: true })
-    .click();
+  await switchWorkspace(page, "自由計算");
   await expect(attack.getByLabel("atk ランク", { exact: true })).toHaveValue(
     "3",
   );
@@ -82,17 +75,12 @@ test("認証済みcatalogから専用Workerで自由計算し、入力変更・�
   page,
 }) => {
   let available = true;
-  await page.route("**/api/me", (route) =>
-    route.fulfill({ json: { id: "m04-calculation-ui" } }),
-  );
+  await mockOwner(page, "m04-calculation-ui");
   await page.route("**/api/catalog", (route) =>
     available ? route.fulfill({ json: catalog }) : route.abort(),
   );
   await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "機能切り替え" })
-    .getByRole("button", { name: "自由計算", exact: true })
-    .click();
+  await switchWorkspace(page, "自由計算");
   const view = page.getByRole("region", { name: "自由計算", exact: true });
   await expect(
     view.getByRole("heading", { name: "通常（命中時）", exact: true }),
@@ -169,10 +157,7 @@ test("認証済みcatalogから専用Workerで自由計算し、入力変更・�
   await expect(normal).toContainText("ダメージ");
   available = false;
   await page.reload();
-  await page
-    .getByRole("navigation", { name: "機能切り替え" })
-    .getByRole("button", { name: "自由計算", exact: true })
-    .click();
+  await switchWorkspace(page, "自由計算");
   await expect(
     page.getByRole("region", { name: "自由計算", exact: true }),
   ).toContainText("端末の保存版・オフライン");
@@ -186,15 +171,10 @@ test("認証済みcatalogから専用Workerで自由計算し、入力変更・�
   await expect(
     attack.getByLabel("現在HP（空欄は満タン）", { exact: true }),
   ).toHaveValue("0");
-  await page.route("**/api/me", (route) =>
-    route.fulfill({ json: { id: "m04-other-owner" } }),
-  );
+  await mockOwner(page, "m04-other-owner");
   available = true;
   await page.reload();
-  await page
-    .getByRole("navigation", { name: "機能切り替え" })
-    .getByRole("button", { name: "自由計算", exact: true })
-    .click();
+  await switchWorkspace(page, "自由計算");
   await expect(view).toContainText("未保存の下書き");
   await expect(defense.getByLabel("atk ランク", { exact: true })).toHaveValue(
     "0",
