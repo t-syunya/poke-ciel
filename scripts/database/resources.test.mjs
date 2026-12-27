@@ -1201,6 +1201,7 @@ test("battle resources validate owned start copies, immutable snapshots, termina
       ),
     );
   let now = 1000;
+  assert.equal(TEMPORARY_MS, 7 * 86400000);
   const temporary = new TemporaryBattles(temporaryFixture.db, () => now);
   await temporary.writeEnvelope("owner", battle.id, {
     schemaVersion: 1,
@@ -1436,6 +1437,7 @@ test("trash rejects a future base revision even when an edit commits after its p
 });
 
 test("trash blocks incoming references; restore uses a lease, exact 30-day boundary and stable replay", async (t) => {
+  assert.equal(TRASH_MS, 30 * 86400000);
   const f = fixture();
   t.after(() => f.sqlite.close());
   const box = {
@@ -1543,27 +1545,49 @@ test("trash blocks incoming references; restore uses a lease, exact 30-day bound
     "trash",
     input(restoreLease.token, 2),
   );
-  f.time(1000 + TRASH_MS - 1 + TRASH_MS);
+  const deadline = 1000 + TRASH_MS - 1 + TRASH_MS;
+  f.time(deadline - LEASE_MS + 1);
+  const boundaryLease = await f.resources.lease("owner", individual.id);
+  f.time(deadline);
   await assert.rejects(f.resources.lease("owner", individual.id), {
     status: 410,
   });
+  assert.equal(
+    f.sqlite
+      .prepare(
+        "SELECT expires_at>? AS live FROM resource_leases WHERE resource_id=? AND token=?",
+      )
+      .get(deadline, individual.id, boundaryLease.token).live,
+    1,
+  );
   await assert.rejects(
     f.resources.lifecycle(
       "owner",
       individual.id,
       "restore",
-      input(restoreLease.token, 3),
+      input(boundaryLease.token, 3),
     ),
     { status: 410 },
   );
+  const access = f.sqlite
+    .prepare("SELECT user_id,status,role FROM resource_access ORDER BY user_id")
+    .all();
   await assert.rejects(
     f.resources.lifecycle(
       "other",
       individual.id,
       "restore",
-      input(restoreLease.token, 3),
+      input(boundaryLease.token, 3),
     ),
     { status: 404 },
+  );
+  assert.deepEqual(
+    f.sqlite
+      .prepare(
+        "SELECT user_id,status,role FROM resource_access ORDER BY user_id",
+      )
+      .all(),
+    access,
   );
 });
 
