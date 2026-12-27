@@ -271,6 +271,125 @@ it("product Hono verifies signed DB sessions and rechecks access on real D1", as
     expect(approved.status).toBe(200);
     expect(await approved.json()).toEqual({ id: "owner" });
     expect(approved.headers.get("cache-control")).toBe("no-store");
+    await db
+      .prepare(
+        "INSERT INTO user(id,name,email,emailVerified,createdAt,updatedAt) VALUES ('other','fixture','other@example.test',1,0,0)",
+      )
+      .run();
+    await db
+      .prepare(
+        "INSERT INTO resource_access VALUES ('other','approved','member')",
+      )
+      .run();
+    const otherSession = await context.internalAdapter.createSession("other");
+    const otherSignature = await crypto.subtle.sign(
+      "HMAC",
+      key,
+      new TextEncoder().encode(otherSession.token),
+    );
+    const otherCookie = `${name}=${encodeURIComponent(`${otherSession.token}.${Buffer.from(otherSignature).toString("base64")}`)}`;
+    const resourceRequest = (
+      path: string,
+      options: {
+        method?: string;
+        body?: unknown;
+        cookie?: string;
+        expectedOwner?: string;
+      } = {},
+    ) =>
+      app.request(`${config.origin}/api/${path}`, {
+        method: options.method ?? "GET",
+        headers: {
+          origin: config.origin,
+          cookie: options.cookie ?? cookie,
+          ...(options.expectedOwner === undefined
+            ? {}
+            : { "X-Expected-Owner": options.expectedOwner }),
+        },
+        ...(options.body === undefined
+          ? {}
+          : { body: JSON.stringify(options.body) }),
+      });
+    const trashBox = {
+      schemaVersion: 1,
+      revision: 0,
+      id: crypto.randomUUID(),
+      kind: "box",
+      name: "D1 trash",
+    };
+    expect(
+      (
+        await resourceRequest("resources", {
+          method: "POST",
+          body: trashBox,
+        })
+      ).status,
+    ).toBe(201);
+    const trashLease = await (
+      await resourceRequest(`resources/${trashBox.id}/lease`, {
+        method: "POST",
+        body: { previousToken: null },
+      })
+    ).json();
+    const trashInput = {
+      baseRevision: 0,
+      mutationId: crypto.randomUUID(),
+      leaseToken: trashLease.token,
+    };
+    expect(
+      (
+        await resourceRequest(`resources/${trashBox.id}/trash`, {
+          method: "POST",
+          body: trashInput,
+        })
+      ).status,
+    ).toBe(200);
+    const ownerTrash = await resourceRequest("resources/trash?kind=box");
+    expect(ownerTrash.status).toBe(200);
+    expect((await ownerTrash.json()).items).toMatchObject([
+      { resourceId: trashBox.id, payload: { name: "D1 trash" } },
+    ]);
+    const otherTrash = await resourceRequest("resources/trash", {
+      cookie: otherCookie,
+    });
+    expect(otherTrash.status).toBe(200);
+    expect(await otherTrash.json()).toEqual({ items: [], nextCursor: null });
+    expect(
+      (
+        await resourceRequest("resources/trash", {
+          expectedOwner: "other",
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await resourceRequest(`resources/${trashBox.id}/restore`, {
+          method: "POST",
+          cookie: otherCookie,
+          body: {
+            ...trashInput,
+            baseRevision: 1,
+            mutationId: crypto.randomUUID(),
+          },
+        })
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await resourceRequest(`resources/${trashBox.id}/restore`, {
+          method: "POST",
+          body: {
+            ...trashInput,
+            baseRevision: 1,
+            mutationId: crypto.randomUUID(),
+          },
+        })
+      ).status,
+    ).toBe(200);
+    expect(await (await resourceRequest("resources/trash")).json()).toEqual({
+      items: [],
+      nextCursor: null,
+    });
     const temporaryDb = await mf.getD1Database("TEMPORARY_DB");
     const temporaryDDL = readFileSync(
       new URL(
@@ -575,6 +694,19 @@ it("product Hono verifies signed DB sessions and rechecks access on real D1", as
       )
       .run();
     expect((await request()).status).toBe(403);
+    expect((await resourceRequest("resources/trash")).status).toBe(403);
+    expect(
+      (
+        await resourceRequest(`resources/${trashBox.id}/restore`, {
+          method: "POST",
+          body: {
+            baseRevision: 1,
+            mutationId: crypto.randomUUID(),
+            leaseToken: crypto.randomUUID(),
+          },
+        })
+      ).status,
+    ).toBe(403);
     await db
       .prepare(
         "UPDATE resource_access SET status='approved' WHERE user_id='owner'",

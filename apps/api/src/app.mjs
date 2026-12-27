@@ -146,6 +146,11 @@ export function createApi(
     }
     return JSON.parse(text);
   }
+  function assertExpectedOwner(c) {
+    const expected = c.req.header("X-Expected-Owner");
+    if (expected !== undefined && (!expected || expected !== c.get("owner")))
+      throw new ResourceError(403, "forbidden");
+  }
   app.get("/api/me", (c) => c.json({ id: c.get("owner") }));
   for (const path of ["/api/catalog", "/api/catalog/:dataVersion"]) {
     app.get(path, async (c) => {
@@ -473,14 +478,23 @@ export function createApi(
   );
   app.get("/api/resources", async (c) => {
     const owner = c.get("owner");
-    const expected = c.req.header("X-Expected-Owner");
-    if (expected !== undefined && (!expected || expected !== owner))
-      return error(c, 403, "forbidden");
+    assertExpectedOwner(c);
     return c.json(
       await resources.list(
         owner,
         c.req.query("kind") ?? null,
         c.req.query("cursor") ?? null,
+      ),
+    );
+  });
+  app.get("/api/resources/trash", async (c) => {
+    assertExpectedOwner(c);
+    return c.json(
+      await resources.list(
+        c.get("owner"),
+        c.req.query("kind") ?? null,
+        c.req.query("cursor") ?? null,
+        true,
       ),
     );
   });
