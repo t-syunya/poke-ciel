@@ -217,12 +217,36 @@ it("個体の全計算項目と4技枠を原本を変更せず表示する", () 
     "技1",
     "技4",
     "メモ",
-    "所属ボックス",
   ])
     expect(html).toContain(label);
   expect(html.match(/max="32"/g)).toHaveLength(6);
   expect(html).toContain("合法性の保証ではありません");
   expect(value).toEqual(original);
+});
+
+it("新規個体は未所属で、保存済み個体の所属IDを表示・変更しない", () => {
+  const boxId = crypto.randomUUID();
+  const draft = newCollection("individual", crypto.randomUUID());
+  if (draft.kind !== "individual") throw new Error("individual required");
+  expect(draft.boxId).toBeNull();
+  const saved = collectionResourceSchema.parse({
+    ...draft,
+    revision: 3,
+    build: { ...draft.build, revision: 3, speciesId: build.speciesId },
+    boxId,
+  });
+  const original = structuredClone(saved);
+  const html = renderToStaticMarkup(
+    createElement(CollectionFields, {
+      value: saved,
+      change: () => {
+        throw new Error("Must not change on render");
+      },
+    }),
+  );
+  expect(html).not.toContain("所属");
+  expect(html).not.toContain(boxId);
+  expect(saved).toEqual(original);
 });
 
 it("編集中の不完全なルールも保持して空枠込みで配置を移動し、範囲外を拒否する", () => {

@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 import build from "../fixtures/domain/build-v1.json";
 import catalog from "../fixtures/m04-catalog.json";
 import { mockOwner, switchWorkspace } from "./helpers/workspace";
@@ -169,6 +169,7 @@ test("新規登録をオフラインで端末保存し、再読込・応答消�
     kind: "individual",
     revision: 0,
     memo: "オフラインの新規個体",
+    boxId: null,
     build: { speciesId: "alpha", revision: 0 },
   });
   await view
@@ -185,6 +186,7 @@ test("新規登録をオフラインで端末保存し、再読込・応答消�
 });
 
 test("個体の性格を日本語で検索し、不明への変更を保存する", async ({ page }) => {
+  const boxId = "10000000-0000-4000-8000-000000000004";
   const resource = {
     schemaVersion: 1,
     revision: 0,
@@ -196,7 +198,7 @@ test("個体の性格を日本語で検索し、不明への変更を保存す�
       statPoints: { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
     },
     memo: "性格編集",
-    boxId: null,
+    boxId,
   };
   const item = { resourceId: resource.id, revision: 0, payload: resource };
   let sent: Record<string, unknown> | undefined;
@@ -227,6 +229,8 @@ test("個体の性格を日本語で検索し、不明への変更を保存す�
   });
   await view.getByRole("button", { name: "一覧を取得" }).click();
   await view.getByRole("button", { name: "編集", exact: true }).click();
+  await expect(view.getByLabel(/所属/)).toHaveCount(0);
+  await expect(view.locator(`input[value="${boxId}"]`)).toHaveCount(0);
   const choice = view.getByRole("combobox", { name: "性格", exact: true });
   await expect(choice).toHaveValue("futurenature");
   await view.getByLabel("性格を検索", { exact: true }).fill("ｲｼﾞｯﾊﾟﾘ");
@@ -243,6 +247,238 @@ test("個体の性格を日本語で検索し、不明への変更を保存す�
       payload: { ...resource, build: { ...resource.build, natureId: null } },
     });
   expect(resource.build.natureId).toBe("futurenature");
+});
+
+const firstBox = "10000000-0000-4000-8000-000000000004";
+const secondBox = "10000000-0000-4000-8000-000000000005";
+
+async function openMoveList(
+  page: Page,
+  {
+    owner,
+    resource,
+    box,
+    listItems,
+    detailItem,
+    onSync,
+  }: {
+    owner: string;
+    resource: { id: string };
+    box: { id: string; revision: number; name: string };
+    listItems: () => { resourceId: string; revision: number }[];
+    detailItem: () => { resourceId: string; revision: number };
+    onSync: (body: unknown) => void;
+  },
+) {
+  await mockOwner(page, owner);
+  await page.route("**/api/resources?*", (route) => {
+    const kind = new URL(route.request().url()).searchParams.get("kind");
+    return route.fulfill({
+      json: {
+        items:
+          kind === "box"
+            ? [{ resourceId: box.id, revision: box.revision, payload: box }]
+            : listItems(),
+        nextCursor: null,
+      },
+    });
+  });
+  await page.route(`**/api/resources/${resource.id}`, (route) =>
+    route.fulfill({ json: detailItem() }),
+  );
+  await page.route(`**/api/resources/${resource.id}/lease`, (route) =>
+    route.fulfill({
+      json: { token: "10000000-0000-4000-8000-000000000002" },
+    }),
+  );
+  await page.route("**/api/sync", (route) => {
+    onSync(route.request().postDataJSON());
+    return route.fulfill({ status: 409, json: { error: "revision_conflict" } });
+  });
+  await page.goto("/");
+  await switchWorkspace(page, "個体・パーティ管理");
+  return page.getByRole("region", {
+    name: "個体・ボックス・パーティ管理",
+    exact: true,
+  });
+}
+
+for (const [label, from, to] of [
+  ["設定", null, secondBox],
+  ["移動", firstBox, secondBox],
+  ["解除", firstBox, null],
+] as const) {
+  test(`個体一覧から所属を${label}して他の内容を保持する`, async ({ page }) => {
+    const resource = {
+      kind: "individual",
+      schemaVersion: 1,
+      revision: 0,
+      id: build.id,
+      build: {
+        ...build,
+        statPoints: { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
+      },
+      memo: "原本",
+      boxId: from,
+    };
+    const box = {
+      kind: "box",
+      schemaVersion: 1,
+      revision: 0,
+      id: secondBox,
+      name: "移動先B",
+    };
+    const item = { resourceId: resource.id, revision: 0, payload: resource };
+    let sent: unknown;
+    const view = await openMoveList(page, {
+      owner: "m04-move",
+      resource,
+      box,
+      listItems: () => [item],
+      detailItem: () => item,
+      onSync: (body) => {
+        sent = body;
+      },
+    });
+    await view.getByRole("button", { name: "一覧を取得" }).click();
+    if (to) {
+      await view.getByRole("button", { name: "ボックスを選ぶ" }).click();
+      await view.getByRole("button", { name: /移動先B/ }).click();
+    } else await view.getByRole("button", { name: "未所属に戻す" }).click();
+    await expect(view).toContainText("所属変更を端末に保存しました");
+    await expect
+      .poll(() => sent)
+      .toMatchObject({
+        resourceId: resource.id,
+        payload: { ...resource, boxId: to },
+      });
+  });
+}
+
+test("配分不明の個体は一覧から所属を変更せず端末保存もしない", async ({
+  page,
+}) => {
+  const resource = {
+    kind: "individual",
+    schemaVersion: 1,
+    revision: 0,
+    id: build.id,
+    build: { ...build, statPoints: null },
+    memo: "原本",
+    boxId: null,
+  };
+  const item = { resourceId: resource.id, revision: 0, payload: resource };
+  const box = {
+    kind: "box",
+    schemaVersion: 1,
+    revision: 0,
+    id: secondBox,
+    name: "移動先B",
+  };
+  let sent: unknown;
+  const view = await openMoveList(page, {
+    owner: "m04-move-stat-points",
+    resource,
+    box,
+    listItems: () => [item],
+    detailItem: () => item,
+    onSync: (body) => {
+      sent = body;
+    },
+  });
+  await view.getByRole("button", { name: "一覧を取得" }).click();
+  await view.getByRole("button", { name: "ボックスを選ぶ" }).click();
+  await view.getByRole("button", { name: /移動先B/ }).click();
+  await expect(view).toContainText(
+    "努力値配分を確定してください。配分不明のまま保存できません。複製する場合は元の個体を編集して配分を確定してください。",
+  );
+  await view
+    .getByRole("button", { name: "端末の保存内容を表示（オフライン可）" })
+    .click();
+  await expect(view).toContainText("この端末に保存したデータはありません。");
+  expect(sent).toBeUndefined();
+  expect(resource).toMatchObject({
+    revision: 0,
+    boxId: null,
+    build: { statPoints: null },
+  });
+});
+
+test("一覧取得後に更新された個体は保存せず、再取得後だけ所属を変更する", async ({
+  page,
+}) => {
+  const resource = {
+    kind: "individual",
+    schemaVersion: 1,
+    revision: 0,
+    id: build.id,
+    build: {
+      ...build,
+      statPoints: { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
+    },
+    memo: "原本",
+    boxId: null,
+  };
+  const updated = {
+    ...resource,
+    revision: 1,
+    boxId: firstBox,
+    build: { ...resource.build, revision: 1 },
+  };
+  const initialItem = {
+    resourceId: resource.id,
+    revision: 0,
+    payload: resource,
+  };
+  const updatedItem = {
+    resourceId: updated.id,
+    revision: 1,
+    payload: updated,
+  };
+  const box = {
+    kind: "box",
+    schemaVersion: 1,
+    revision: 0,
+    id: secondBox,
+    name: "移動先B",
+  };
+  let listReads = 0;
+  let sent: unknown;
+  const view = await openMoveList(page, {
+    owner: "m04-move-revision",
+    resource,
+    box,
+    listItems: () => {
+      listReads++;
+      return [listReads === 1 ? initialItem : updatedItem];
+    },
+    detailItem: () => updatedItem,
+    onSync: (body) => {
+      sent = body;
+    },
+  });
+  await view.getByRole("button", { name: "一覧を取得" }).click();
+  await view.getByRole("button", { name: "ボックスを選ぶ" }).click();
+  await view.getByRole("button", { name: /移動先B/ }).click();
+  await expect(view).toContainText(
+    "個体が更新されています。一覧を再取得してください。",
+  );
+  await view
+    .getByRole("button", { name: "端末の保存内容を表示（オフライン可）" })
+    .click();
+  await expect(view).toContainText("この端末に保存したデータはありません。");
+  expect(sent).toBeUndefined();
+  await view.getByRole("button", { name: "一覧を取得" }).click();
+  await view.getByRole("button", { name: "ボックスを選ぶ" }).click();
+  await view.getByRole("button", { name: /移動先B/ }).click();
+  await expect(view).toContainText("所属変更を端末に保存しました");
+  await expect
+    .poll(() => sent)
+    .toMatchObject({
+      resourceId: resource.id,
+      baseRevision: 1,
+      payload: { ...updated, boxId: secondBox },
+    });
 });
 
 test("パーティの合法性と開始時コピーを確認し、編集・参照失敗では古いコピーを隠す", async ({

@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { duplicateIndividual } from "../../../packages/domain/src/collection";
+import {
+  duplicateIndividual,
+  moveIndividual,
+} from "../../../packages/domain/src/collection";
 import {
   type CollectionResource,
   collectionResourceSchema,
@@ -322,18 +325,6 @@ export function CollectionFields({
             onChange={(event) => change({ ...value, memo: event.target.value })}
           />
         </label>
-        <label>
-          所属ボックスID（空欄で所属解除）
-          <input
-            value={value.boxId ?? ""}
-            onChange={(event) =>
-              change({
-                ...value,
-                boxId: (event.target.value || null) as typeof value.boxId,
-              })
-            }
-          />
-        </label>
       </>
     );
   return (
@@ -445,6 +436,48 @@ export function CollectionManager({
   const [draft, setDraft] = useState<CollectionDraft | null>(null);
   const [creating, setCreating] = useState(false);
   const [value, setValue] = useState<CollectionResource | null>(null);
+  const [destinations, setDestinations] = useState<{
+    item: CollectionDraft;
+    boxes: CollectionDraft[];
+    nextCursor: string | null;
+  } | null>(null);
+
+  function showBoxes(item: CollectionDraft, cursor?: string) {
+    void perform(async (active) => {
+      const page = await session.listCollection("box", cursor);
+      if (active())
+        setDestinations({
+          item,
+          boxes: page.items,
+          nextCursor: page.nextCursor,
+        });
+    });
+  }
+
+  function move(item: CollectionDraft, boxId: string | null) {
+    void perform(async (active) => {
+      const loaded = await session.loadCollection(item.resourceId);
+      if (!active()) return;
+      if (loaded.revision !== item.revision)
+        throw new RangeError(
+          "個体が更新されています。一覧を再取得してください。",
+        );
+      assertOwnStatPoints(loaded.payload);
+      await session.saveCollectionLocally(
+        loaded,
+        moveIndividual(loaded.payload, boxId),
+      );
+      if (!active()) return;
+      setDestinations(null);
+      setItems([]);
+      setLocalItems([]);
+      setCursor(null);
+      setMessage(
+        "所属変更を端末に保存しました。クラウドへの反映は同期状態を確認してください。",
+      );
+    });
+  }
+
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const generation = useRef(0);
@@ -616,6 +649,52 @@ export function CollectionManager({
                 : item.payload.name}
               （{item.resourceId}）
             </span>
+            {item.payload.kind === "individual" && !draft && (
+              <div>
+                <button type="button" onClick={() => showBoxes(item)}>
+                  ボックスを選ぶ
+                </button>
+                {item.payload.boxId && (
+                  <button type="button" onClick={() => move(item, null)}>
+                    未所属に戻す
+                  </button>
+                )}
+                {destinations?.item === item && (
+                  <fieldset>
+                    <legend>移動先</legend>
+                    {destinations.boxes.length === 0 && (
+                      <p>移動先がありません。</p>
+                    )}
+                    {destinations.boxes.map(
+                      ({ payload }) =>
+                        payload.kind === "box" && (
+                          <button
+                            type="button"
+                            key={payload.id}
+                            disabled={
+                              item.payload.kind === "individual" &&
+                              item.payload.boxId === payload.id
+                            }
+                            onClick={() => move(item, payload.id)}
+                          >
+                            {payload.name}（{payload.id}）へ移動
+                          </button>
+                        ),
+                    )}
+                    {destinations.nextCursor && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          showBoxes(item, destinations.nextCursor ?? undefined)
+                        }
+                      >
+                        次のボックスを表示
+                      </button>
+                    )}
+                  </fieldset>
+                )}
+              </div>
+            )}
             <button
               type="button"
               disabled={!!draft}
