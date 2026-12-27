@@ -119,3 +119,19 @@ Run 164 の検索部分のみを移植。`battleSchema` で検証・複製し、
 
 この集計は構築の遭遇件数だけを対象とし、判明した技・特性・持ち物は含めない。
 集計は同期済みの長期対戦だけを対象にし、一時推定、7日削除、原本保持、DB・公開APIには触れない。
+
+## TASK-42 相手の判明技・特性・持ち物を集計する（FR-21/22/25）
+
+`summarizeRevealedInfo` は、呼び出し側で本人分に限定した検証済みの終了済み `Battle` を
+入力に取り、既存の `searchHistory` 経由で `battleSchema` 検証・非変更のうえ集計する。
+未終了の対戦、相手の null 枠、推定値は件数へ入れず、入力も変更しない。
+
+結果は `total`、`moves`・`abilities`・`items` の `{ id, count }[]`、
+`unrecorded` の `moves`・`abilities`・`items`、`noItem` を持つ。`total` は終了済み対戦の
+相手非null枠数、ID別件数は `id` 昇順で、該当がなければ空配列とする。
+技は判明したIDごとに件数を加算し、判明技が0件の枠を `unrecorded.moves` に数える。
+`abilityId` が `null` なら `unrecorded.abilities`、値があれば `abilities` に数える。
+`itemId` が `null`（明示的な持ち物なし）なら `items` ではなく `noItem`、
+`{ kind: "unknown" }` なら `unrecorded.items`、値があれば `items` に数える。
+
+集計は同期済みの長期対戦だけを対象にし、一時推定、7日削除、原本保持、DB・公開APIには触れない。

@@ -123,6 +123,56 @@ export function summarizeEncounteredBuilds(
   );
 }
 
+export type RevealedInfoSummary = {
+  total: number;
+  moves: { id: ShowdownId; count: number }[];
+  abilities: { id: ShowdownId; count: number }[];
+  items: { id: ShowdownId; count: number }[];
+  unrecorded: { moves: number; abilities: number; items: number };
+  noItem: number;
+};
+
+function summarizeRevealedCounts(counts: Map<ShowdownId, number>) {
+  return [...counts]
+    .map(([id, count]) => ({ id, count }))
+    .sort((left, right) => left.id.localeCompare(right.id));
+}
+
+export function summarizeRevealedInfo(
+  input: readonly Battle[],
+): RevealedInfoSummary {
+  const moves = new Map<ShowdownId, number>();
+  const abilities = new Map<ShowdownId, number>();
+  const items = new Map<ShowdownId, number>();
+  const unrecorded = { moves: 0, abilities: 0, items: 0 };
+  let total = 0;
+  let noItem = 0;
+  const add = (counts: Map<ShowdownId, number>, id: ShowdownId) =>
+    counts.set(id, (counts.get(id) ?? 0) + 1);
+  for (const battle of searchHistory(input)) {
+    for (const member of battle.opponent) {
+      if (!member) continue;
+      total++;
+      const revealed = member.revealed;
+      if (revealed.moves.length === 0) unrecorded.moves++;
+      else for (const moveId of revealed.moves) add(moves, moveId);
+      if (revealed.abilityId === null) unrecorded.abilities++;
+      else add(abilities, revealed.abilityId);
+      if (revealed.itemId === null) noItem++;
+      else if (typeof revealed.itemId === "string") add(items, revealed.itemId);
+      else unrecorded.items++;
+    }
+  }
+  return {
+    total,
+    moves: summarizeRevealedCounts(moves),
+    abilities: summarizeRevealedCounts(abilities),
+    items: summarizeRevealedCounts(items),
+    unrecorded,
+    noItem,
+  };
+}
+
 export function summarizeBuildSelections(
   input: readonly Battle[],
 ): BuildSelectionSummary[] {
