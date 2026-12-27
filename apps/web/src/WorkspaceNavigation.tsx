@@ -19,20 +19,8 @@ export function WorkspaceNavigation(
   const pages = destinations.filter(([id]) => id !== "history" || props[id]);
   return (
     <div className="workspace-shell">
-      <style>{`
-        .workspace-shell { display: grid; grid-template-columns: 12rem minmax(0, 1fr); gap: 1rem; }
-        .workspace-sidebar { display: flex; flex-direction: column; gap: .5rem; align-self: start; position: sticky; top: 1rem; padding: .5rem; border-radius: .5rem; background: #22283a; }
-        .workspace-sidebar button { min-height: 44px; padding: .625rem .75rem; border: 0; border-radius: .375rem; background: transparent; color: #eef0f8; font: inherit; text-align: left; cursor: pointer; }
-        .workspace-sidebar [aria-current="page"] { font-weight: bold; background: #5040a1; color: #fff; }
-        .workspace-sidebar button:focus-visible { outline: 2px solid #fff; outline-offset: -4px; }
-        .workspace-page { min-width: 0; }
-        @media (max-width: 800px) {
-          .workspace-shell { display: block; }
-          .workspace-sidebar { position: static; flex-direction: row; flex-wrap: wrap; margin-bottom: 1rem; }
-        }
-      `}</style>
       {props.dataNotice && (
-        <div style={{ gridColumn: "1 / -1" }}>
+        <div className="workspace-notice ui-card">
           {props.dataNotice}
           <button type="button" onClick={() => setPage("data")}>
             データ管理を開く
@@ -60,7 +48,12 @@ export function WorkspaceNavigation(
           <p>本人確認ができるまで対戦履歴は表示されません。</p>
         )}
         {pages.map(([id, label]) => (
-          <div key={id} id={`workspace-${id}`} hidden={page !== id}>
+          <div
+            key={id}
+            id={`workspace-${id}`}
+            className="workspace-panel ui-card"
+            hidden={page !== id}
+          >
             <h2>{label}</h2>
             {(id !== "history" || page === id) &&
               (id !== "calculation" || calculationVisited) &&

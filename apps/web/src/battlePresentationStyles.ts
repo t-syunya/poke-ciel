@@ -1,7 +1,6 @@
 export const workspaceStyles = `
 .battle-navigation { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
 .battle-navigation a { color: #174b78; background: #eef5fc; border: 1px solid #a2bdd5; border-radius: 8px; padding: 10px 12px; text-underline-offset: 3px; }
-.battle-navigation a:focus-visible, .battle-layout-controls :focus-visible { outline: 3px solid #006aab; outline-offset: 3px; }
 .battle-layout-controls { border: 1px solid #bdcddd; border-radius: 8px; margin: 12px 0; }
 .battle-layout-controls p { margin: 4px 0 8px; }
 .battle-layout-controls label { display: inline-flex; flex-wrap: wrap; gap: 8px; margin: 4px 12px 4px 0; }
@@ -19,9 +18,7 @@ export const workspaceStyles = `
 .battle-columns legend { font-weight: 600; padding: 0 4px; }
 .battle-columns label { display: inline-flex; flex-wrap: wrap; gap: 4px; margin: 4px; max-width: 100%; }
 .battle-columns input, .battle-columns select { max-width: 100%; min-width: 0; }
-.battle-columns button { padding: 8px; margin: 3px; cursor: pointer; max-width: 100%; white-space: normal; }
-.battle-columns button:disabled { cursor: default; }
-.battle-columns :focus-visible { outline: 3px solid #006aab; outline-offset: 2px; }
+.battle-columns button { padding: 8px; margin: 3px; max-width: 100%; white-space: normal; }
 .battle-columns [aria-pressed="true"] { background: #d6ecff; border: 2px solid #006aab; }
 .battle-columns table { width: 100%; table-layout: fixed; overflow-wrap: anywhere; }
 .battle-columns th, .battle-columns td { padding: 4px; text-align: left; }

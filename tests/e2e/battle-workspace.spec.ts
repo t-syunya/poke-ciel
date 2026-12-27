@@ -66,6 +66,12 @@ test("保存中も入力欄へ移動でき、直後のUndoと終了を順に実�
   });
   await workspace.getByLabel("保存対戦ID", { exact: true }).fill(battle.id);
   await workspace.getByRole("button", { name: "開く", exact: true }).click();
+  const closeVirtual = workspace.getByRole("button", {
+    name: "仮想を閉じる",
+    exact: true,
+  });
+  await expect(closeVirtual).toBeDisabled();
+  await expect(closeVirtual).toHaveCSS("cursor", "not-allowed");
   const max = workspace.getByLabel("最大HP", { exact: true });
   const hp = workspace.getByLabel("正確HP", { exact: true });
   const rank = workspace.getByLabel("atkランク", { exact: true });

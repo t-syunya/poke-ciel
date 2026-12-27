@@ -10,6 +10,6 @@ describe("準備画面", () => {
     expect(html).toContain(
       "承認済みアカウントでログインすると自由計算を利用できます。",
     );
-    expect(html).toContain("<main>");
+    expect(html).toContain('<main class="app-main">');
   });
 });
