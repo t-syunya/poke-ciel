@@ -7,7 +7,11 @@ import catalogFixture from "../../../tests/fixtures/m04-catalog.json";
 import { BattleHistory, validPeriod } from "./BattleHistory";
 import { BattleWorkspace } from "./BattleWorkspace";
 import { type CatalogMaster, FreeCalculation } from "./FreeCalculation";
-import { calculationSide, type FreeDraft } from "./freeCalculationModel";
+import {
+  type CalculationSide,
+  calculationSide,
+  type FreeDraft,
+} from "./freeCalculationModel";
 import { HistoryCalculation } from "./HistoryCalculation";
 import { SyncStatus } from "./SyncStatus";
 import { TemporaryInfo } from "./TemporaryInfo";
@@ -17,6 +21,7 @@ const harness = vi.hoisted(() => ({
   slots: [] as unknown[],
   cursor: 0,
   effect: null as (() => () => void) | null,
+  effects: [] as (() => () => void)[],
   notify: (_value: unknown) => {},
   timer: () => {},
   list: vi.fn().mockResolvedValue([]),
@@ -43,7 +48,10 @@ vi.mock("react", async (importOriginal) => ({
     return [
       harness.slots[index],
       (value: unknown) => {
-        harness.slots[index] = value;
+        harness.slots[index] =
+          typeof value === "function"
+            ? (value as (current: unknown) => unknown)(harness.slots[index])
+            : value;
       },
     ];
   },
@@ -55,6 +63,7 @@ vi.mock("react", async (importOriginal) => ({
   useCallback: (callback: unknown) => callback,
   useEffect: (effect: () => () => void) => {
     harness.effect = effect;
+    harness.effects.push(effect);
   },
 }));
 vi.mock("../../../packages/sync/src/session.mjs", () => ({
@@ -97,6 +106,184 @@ function comparisonButton(
     return Object.values(element.props).map(comparisonButton).find(Boolean);
   }
 }
+
+function fixedBuild(speciesId: "alpha" | "beta", hp = 0) {
+  return buildSchema.parse({
+    schemaVersion: 1,
+    revision: 0,
+    id: crypto.randomUUID(),
+    speciesId,
+    level: 50,
+    stats: { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
+    statPoints: { hp, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
+    natureId: "hardy",
+    abilityId: "pressure",
+    itemId: null,
+    moves: ["tackle"],
+  });
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+const nextTask = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+function sideEditor(tree: unknown, label: string) {
+  return descendants(tree).find(
+    (child) =>
+      typeof child.type === "function" &&
+      (child.props as { label?: string }).label === label,
+  ) as ReactElement<{
+    value: CalculationSide;
+    change: (side: CalculationSide) => void;
+  }>;
+}
+
+function sideValue(tree: unknown, label: string): CalculationSide {
+  return sideEditor(tree, label).props.value;
+}
+
+function currentItemEmpty(tree: unknown, label: string) {
+  return (sideEditor(tree, label).props as { itemEmpty?: string }).itemEmpty;
+}
+
+function buttonByText(tree: unknown, text: string) {
+  return descendants(tree).find(
+    (child) =>
+      child.type === "button" &&
+      (child.props as { children?: unknown }).children === text,
+  ) as ReactElement<{ onClick?: () => void }> | undefined;
+}
+
+function importControls(tree: unknown) {
+  const fieldset = descendants(tree).find(
+    (child) =>
+      child.type === "fieldset" &&
+      descendants(child).some(
+        (nested) =>
+          nested.type === "legend" &&
+          (nested.props as { children?: unknown }).children ===
+            "登録個体から読み込む",
+      ),
+  ) as ReactElement<{ disabled?: boolean }>;
+  const input = descendants(fieldset).find(
+    (child) => child.type === "input",
+  ) as ReactElement<{
+    onChange?: (event: { target: { value: string } }) => void;
+  }>;
+  const select = descendants(fieldset).find(
+    (child) => child.type === "select",
+  ) as ReactElement<{
+    onChange?: (event: { target: { value: string } }) => void;
+  }>;
+  const button = descendants(fieldset).find(
+    (child) => child.type === "button",
+  ) as ReactElement<{ onClick?: () => void }>;
+  return { disabled: fieldset.props.disabled, input, select, button };
+}
+
+async function setupFixedCalculation({
+  fixed = true,
+  engineVersion = "m02-v2",
+  loadCollection = vi.fn(),
+  saveCalculationDraft = vi.fn(),
+}: {
+  fixed?: boolean;
+  engineVersion?: "m02-v1" | "m02-v2";
+  loadCollection?: ReturnType<typeof vi.fn>;
+  saveCalculationDraft?: ReturnType<typeof vi.fn>;
+} = {}) {
+  harness.slots = [];
+  harness.cursor = 0;
+  harness.effects = [];
+  const master = {
+    ...structuredClone(catalogFixture.master),
+    dataVersion: "old",
+  } as unknown as CatalogMaster;
+  const initialDraft: FreeDraft = {
+    versions: { rulesetId: "synthetic", dataVersion: "old", engineVersion },
+    attacker: calculationSide(fixedBuild("alpha")),
+    defender: calculationSide(fixedBuild("beta")),
+    weather: "none",
+    terrain: "none",
+  };
+  const loadCatalog = vi.fn(async () => ({
+    status: "fresh" as const,
+    schemaVersion: 1 as const,
+    dataVersion: "old",
+    sha256: "0".repeat(64),
+    master,
+  }));
+  const session = {
+    loadCatalog,
+    loadCollection,
+    saveCalculationDraft,
+    listCalculationDraftVersions: vi.fn(() => ["old"]),
+    loadCalculationDraft: vi.fn(),
+  } as unknown as SyncSession;
+  const element = () => {
+    harness.cursor = 0;
+    return FreeCalculation({
+      session,
+      embedded: true,
+      ...(fixed
+        ? {
+            heading: "当時版（old）",
+            version: "old",
+            initialDraft: () => structuredClone(initialDraft),
+            opponentUnknownItem: true,
+          }
+        : { heading: "自由計算" }),
+    });
+  };
+  element();
+  const cleanupCatalog = harness.effect?.();
+  await vi.waitFor(() =>
+    expect(renderToStaticMarkup(element())).toContain(
+      fixed ? "履歴から複製した仮想下書き" : "未保存の下書き",
+    ),
+  );
+  const tree = element();
+  const calculator = descendants(tree).find(
+    (child) =>
+      typeof child.type === "function" &&
+      "persist" in (child.props as Record<string, unknown>),
+  );
+  if (!calculator) throw new Error("Calculator not rendered");
+  const calculatorCursor = harness.cursor;
+  const renderCalculator = (
+    props = calculator.props as Record<string, unknown>,
+  ) => {
+    harness.cursor = calculatorCursor;
+    harness.effects = [];
+    return (calculator.type as (value: Record<string, unknown>) => unknown)(
+      props,
+    );
+  };
+  const loaded = (speciesId: "alpha" | "beta", hp = 0) => {
+    const build = fixedBuild(speciesId, hp);
+    return {
+      payload: {
+        schemaVersion: 1,
+        revision: build.revision,
+        id: build.id,
+        kind: "individual",
+        build,
+        memo: "",
+        boxId: null,
+      },
+    };
+  };
+  return { cleanupCatalog, element, loaded, loadCollection, renderCalculator };
+}
+
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
@@ -297,6 +484,34 @@ it("固定版の履歴計算は下書きを読まず、仮想編集を端末へ�
   )(calculator?.props as Record<string, unknown>);
   expect(itemEmpty(restored, "攻撃側")).toBe("なし");
   expect(itemEmpty(restored, "防御側")).toBe("未判明（計算用になし）");
+  const swapAgain = descendants(restored).find(
+    (child) =>
+      child.type === "button" &&
+      (child.props as { children?: unknown }).children === "攻守を入れ替え",
+  ) as ReactElement<{ onClick?: () => void }> | undefined;
+  swapAgain?.props.onClick?.();
+  harness.cursor = calculatorCursor;
+  const beforeRestore = (
+    calculator?.type as (props: Record<string, unknown>) => unknown
+  )(calculator?.props as Record<string, unknown>);
+  expect(itemEmpty(beforeRestore, "攻撃側")).toBe("未判明（計算用になし）");
+  expect(itemEmpty(beforeRestore, "防御側")).toBe("なし");
+  const restoreButton = descendants(beforeRestore).find(
+    (child) =>
+      child.type === "button" &&
+      (child.props as { children?: unknown }).children ===
+        "仮想編集を複製時点へ戻す",
+  ) as ReactElement<{ onClick?: () => void }> | undefined;
+  expect(restoreButton).toBeDefined();
+  restoreButton?.props.onClick?.();
+  harness.cursor = calculatorCursor;
+  const restoredFromVirtualDraft = (
+    calculator?.type as (props: Record<string, unknown>) => unknown
+  )(calculator?.props as Record<string, unknown>);
+  expect(itemEmpty(restoredFromVirtualDraft, "攻撃側")).toBe("なし");
+  expect(itemEmpty(restoredFromVirtualDraft, "防御側")).toBe(
+    "未判明（計算用になし）",
+  );
   const editor = (
     attacker?.type as (props: Record<string, unknown>) => unknown
   )(attacker?.props as Record<string, unknown>);
@@ -318,6 +533,238 @@ it("固定版の履歴計算は下書きを読まず、仮想編集を端末へ�
   expect(loadCalculationDraft).not.toHaveBeenCalled();
   expect(draft.attacker.build.statPoints?.hp).toBe(0);
   cleanup?.();
+});
+
+it("登録個体の読込み中に仮想編集・攻守入替しても再取得せず応答を破棄する", async () => {
+  const first = deferred<unknown>();
+  const second = deferred<unknown>();
+  const loadCollection = vi
+    .fn()
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValueOnce(second.promise);
+  const { cleanupCatalog, loaded, renderCalculator } =
+    await setupFixedCalculation({ loadCollection });
+  let tree = renderCalculator();
+  let controls = importControls(tree);
+  controls.input.props.onChange?.({ target: { value: "registered" } });
+  tree = renderCalculator();
+  controls = importControls(tree);
+  controls.button.props.onClick?.();
+  tree = renderCalculator();
+  expect(importControls(tree).disabled).toBe(true);
+  harness.effects[0]?.();
+  expect(loadCollection).toHaveBeenCalledTimes(1);
+
+  const defender = sideEditor(tree, "防御側");
+  const defenderUi = (
+    defender.type as (props: Record<string, unknown>) => unknown
+  )(defender.props as Record<string, unknown>);
+  const hpInput = descendants(defenderUi).find(
+    (child) =>
+      child.type === "input" &&
+      (child.props as { max?: unknown }).max === 32 &&
+      typeof (child.props as { onChange?: unknown }).onChange === "function",
+  ) as ReactElement<{
+    onChange: (event: { target: { value: string } }) => void;
+  }>;
+  hpInput.props.onChange({ target: { value: "1" } });
+  tree = renderCalculator();
+  harness.effects[0]?.();
+  expect(loadCollection).toHaveBeenCalledTimes(1);
+  first.resolve(loaded("alpha"));
+  await nextTask();
+  tree = renderCalculator();
+  expect(sideValue(tree, "防御側").build.statPoints?.hp).toBe(1);
+
+  buttonByText(tree, "仮想編集を複製時点へ戻す")?.props.onClick?.();
+  tree = renderCalculator();
+  controls = importControls(tree);
+  controls.button.props.onClick?.();
+  tree = renderCalculator();
+  harness.effects[0]?.();
+  expect(loadCollection).toHaveBeenCalledTimes(2);
+  buttonByText(tree, "攻守を入れ替え")?.props.onClick?.();
+  tree = renderCalculator();
+  harness.effects[0]?.();
+  expect(loadCollection).toHaveBeenCalledTimes(2);
+  second.resolve(loaded("alpha"));
+  await nextTask();
+  tree = renderCalculator();
+  expect(sideValue(tree, "攻撃側").build.speciesId).toBe("beta");
+  expect(sideValue(tree, "防御側").build.speciesId).toBe("alpha");
+  expect(currentItemEmpty(tree, "攻撃側")).toBe("未判明（計算用になし）");
+  expect(currentItemEmpty(tree, "防御側")).toBe("なし");
+  cleanupCatalog?.();
+});
+
+it("読込み中の未保存変更破棄でも再取得せず破棄後の下書きを保持する", async () => {
+  vi.stubGlobal("window", { confirm: () => true });
+  const pending = deferred<unknown>();
+  const loadCollection = vi.fn().mockReturnValueOnce(pending.promise);
+  const saveCalculationDraft = vi.fn(() => {
+    throw new Error("quota");
+  });
+  const { cleanupCatalog, loaded, renderCalculator } =
+    await setupFixedCalculation({
+      fixed: false,
+      loadCollection,
+      saveCalculationDraft,
+    });
+  let tree = renderCalculator();
+  const attacker = sideEditor(tree, "攻撃側");
+  const attackerUi = (
+    attacker.type as (props: Record<string, unknown>) => unknown
+  )(attacker.props as Record<string, unknown>);
+  const hpInput = descendants(attackerUi).find(
+    (child) =>
+      child.type === "input" &&
+      (child.props as { max?: unknown }).max === 32 &&
+      typeof (child.props as { onChange?: unknown }).onChange === "function",
+  ) as ReactElement<{
+    onChange: (event: { target: { value: string } }) => void;
+  }>;
+  hpInput.props.onChange({ target: { value: "1" } });
+  tree = renderCalculator();
+  expect(sideValue(tree, "攻撃側").build.statPoints?.hp).toBe(1);
+
+  let controls = importControls(tree);
+  controls.input.props.onChange?.({ target: { value: "registered" } });
+  tree = renderCalculator();
+  controls = importControls(tree);
+  controls.button.props.onClick?.();
+  tree = renderCalculator();
+  harness.effects[0]?.();
+  expect(loadCollection).toHaveBeenCalledTimes(1);
+
+  buttonByText(tree, "未保存の変更を破棄")?.props.onClick?.();
+  tree = renderCalculator();
+  harness.effects[0]?.();
+  expect(loadCollection).toHaveBeenCalledTimes(1);
+  pending.resolve(loaded("beta"));
+  await nextTask();
+  tree = renderCalculator();
+  expect(sideValue(tree, "攻撃側").build.speciesId).toBe("alpha");
+  expect(sideValue(tree, "攻撃側").build.statPoints?.hp).toBe(0);
+  cleanupCatalog?.();
+});
+
+it("未判明の持ち物は読込み成功と種族差し替えで解除し、失敗と復元では履歴状態を保つ", async () => {
+  const loadCollection = vi.fn();
+  const { cleanupCatalog, loaded, renderCalculator } =
+    await setupFixedCalculation({ loadCollection });
+  let tree = renderCalculator();
+  expect(currentItemEmpty(tree, "攻撃側")).toBe("なし");
+  expect(currentItemEmpty(tree, "防御側")).toBe("未判明（計算用になし）");
+
+  let pending = deferred<unknown>();
+  loadCollection.mockReturnValueOnce(pending.promise);
+  let controls = importControls(tree);
+  controls.input.props.onChange?.({ target: { value: "registered" } });
+  tree = renderCalculator();
+  controls = importControls(tree);
+  controls.button.props.onClick?.();
+  tree = renderCalculator();
+  harness.effects[0]?.();
+  pending.resolve(loaded("alpha"));
+  await nextTask();
+  tree = renderCalculator();
+  expect(currentItemEmpty(tree, "攻撃側")).toBe("なし");
+  expect(currentItemEmpty(tree, "防御側")).toBe("未判明（計算用になし）");
+
+  buttonByText(tree, "攻守を入れ替え")?.props.onClick?.();
+  tree = renderCalculator();
+  expect(currentItemEmpty(tree, "攻撃側")).toBe("未判明（計算用になし）");
+  expect(currentItemEmpty(tree, "防御側")).toBe("なし");
+
+  pending = deferred<unknown>();
+  loadCollection.mockReturnValueOnce(pending.promise);
+  controls = importControls(tree);
+  controls.button.props.onClick?.();
+  tree = renderCalculator();
+  harness.effects[0]?.();
+  pending.resolve(loaded("alpha"));
+  await nextTask();
+  tree = renderCalculator();
+  expect(currentItemEmpty(tree, "攻撃側")).toBe("なし");
+  expect(currentItemEmpty(tree, "防御側")).toBe("なし");
+
+  buttonByText(tree, "仮想編集を複製時点へ戻す")?.props.onClick?.();
+  tree = renderCalculator();
+  expect(currentItemEmpty(tree, "攻撃側")).toBe("なし");
+  expect(currentItemEmpty(tree, "防御側")).toBe("未判明（計算用になし）");
+
+  pending = deferred<unknown>();
+  loadCollection.mockReturnValueOnce(pending.promise);
+  controls = importControls(tree);
+  controls.select.props.onChange?.({ target: { value: "defender" } });
+  tree = renderCalculator();
+  controls = importControls(tree);
+  controls.button.props.onClick?.();
+  tree = renderCalculator();
+  harness.effects[0]?.();
+  pending.reject(new Error("offline"));
+  await nextTask();
+  tree = renderCalculator();
+  expect(currentItemEmpty(tree, "攻撃側")).toBe("なし");
+  expect(currentItemEmpty(tree, "防御側")).toBe("未判明（計算用になし）");
+
+  const defenderUi = () => {
+    const defender = sideEditor(tree, "防御側");
+    return (defender.type as (props: Record<string, unknown>) => unknown)(
+      defender.props as Record<string, unknown>,
+    );
+  };
+  const points = descendants(defenderUi()).find(
+    (child) =>
+      child.type === "input" && (child.props as { max?: number }).max === 32,
+  ) as ReactElement<{
+    onChange: (event: { target: { value: string } }) => void;
+  }>;
+  const before = sideValue(tree, "防御側");
+  for (const value of ["33", "-1", "1.5"]) {
+    points.props.onChange({ target: { value } });
+    tree = renderCalculator();
+    expect(sideValue(tree, "防御側")).toEqual(before);
+  }
+  const level = descendants(defenderUi()).find(
+    (child) =>
+      child.type === "input" && (child.props as { min?: number }).min === 1,
+  ) as ReactElement<{
+    onChange: (event: { target: { value: string } }) => void;
+  }>;
+  level.props.onChange({ target: { value: "" } });
+  tree = renderCalculator();
+  const species = descendants(defenderUi()).find(
+    (child) =>
+      typeof child.type === "function" &&
+      (child.props as { label?: string }).label === "種族・フォルム",
+  ) as ReactElement<{ onChange: (id: string) => void }> | undefined;
+  expect(species).toBeDefined();
+  const edited = sideValue(tree, "防御側");
+  species?.props.onChange("beta");
+  tree = renderCalculator();
+  expect(sideValue(tree, "防御側")).toEqual(edited);
+  species?.props.onChange("alpha");
+  tree = renderCalculator();
+  expect(sideValue(tree, "防御側").build.speciesId).toBe("alpha");
+  expect(sideValue(tree, "防御側").build.level).toBe(50);
+  expect(currentItemEmpty(tree, "防御側")).toBe("なし");
+
+  buttonByText(tree, "仮想編集を複製時点へ戻す")?.props.onClick?.();
+  tree = renderCalculator();
+  expect(sideValue(tree, "防御側").build.speciesId).toBe("beta");
+  expect(currentItemEmpty(tree, "防御側")).toBe("未判明（計算用になし）");
+  cleanupCatalog?.();
+});
+
+it("当時エンジンm02-v1の命中欄は無条件分布のWorker判定を案内しない", async () => {
+  const { cleanupCatalog, element } = await setupFixedCalculation({
+    engineVersion: "m02-v1",
+  });
+  const markup = renderToStaticMarkup(element());
+  expect(markup).toContain("エンジン m02-v1");
+  expect(markup).not.toContain("無条件分布はWorkerが判定");
+  cleanupCatalog?.();
 });
 
 it("履歴比較の最新版は取得結果が古い保存版なら別版として計算しない", async () => {

@@ -86,7 +86,7 @@ export function HistoryCalculation({
           >
             {candidates.own.map((row) => (
               <option key={row.id} value={row.id}>
-                {row.speciesId}
+                第{row.slot}枠・{row.speciesId}
               </option>
             ))}
           </select>
@@ -105,7 +105,7 @@ export function HistoryCalculation({
           >
             {candidates.opponent.map((row) => (
               <option key={row.id} value={row.id}>
-                {row.speciesId}
+                第{row.slot}枠・{row.speciesId}
               </option>
             ))}
           </select>

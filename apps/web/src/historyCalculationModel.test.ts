@@ -233,15 +233,15 @@ describe("履歴の計算入力", () => {
     };
     battle = setSelection(battle, "own", secondOwn, {
       status: "selected",
-      order: 2,
+      order: 1,
     });
     battle = setSelection(battle, "own", firstOwn.id, {
       status: "selected",
-      order: 1,
+      order: 2,
     });
     const candidates = historyCalculationTargets(battle);
-    expect(candidates.initial.own).toBe(firstOwn.id);
-    expect(candidates.own).toHaveLength(2);
+    expect(candidates.initial.own).toBe(secondOwn);
+    expect(candidates.own.map((row) => row.slot)).toEqual([2, 1]);
     const draft = historyCalculationDraft(
       battle,
       master,

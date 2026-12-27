@@ -11,15 +11,15 @@ import { calculationSide, type FreeDraft } from "./freeCalculationModel";
 export const LATEST_ENGINE_VERSION = "m02-v2" as const;
 export type HistoryCalculationRole = "recorded" | "latest";
 export type HistoryCalculationTargets = { own: string; opponent: string };
-export type HistoryTarget = { id: string; speciesId: string };
+export type HistoryTarget = { id: string; speciesId: string; slot: number };
 
 function orderedTargets(
   members: (BattleMember | null)[],
   eligible: (member: BattleMember) => boolean,
 ): HistoryTarget[] {
-  const present = members.flatMap((member) =>
+  const present = members.flatMap((member, index) =>
     member !== null && eligible(member)
-      ? [{ member, order: member.selection.order ?? 99 }]
+      ? [{ member, slot: index + 1, order: member.selection.order ?? 99 }]
       : [],
   );
   const selected = present
@@ -28,7 +28,8 @@ function orderedTargets(
   const remaining = present.filter(
     ({ member }) => member.selection.status !== "selected",
   );
-  return [...selected, ...remaining].map(({ member }) => ({
+  return [...selected, ...remaining].map(({ member, slot }) => ({
+    slot,
     id: member.id,
     speciesId: member.speciesId,
   }));

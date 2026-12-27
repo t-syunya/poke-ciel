@@ -255,11 +255,16 @@ test("履歴の当時版と最新版を独立した仮想下書きで比較す�
         .getByRole("combobox", { name: "持ち物", exact: true })
         .locator("option:checked");
     await swap.click();
+    await expect(view).not.toContainText("計算用の仮定");
     await expect(itemOption("攻撃側")).toHaveText("未判明（計算用になし）");
     await expect(itemOption("防御側")).toHaveText("なし");
     await swap.click();
     await expect(itemOption("攻撃側")).toHaveText("なし");
     await expect(itemOption("防御側")).toHaveText("未判明（計算用になし）");
+    await view
+      .getByRole("button", { name: "仮想編集を複製時点へ戻す" })
+      .click();
+    await expect(view).toContainText("計算用の仮定");
   }
   await expect(
     recordedView.getByLabel("ルール", { exact: true }),
@@ -407,9 +412,11 @@ test("最新版の503・通信失敗では保存済みの古い最新版を代�
     }),
   );
   await page.route("**/api/catalog**", (route) => {
-    if (failure === "503") return route.fulfill({ status: 503, json: {} });
-    if (failure === "abort") return route.abort();
     const path = new URL(route.request().url()).pathname;
+    if (path === "/api/catalog") {
+      if (failure === "503") return route.fulfill({ status: 503, json: {} });
+      if (failure === "abort") return route.abort();
+    }
     return route.fulfill({
       json: path === "/api/catalog" ? latest : recorded,
     });
@@ -439,12 +446,24 @@ test("最新版の503・通信失敗では保存済みの古い最新版を代�
     await expect(latestView.getByRole("alert")).toContainText(
       "最新版の検証済みマスターを取得できません。別の版で代用しません。",
     );
-    await expect(
-      latestView.getByRole("button", { name: "カタログ取得を再試行" }),
-    ).toBeVisible();
-    await expect(
-      latestView.getByRole("region", { name: "通常（命中時）", exact: true }),
-    ).toHaveCount(0);
+    const result = latestView.getByRole("region", {
+      name: "通常（命中時）",
+      exact: true,
+    });
+    await expect(result).toHaveCount(0);
+    const rank = comparison
+      .getByRole("region", { name: "当時版（m04-old）", exact: true })
+      .getByRole("group", { name: "攻撃側", exact: true })
+      .getByLabel("atk ランク", { exact: true });
+    await rank.fill("2");
+    failure = null;
+    await latestView
+      .getByRole("button", { name: "カタログ取得を再試行" })
+      .click();
+    await expect(result).toContainText("ダメージ");
+    await expect(latestView).toContainText("データ版 m04-new");
+    await expect(latestView.getByRole("alert")).toHaveCount(0);
+    await expect(rank).toHaveValue("2");
     await comparison.getByRole("button", { name: "比較を閉じる" }).click();
     await expect(comparison).toHaveCount(0);
   }

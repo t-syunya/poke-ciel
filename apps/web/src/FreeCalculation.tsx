@@ -94,11 +94,16 @@ function SideEditor({
         value={value.build.speciesId}
         onChange={(id) => {
           const next = master.species.find((row) => row.id === id);
-          if (!next) return;
+          if (!next || next.id === value.build.speciesId) return;
+          const { level } = value.build;
           change(
             calculationSide(
               buildSchema.parse({
                 ...value.build,
+                level:
+                  Number.isInteger(level) && level >= 1 && level <= 100
+                    ? level
+                    : 50,
                 speciesId: next.id,
                 abilityId: next.abilities[0] ?? null,
                 itemId: next.requiredItems?.[0] ?? null,
@@ -114,7 +119,7 @@ function SideEditor({
           type="number"
           min={1}
           max={100}
-          value={value.build.level}
+          value={value.build.level || ""}
           onChange={(event) =>
             buildChange({ level: Number(event.target.value) })
           }
@@ -164,7 +169,10 @@ function SideEditor({
             min={0}
             max={32}
             value={value.build.statPoints?.[key] ?? 0}
-            onChange={(event) =>
+            onChange={(event) => {
+              const points = Number(event.target.value);
+              if (!Number.isInteger(points) || points < 0 || points > 32)
+                return;
               buildChange({
                 statPoints: {
                   hp: 0,
@@ -174,10 +182,10 @@ function SideEditor({
                   spd: 0,
                   spe: 0,
                   ...value.build.statPoints,
-                  [key]: Number(event.target.value),
+                  [key]: points,
                 },
-              })
-            }
+              });
+            }}
           />
         </label>
       ))}
@@ -461,6 +469,7 @@ function Calculator({
   onUnsaved,
   initialDraft,
   persist = true,
+  assumptionNote,
   opponentUnknownItem = false,
 }: {
   master: CatalogMaster;
@@ -469,6 +478,7 @@ function Calculator({
   onUnsaved?: ((value: boolean) => void) | undefined;
   initialDraft?: FreeDraft | undefined;
   persist?: boolean;
+  assumptionNote?: string[] | undefined;
   opponentUnknownItem?: boolean;
 }) {
   const [initial] = useState(() => {
@@ -536,6 +546,7 @@ function Calculator({
   const change = useCallback(
     (next: FreeDraft) => {
       importToken.current++;
+      setImporting(false);
       next = {
         ...next,
         attacker: refreshCalculationHp(
@@ -591,6 +602,9 @@ function Calculator({
         const individual = individualSchema.parse(loaded.payload);
         setImporting(false);
         setReport(null);
+        setUnknownItemSide((current) =>
+          current === importSide ? null : current,
+        );
         change(importCalculationIndividual(draft, importSide, individual));
         setImportError("");
       })
@@ -685,6 +699,9 @@ function Calculator({
         {stale ? "（端末の保存版・オフライン）" : ""}
       </p>
       <p>仮想計算の変更は登録個体へ保存されません。</p>
+      {!persist &&
+        !unsaved &&
+        assumptionNote?.map((line) => <p key={line}>{line}</p>)}
       <output>{persistence}。クラウド同期はしません。</output>
       {unsaved && persist && (
         <>
@@ -696,6 +713,8 @@ function Calculator({
             onClick={() => {
               if (!window.confirm("未保存の自由計算の変更を破棄しますか？"))
                 return;
+              importToken.current++;
+              setImporting(false);
               setDraft(structuredClone(persisted));
               setReport(null);
               setUnsaved(false);
@@ -714,6 +733,7 @@ function Calculator({
             importToken.current++;
             setImporting(false);
             setDraft(structuredClone(persisted));
+            setUnknownItemSide(opponentUnknownItem ? "defender" : null);
             setReport(null);
             setError("");
             setUnsaved(false);
@@ -778,7 +798,14 @@ function Calculator({
           itemEmpty={
             key === unknownItemSide ? "未判明（計算用になし）" : "なし"
           }
-          change={(side) => change({ ...draft, [key]: side })}
+          change={(side) => {
+            if (
+              key === unknownItemSide &&
+              side.build.speciesId !== draft[key].build.speciesId
+            )
+              setUnknownItemSide(null);
+            change({ ...draft, [key]: side });
+          }}
         />
       ))}
       <button
@@ -834,7 +861,8 @@ function Calculator({
           : move?.accuracy === undefined
             ? "不明"
             : `${move.accuracy}%`}
-        （最終命中・急所率を含む無条件分布はWorkerが判定）
+        {draft.versions.engineVersion === "m02-v2" &&
+          "（最終命中・急所率を含む無条件分布はWorkerが判定）"}
       </p>
       <p>
         タイプ相性:{" "}
@@ -976,7 +1004,6 @@ export function FreeCalculation({
   return (
     <section aria-label={embedded ? heading : "自由計算"}>
       {embedded ? <h3>{heading}</h3> : <h2>自由計算</h2>}
-      {fixed && assumptionNote?.map((line) => <p key={line}>{line}</p>)}
       {!fixed && (
         <>
           <label>
@@ -1019,6 +1046,7 @@ export function FreeCalculation({
           onUnsaved={fixed ? undefined : reportUnsaved}
           initialDraft={catalog.draft}
           persist={!fixed}
+          assumptionNote={assumptionNote}
           opponentUnknownItem={opponentUnknownItem}
         />
       )}
