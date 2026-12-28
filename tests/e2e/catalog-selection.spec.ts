@@ -41,7 +41,7 @@ test("最新版更新後も保存済み下書きの版を取得して復元で�
   const view = page.getByRole("region", { name: "自由計算", exact: true });
   const rank = view
     .getByRole("group", { name: "攻撃側", exact: true })
-    .getByLabel("atk ランク", { exact: true });
+    .getByLabel("攻撃ランク", { exact: true });
   await rank.fill("2");
   await expect(view).toContainText("下書きをこの端末に保存しました");
   updated = true;

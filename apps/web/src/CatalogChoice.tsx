@@ -30,6 +30,8 @@ export function CatalogChoice({
   onChange,
   empty,
   keyboardSearch = true,
+  missingNameLabel,
+  unknownValueLabel,
 }: {
   label: string;
   entries: NamedEntry[];
@@ -37,6 +39,8 @@ export function CatalogChoice({
   onChange: (value: string) => void;
   empty?: string;
   keyboardSearch?: boolean;
+  missingNameLabel?: string | undefined;
+  unknownValueLabel?: string | undefined;
 }) {
   const [query, setQuery] = useState("");
   const [highlight, setHighlight] = useState(0);
@@ -50,6 +54,8 @@ export function CatalogChoice({
     setOpen(false);
   };
   const selected = entries.find((entry) => entry.id === value);
+  const labelFor = (entry: NamedEntry) =>
+    entry.nameJa?.trim() || missingNameLabel || entry.id;
   const options =
     selected && !filtered.some((entry) => entry.id === value)
       ? [selected, ...filtered]
@@ -125,7 +131,7 @@ export function CatalogChoice({
               if (!composing) choose(entry.id);
             }}
           >
-            {entry.nameJa ?? entry.id}
+            {labelFor(entry)}
           </button>
         ))}
       </div>
@@ -137,11 +143,13 @@ export function CatalogChoice({
         >
           {empty !== undefined && <option value="">{empty}</option>}
           {value && !selected && (
-            <option value={value}>不明・選択対象外: {value}</option>
+            <option value={value}>
+              {unknownValueLabel ?? `不明・選択対象外: ${value}`}
+            </option>
           )}
           {options.map((entry) => (
             <option key={entry.id} value={entry.id}>
-              {entry.nameJa ?? entry.id}
+              {labelFor(entry)}
             </option>
           ))}
         </select>

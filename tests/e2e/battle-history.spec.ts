@@ -287,17 +287,17 @@ test("履歴の当時版と最新版を独立した仮想下書きで比較す�
   const latestCriticalText = await latestCritical.textContent();
   const recordedAttackRank = recordedView
     .getByRole("group", { name: "攻撃側", exact: true })
-    .getByLabel("atk ランク", { exact: true });
+    .getByLabel("攻撃ランク", { exact: true });
   await recordedAttackRank.fill("2");
   await expect(
     recordedView
       .getByRole("group", { name: "攻撃側", exact: true })
-      .getByLabel("atk ランク", { exact: true }),
+      .getByLabel("攻撃ランク", { exact: true }),
   ).toHaveValue("2");
   await expect(
     latestView
       .getByRole("group", { name: "攻撃側", exact: true })
-      .getByLabel("atk ランク", { exact: true }),
+      .getByLabel("攻撃ランク", { exact: true }),
   ).toHaveValue("0");
   await expect(latestNormal).toHaveText(latestNormalText ?? "");
   await expect(latestCritical).toHaveText(latestCriticalText ?? "");
@@ -324,7 +324,7 @@ test("履歴の当時版と最新版を独立した仮想下書きで比較す�
   await expect(
     latestView
       .getByRole("group", { name: "攻撃側", exact: true })
-      .getByLabel("atk ランク", { exact: true }),
+      .getByLabel("攻撃ランク", { exact: true }),
   ).toHaveValue("0");
   const applyUpdate = page.getByRole("button", {
     name: "保存を終えて更新を適用",
@@ -347,7 +347,7 @@ test("履歴の当時版と最新版を独立した仮想下書きで比較す�
   await expect(
     recordedView
       .getByRole("group", { name: "攻撃側", exact: true })
-      .getByLabel("atk ランク", { exact: true }),
+      .getByLabel("攻撃ランク", { exact: true }),
   ).toHaveValue("2");
   await expect(latestNormal).toHaveText(latestNormalText ?? "");
   await expect(latestCritical).toHaveText(latestCriticalText ?? "");
@@ -404,7 +404,7 @@ test("履歴の当時版と最新版を独立した仮想下書きで比較す�
   await expect(
     recordedView
       .getByRole("group", { name: "攻撃側", exact: true })
-      .getByLabel("atk 配分", { exact: true }),
+      .getByLabel("攻撃配分", { exact: true }),
   ).toHaveValue("0");
   await expect(
     recordedView.getByRole("button", { name: "仮想編集を複製時点へ戻す" }),
@@ -556,7 +556,7 @@ test("最新版の503・通信失敗では保存済みの古い最新版を代�
     const rank = comparison
       .getByRole("region", { name: "当時版（m04-old）", exact: true })
       .getByRole("group", { name: "攻撃側", exact: true })
-      .getByLabel("atk ランク", { exact: true });
+      .getByLabel("攻撃ランク", { exact: true });
     await rank.fill("2");
     failure = null;
     await latestView

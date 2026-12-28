@@ -34,9 +34,13 @@ export const natureChoices = (
 export function NatureChoice({
   value,
   onChange,
+  missingNameLabel,
+  unknownValueLabel,
 }: {
   value: string | null;
   onChange: (value: string | null) => void;
+  missingNameLabel?: string | undefined;
+  unknownValueLabel?: string | undefined;
 }) {
   return (
     <CatalogChoice
@@ -45,6 +49,8 @@ export function NatureChoice({
       value={value ?? ""}
       empty="不明"
       onChange={(id) => onChange(id || null)}
+      missingNameLabel={missingNameLabel}
+      unknownValueLabel={unknownValueLabel}
     />
   );
 }

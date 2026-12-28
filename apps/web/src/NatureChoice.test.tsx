@@ -42,4 +42,13 @@ it("既知・不明・未知の性格を勝手に置き換えず、nullの選択
           : 'value="adamant" selected=""',
     );
   }
+  const unknown = renderToStaticMarkup(
+    createElement(NatureChoice, {
+      value: "future-nature",
+      onChange: () => {},
+      unknownValueLabel: "名称不明",
+    }),
+  );
+  expect(unknown).toContain(">名称不明</option>");
+  expect(unknown).not.toContain("不明・選択対象外");
 });
