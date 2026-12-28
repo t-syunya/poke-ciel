@@ -72,6 +72,45 @@ export function resolveCalculationTargets(
   };
 }
 
+export type BattleSelectionEntry = {
+  member: BattleMember;
+  slot: number;
+  order: number | null;
+  lead: boolean;
+};
+
+export function battleSelectionEntries(
+  members: readonly (BattleMember | null)[],
+): BattleSelectionEntry[] {
+  return members
+    .flatMap((member, index) =>
+      member
+        ? [
+            {
+              member,
+              slot: index + 1,
+              order: member.selection.order,
+              lead:
+                member.selection.status === "selected" &&
+                member.selection.order === 1,
+            },
+          ]
+        : [],
+    )
+    .sort((left, right) => {
+      const leftSelected = left.member.selection.status === "selected";
+      const rightSelected = right.member.selection.status === "selected";
+      if (leftSelected !== rightSelected) return leftSelected ? -1 : 1;
+      if (leftSelected) {
+        if (left.order === null && right.order !== null) return 1;
+        if (left.order !== null && right.order === null) return -1;
+        if (left.order !== null && right.order !== null)
+          return left.order - right.order;
+      }
+      return left.slot - right.slot;
+    });
+}
+
 export function battleCalculations(
   master: DamageMaster,
   input: Battle,

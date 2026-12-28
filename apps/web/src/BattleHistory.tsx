@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { HistoryFilter } from "../../../packages/history/src/search.ts";
 import type { SyncSession } from "../../../packages/sync/src/session.mjs";
 import { HistoryAnalysis } from "./HistoryAnalysis";
@@ -75,6 +75,10 @@ export function BattleHistory({
       request?.abort();
     };
   }, [session, filter, visible]);
+  const generation = session.generation;
+  const onAuthenticationLost = useCallback(() => {
+    if (session.generation === generation) session.hide();
+  }, [session, generation]);
 
   return (
     <>
@@ -114,7 +118,7 @@ export function BattleHistory({
       </form>
       {filter ? (
         <>
-          {results(rows, setComparison)}
+          {results(rows, setComparison, onAuthenticationLost)}
           {comparison && (
             <HistoryCalculation
               key={String(comparison.id)}
@@ -136,6 +140,7 @@ export function BattleHistory({
 function results(
   rows: History | "failed" | null,
   setComparison: (battle: History[number] | null) => void,
+  onAuthenticationLost: () => void,
 ) {
   if (rows === null) return <output>対戦履歴を取得中です。</output>;
   if (rows === "failed")
@@ -146,7 +151,10 @@ function results(
     return (
       <>
         <p>条件に一致する同期済みの終了した対戦はありません。</p>
-        <HistoryAnalysis battles={rows} />
+        <HistoryAnalysis
+          battles={rows}
+          onAuthenticationLost={onAuthenticationLost}
+        />
       </>
     );
   const list = (
@@ -181,7 +189,10 @@ function results(
   );
   return (
     <>
-      <HistoryAnalysis battles={rows} />
+      <HistoryAnalysis
+        battles={rows}
+        onAuthenticationLost={onAuthenticationLost}
+      />
       {list}
     </>
   );

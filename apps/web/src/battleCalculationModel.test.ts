@@ -8,6 +8,7 @@ import {
   revealBattleInfo,
   setLatestState,
   setOpponent,
+  setSelection,
 } from "../../../packages/domain/src/battle";
 import {
   compareBattleState,
@@ -27,6 +28,7 @@ import { BattleCalculation, type BattleCatalog } from "./BattleCalculation";
 import { BattleEditorView } from "./BattleWorkspace";
 import {
   battleCalculations,
+  battleSelectionEntries,
   createBattleCalculationRunner,
   opponentBaseline,
 } from "./battleCalculationModel";
@@ -436,6 +438,57 @@ describe("対戦画面の計算接続", () => {
         }),
       ),
     ).toContain("固定版カタログの対象を確認できない");
+  });
+  it("選出順・先発を射影し、計算対象ボタンへ表示する", () => {
+    const source = fixture().own[0];
+    if (!source) throw new Error("Missing own member");
+    const member = (n: number, selection: (typeof source)["selection"]) => ({
+      ...structuredClone(source),
+      id: uuidSchema.parse(id(n)),
+      selection,
+    });
+    const entries = battleSelectionEntries([
+      member(10, { status: "selected", order: 2 }),
+      null,
+      member(11, { status: "selected", order: 1 }),
+      member(12, { status: "selected", order: null }),
+      member(13, { status: "not-selected", order: 1 }),
+    ]);
+    expect(
+      entries.map(({ slot, order, lead }) => ({ slot, order, lead })),
+    ).toEqual([
+      { slot: 3, order: 1, lead: true },
+      { slot: 1, order: 2, lead: false },
+      { slot: 4, order: null, lead: false },
+      { slot: 5, order: 1, lead: false },
+    ]);
+
+    let battle = setOpponent(fixture(), 1, "fixture", id(5));
+    battle = setSelection(battle, "opponent", id(5), {
+      status: "selected",
+      order: 1,
+    });
+    battle = setSelection(battle, "opponent", id(4), {
+      status: "selected",
+      order: 2,
+    });
+    const html = renderToStaticMarkup(
+      createElement(BattleCalculation, {
+        targets: { own: id(3), opponent: id(5) },
+        change: vi.fn(),
+        editor: createBattleEditor(battle),
+        master: catalog,
+      }),
+    );
+    const buttons = Array.from(
+      html.matchAll(/<button[^>]*aria-label="([^"]+)"[^>]*>(.*?)<\/button>/g),
+      (match) => ({ label: match[1], body: match[2] }),
+    );
+    expect(buttons).toEqual([
+      { label: "1: 試験個体", body: "1: 試験個体" },
+      { label: "2: 試験個体（先発）", body: "2: 試験個体（先発）" },
+      { label: "1: 試験個体（選出順2）", body: "1: 試験個体（選出順2）" },
+    ]);
   });
 });
 
