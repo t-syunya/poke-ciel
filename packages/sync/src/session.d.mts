@@ -119,7 +119,12 @@ export class SyncSession {
     kind: CollectionResource["kind"],
     cursor?: string | null,
     signal?: AbortSignal,
-  ): Promise<{ items: CollectionDraft[]; nextCursor: string | null }>;
+    onRestart?: () => void,
+  ): Promise<{
+    items: CollectionDraft[];
+    nextCursor: string | null;
+    restarted?: boolean;
+  }>;
   saveCollection(draft: CollectionDraft, input: unknown): Promise<void>;
   loadLocalCollection(
     resourceId: string,

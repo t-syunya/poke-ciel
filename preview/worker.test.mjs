@@ -17,6 +17,7 @@ test("only an unexpired Access token for the configured owner reaches the app", 
   );
   const key = await crypto.subtle.exportKey("jwk", pair.publicKey);
   const env = {
+    ORIGIN: "https://preview.example.test",
     ACCESS_AUDIENCE: "trial",
     ACCESS_ISSUER: "https://example.cloudflareaccess.com",
     ACCESS_OWNER: "owner@example.test",
@@ -52,6 +53,29 @@ test("only an unexpired Access token for the configured owner reaches the app", 
     exp: Math.floor(Date.now() / 1000) + 60,
   };
   assert.equal((await send(claims)).status, 200);
+  const lists = ["/api/resources?kind=box", "/api/resources/trash"];
+  for (const path of lists) {
+    const response = await send(claims, path);
+    assert.equal(response.status, 503);
+    assert.equal(response.headers.get("Cache-Control"), "no-store");
+    assert.equal((await response.json()).code, "unavailable");
+    assert.equal(
+      (await send({ ...claims, email: "other@example.test" }, path)).status,
+      403,
+    );
+  }
+  env.DB = {
+    prepare: () => ({
+      bind: () => ({
+        first: async () => ({ status: "approved" }),
+        all: async () => ({ results: [] }),
+      }),
+    }),
+  };
+  assert.equal((await send(claims, "/api/me")).status, 200);
+  env.AUTH_SECRET = crypto.randomUUID();
+  for (const path of lists)
+    assert.equal((await send(claims, path)).status, 200);
   const temporary = await send(claims, "/api/temporary/battles");
   assert.equal(temporary.status, 503);
   assert.equal(temporary.headers.get("X-Temporary-Disabled"), "true");

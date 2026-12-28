@@ -1,4 +1,5 @@
 import { verifyWithJwks } from "hono/jwt";
+import { getPath } from "hono/utils/url";
 import { createApi } from "../apps/api/src/app.mjs";
 import { createDeploymentWorker } from "../apps/api/src/worker.mjs";
 import { sha256 } from "../packages/storage/src/snapshots.mjs";
@@ -63,6 +64,22 @@ export default {
     } catch {
       return forbidden();
     }
+    // 別のWorkerでも続きを取得できるよう、一覧には共有の署名鍵を必須とする。
+    const path = getPath(request);
+    if (
+      new URL(request.url).origin === env.ORIGIN &&
+      (request.method === "GET" || request.method === "HEAD") &&
+      (path === "/api/resources" || path === "/api/resources/trash") &&
+      !env.AUTH_SECRET?.trim()
+    )
+      return Response.json(
+        {
+          code: "unavailable",
+          requestId: crypto.randomUUID(),
+          retryable: true,
+        },
+        { status: 503, headers: { "Cache-Control": "no-store" } },
+      );
     return app.fetch(request, { ...env, DATA: catalog }, context);
   },
   scheduled: (event, env) => app.scheduled(event, env),
