@@ -83,7 +83,7 @@ test("保存中も入力欄へ移動でき、Undo・終了と復元失敗時の�
   await expect(closeVirtual).toHaveCSS("cursor", "not-allowed");
   const max = workspace.getByLabel("最大HP", { exact: true });
   const hp = workspace.getByLabel("正確HP", { exact: true });
-  const rank = workspace.getByLabel("atkランク", { exact: true });
+  const rank = workspace.getByLabel("攻撃ランク", { exact: true });
   await max.fill("100");
   await hp.click();
   await expect(hp).toBeFocused();
@@ -125,12 +125,12 @@ test("保存中も入力欄へ移動でき、Undo・終了と復元失敗時の�
   await workspace
     .getByRole("button", { name: "結果を保存して終了", exact: true })
     .click();
-  await expect(workspace).toContainText("終了: unknown");
+  await expect(workspace).toContainText("終了: 不明");
   await expect(open).toBeEnabled();
   await page.reload();
   await workspace.getByLabel("保存対戦ID", { exact: true }).fill(battle.id);
   await workspace.getByRole("button", { name: "開く", exact: true }).click();
-  await expect(workspace).toContainText("終了: unknown");
+  await expect(workspace).toContainText("終了: 不明");
   await expect(
     workspace.getByText(
       "端末の保存内容を復元しました。記録された版のカタログを取得・検証できません。",
@@ -144,12 +144,12 @@ test("保存中も入力欄へ移動でき、Undo・終了と復元失敗時の�
       { exact: true },
     ),
   ).toBeVisible();
-  await expect(workspace).toContainText("終了: unknown");
+  await expect(workspace).toContainText("終了: 不明");
   expect(failedReads).toBe(2);
   await page.reload();
   await workspace.getByLabel("保存対戦ID", { exact: true }).fill(battle.id);
   await workspace.getByRole("button", { name: "開く", exact: true }).click();
-  await expect(workspace).toContainText("終了: unknown");
+  await expect(workspace).toContainText("終了: 不明");
 });
 
 test("別タブで確定したHPを古い画面の定期同期が巻き戻さない", async ({
@@ -213,8 +213,12 @@ test("別タブで確定したHPを古い画面の定期同期が巻き戻さな
     );
     await other.getByLabel("最大HP", { exact: true }).blur();
     await expect.poll(() => latestAccepted, { timeout: 20000 }).toBe(true);
-    const weather = other.getByLabel("天候", { exact: true });
-    await weather.pressSequentially("rain", { delay: 80 });
+    const weather = other.getByRole("combobox", {
+      name: "天候",
+      exact: true,
+    });
+    await weather.focus();
+    await weather.selectOption("rain");
     await expect(weather).toBeFocused();
     await expect(weather).toHaveValue("rain");
     await weather.blur();
@@ -839,7 +843,7 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
   await actual.screenshot({
     path: test.info().outputPath("task-28-calculation.png"),
   });
-  const points = targets.getByRole("spinbutton", { name: "atk配分" });
+  const points = targets.getByRole("spinbutton", { name: "攻撃配分" });
   await points.fill("10");
   const revealedMove = opponent.getByRole("combobox", {
     name: "枠1の判明技1",
@@ -1817,7 +1821,7 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
     name: "実際の場",
     exact: true,
   });
-  await expect(field).toContainText(speciesId);
+  await expect(field).toContainText("名称不明");
   const measureColumns = async () => {
     const box = async (selector: string) => {
       const value = await workspace.locator(selector).boundingBox();
@@ -1835,7 +1839,7 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
   const frame = workspace.locator(".battle-own .pokemon-frame").first();
   await frame.scrollIntoViewIfNeeded();
   await expect(frame).toContainText("画像を表示できません");
-  await expect(frame).toContainText(speciesId);
+  await expect(frame).toContainText("名称不明");
   await expect(frame.locator(".pokemon-placeholder")).toBeVisible();
   type ColumnBoxes = Awaited<ReturnType<typeof measureColumns>>;
   const verifyNameControlSeparation = async () => {
@@ -1909,7 +1913,7 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
       ".battle-side-own .pokemon-frame > span:not(.pokemon-placeholder)",
     );
     await expect(fieldName).toBeVisible();
-    await expect(fieldName).toContainText(speciesId);
+    await expect(fieldName).toContainText("名称不明");
     await verifyNameControlSeparation();
   };
   const verifySingleColumn = (layout: ColumnBoxes) => {
@@ -2158,7 +2162,7 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
   await expect(
     workspace.getByRole("button", { name: "Undo", exact: true }),
   ).toHaveCount(0);
-  await expect(workspace).toContainText("終了: win");
+  await expect(workspace).toContainText("終了: 勝ち");
 });
 
 test("保存対戦の旧版取得失敗で最新版を要求せず、入力を保持して同じ版を再試行する", async ({

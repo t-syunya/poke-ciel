@@ -12,14 +12,16 @@ vi.mock("react", async (original) => ({
 const imageRoot =
   "https://raw.githubusercontent.com/PokeAPI/sprites/d7b009d97244ac1454f6ef44ed808ad5b9f8edab/sprites/pokemon";
 
-it("既知の種族名はカタログ名、未登録はID、ID未指定は未知として解決する", () => {
+it("既知の種族名はカタログ名、名称欠損・未登録は名称不明、ID未指定は未知として解決する", () => {
   const species = [
     { id: "rotomwash", nameJa: "ウォッシュロトム" },
     { id: "nameless" },
+    { id: "blank", nameJa: "  " },
   ];
   expect(pokemonName(species, "rotomwash")).toBe("ウォッシュロトム");
-  expect(pokemonName(species, "missing")).toBe("missing");
-  expect(pokemonName(species, "nameless")).toBe("nameless");
+  expect(pokemonName(species, "missing")).toBe("名称不明");
+  expect(pokemonName(species, "nameless")).toBe("名称不明");
+  expect(pokemonName(species, "blank")).toBe("名称不明");
   expect(pokemonName(species, undefined)).toBe("未知のポケモン");
 });
 
@@ -115,6 +117,9 @@ it("フォルム未指定で外部画像を生成しない", () => {
 it("右欄は合成候補・未接続と明示して実統計に見せない", () => {
   const html = renderToStaticMarkup(<OpponentMock />);
   expect(html).toContain("モック・未接続");
-  expect(html).toContain("合成fixture");
+  expect(html).toContain("配置確認用の仮データ");
+  expect(html).toContain("実際の候補・確率ではありません");
+  expect(html).not.toContain("fixture");
+  expect(html).not.toContain("M06/M07");
   expect(html).toContain("使用率・母数・出典は未取得");
 });
