@@ -408,6 +408,74 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
   await workspace.getByText("選出中の計算を表示", { exact: true }).click();
   await expect(workspace.locator(".battle-center")).toBeVisible();
   await workspace.getByText("選出中の計算を表示", { exact: true }).click();
+  type Box = { x: number; y: number; width: number; height: number };
+  const noOverlap = (first: Box, second: Box) => {
+    const horizontal =
+      Math.min(first.x + first.width, second.x + second.width) -
+      Math.max(first.x, second.x);
+    const vertical =
+      Math.min(first.y + first.height, second.y + second.height) -
+      Math.max(first.y, second.y);
+    expect(horizontal > 0.5 && vertical > 0.5).toBe(false);
+  };
+  const verifySelectionLayout = async (width: number) => {
+    await page.setViewportSize({ width, height: 1000 });
+    const center = workspace.locator(".battle-center");
+    const selection = workspace.locator(".selection-calculations");
+    const boxes = async () => {
+      const [own, known] = await Promise.all([
+        workspace.locator(".battle-own").boundingBox(),
+        workspace.locator(".battle-known").boundingBox(),
+      ]);
+      if (!own || !known) throw new Error(`選出欄が見つかりません: ${width}px`);
+      return { own, known };
+    };
+    const verifyPartyColumns = (own: Box, known: Box) => {
+      noOverlap(own, known);
+      if (width > 650) {
+        expect(Math.abs(own.y - known.y)).toBeLessThanOrEqual(24);
+        expect(own.x).toBeLessThan(known.x);
+      } else {
+        expect(own.y).toBeLessThan(known.y);
+        expect(Math.abs(own.x - known.x)).toBeLessThanOrEqual(1);
+        expect(Math.abs(own.width - known.width)).toBeLessThanOrEqual(1);
+      }
+    };
+
+    await expect(center).toBeHidden();
+    const closed = await boxes();
+    verifyPartyColumns(closed.own, closed.known);
+
+    await selection.locator("summary").click();
+    await expect(center).toBeVisible();
+    const open = await boxes();
+    const centerBox = await center.boundingBox();
+    if (!centerBox)
+      throw new Error(`選出中の計算欄が見つかりません: ${width}px`);
+    verifyPartyColumns(open.own, open.known);
+    noOverlap(open.own, centerBox);
+    noOverlap(open.known, centerBox);
+    const firstRowBottom = Math.max(
+      open.own.y + open.own.height,
+      open.known.y + open.known.height,
+    );
+    expect(centerBox.y).toBeGreaterThanOrEqual(firstRowBottom - 1);
+    if (width > 650) {
+      expect(centerBox.x).toBeLessThanOrEqual(open.own.x + 1);
+      expect(centerBox.x + centerBox.width).toBeGreaterThanOrEqual(
+        open.known.x + open.known.width - 1,
+      );
+    } else {
+      expect(Math.abs(centerBox.x - open.own.x)).toBeLessThanOrEqual(1);
+      expect(Math.abs(centerBox.width - open.own.width)).toBeLessThanOrEqual(1);
+    }
+
+    await selection.locator("summary").click();
+    await expect(center).toBeHidden();
+  };
+  for (const width of [1440, 1050, 650, 390])
+    await verifySelectionLayout(width);
+  await page.setViewportSize({ width: 1440, height: 1000 });
   await ownSelection.selectOption("selected");
   await ownOrder.selectOption("1");
   await page.screenshot({
@@ -901,7 +969,8 @@ function fixture(speciesId = raw.speciesId) {
 test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・終了する", async ({
   page,
 }) => {
-  const { battle, individual } = fixture("rotomwash");
+  const speciesId = "tatsugiristretchymega";
+  const { battle, individual } = fixture(speciesId);
   await page.route(
     "https://raw.githubusercontent.com/PokeAPI/sprites/**",
     (route) => route.fulfill({ status: 404 }),
@@ -954,6 +1023,19 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
     ).toBeVisible();
   };
   await open();
+  await expect(workspace).toContainText(
+    "端末の保存内容を復元しました。記録された版のカタログを取得・検証できません。",
+  );
+  const sendOut = workspace
+    .getByRole("region", { name: "自分の6枠", exact: true })
+    .getByRole("button", { name: /を場に出す/ });
+  await sendOut.focus();
+  await page.keyboard.press("Enter");
+  const field = workspace.getByRole("region", {
+    name: "実際の場",
+    exact: true,
+  });
+  await expect(field).toContainText(speciesId);
   const measureColumns = async () => {
     const box = async (selector: string) => {
       const value = await workspace.locator(selector).boundingBox();
@@ -971,8 +1053,110 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
   const frame = workspace.locator(".battle-own .pokemon-frame").first();
   await frame.scrollIntoViewIfNeeded();
   await expect(frame).toContainText("画像を表示できません");
-  await expect(frame).toContainText("rotomwash");
+  await expect(frame).toContainText(speciesId);
   await expect(frame.locator(".pokemon-placeholder")).toBeVisible();
+  type ColumnBoxes = Awaited<ReturnType<typeof measureColumns>>;
+  const verifyNameControlSeparation = async () => {
+    const overlaps = await workspace
+      .locator(".battle-columns > section")
+      .evaluateAll((sections) =>
+        sections.flatMap((section) => {
+          const names = Array.from(
+            section.querySelectorAll(
+              ".pokemon-frame > span:not(.pokemon-placeholder)",
+            ),
+          );
+          const controls = Array.from(
+            section.querySelectorAll("button, input, select, textarea"),
+          );
+          return names.flatMap((name) => {
+            const nameRect = name.getBoundingClientRect();
+            if (!nameRect.width || !nameRect.height) return [];
+            return controls.flatMap((control) => {
+              const controlRect = control.getBoundingClientRect();
+              if (!controlRect.width || !controlRect.height) return [];
+              const horizontal =
+                Math.min(nameRect.right, controlRect.right) -
+                Math.max(nameRect.left, controlRect.left);
+              const vertical =
+                Math.min(nameRect.bottom, controlRect.bottom) -
+                Math.max(nameRect.top, controlRect.top);
+              return horizontal > 0.5 && vertical > 0.5
+                ? [
+                    `${name.textContent?.trim()}: ${
+                      control.getAttribute("aria-label") ??
+                      control.textContent?.trim() ??
+                      control.tagName
+                    }`,
+                  ]
+                : [];
+            });
+          });
+        }),
+      );
+    expect(overlaps).toEqual([]);
+  };
+  const verifyColumnsFit = async (width: number, layout: ColumnBoxes) => {
+    const boxes = Object.values(layout);
+    for (const [index, first] of boxes.entries()) {
+      expect(first.x).toBeGreaterThanOrEqual(0);
+      expect(first.x + first.width).toBeLessThanOrEqual(width);
+      for (const second of boxes.slice(index + 1)) {
+        const horizontal =
+          Math.min(first.x + first.width, second.x + second.width) -
+          Math.max(first.x, second.x);
+        const vertical =
+          Math.min(first.y + first.height, second.y + second.height) -
+          Math.max(first.y, second.y);
+        expect(horizontal > 0.5 && vertical > 0.5).toBe(false);
+      }
+    }
+    expect(
+      await workspace
+        .locator(".battle-columns > section")
+        .evaluateAll((sections) =>
+          sections.every(
+            (section) => section.scrollWidth <= section.clientWidth + 1,
+          ),
+        ),
+    ).toBe(true);
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(width);
+    const fieldName = workspace.locator(
+      ".battle-side-own .pokemon-frame > span:not(.pokemon-placeholder)",
+    );
+    await expect(fieldName).toBeVisible();
+    await expect(fieldName).toContainText(speciesId);
+    await verifyNameControlSeparation();
+  };
+  const verifySingleColumn = (layout: ColumnBoxes) => {
+    expect(layout.own.y).toBeLessThan(layout.center.y);
+    expect(layout.center.y).toBeLessThan(layout.mock.y);
+    expect(layout.mock.y).toBeLessThan(layout.known.y);
+    for (const box of Object.values(layout)) {
+      expect(Math.abs(box.x - layout.own.x)).toBeLessThanOrEqual(1);
+      expect(Math.abs(box.width - layout.own.width)).toBeLessThanOrEqual(1);
+    }
+  };
+  const verifyThreeColumns = (layout: ColumnBoxes) => {
+    expect(layout.own.x).toBeLessThan(layout.center.x);
+    expect(layout.center.x).toBeLessThan(layout.mock.x);
+    const firstRow = [layout.own, layout.center, layout.mock];
+    expect(
+      Math.max(...firstRow.map((box) => box.y)) -
+        Math.min(...firstRow.map((box) => box.y)),
+    ).toBeLessThanOrEqual(24);
+    expect(layout.known.y).toBeGreaterThanOrEqual(
+      Math.max(...firstRow.map((box) => box.y + box.height)) - 24,
+    );
+    const start = layout.own.x;
+    const end = layout.center.x + layout.center.width;
+    expect(Math.abs(layout.known.x - start)).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs(layout.known.x + layout.known.width - end),
+    ).toBeLessThanOrEqual(1);
+  };
   await page.setViewportSize({ width: 1440, height: 1000 });
   const columns = workspace.locator(".battle-columns");
   expect(
@@ -987,42 +1171,37 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
       ),
   ).toEqual(["battle-own", "battle-center", "battle-mock", "battle-known"]);
   const desktop = await measureColumns();
-  expect(desktop.own.x).toBeLessThan(desktop.center.x);
-  expect(desktop.center.x).toBeLessThan(desktop.mock.x);
-  const topY = [desktop.own.y, desktop.center.y, desktop.mock.y];
-  expect(Math.max(...topY) - Math.min(...topY)).toBeLessThanOrEqual(24);
-  expect(desktop.known.y).toBeGreaterThanOrEqual(
-    Math.max(
-      desktop.own.y + desktop.own.height,
-      desktop.center.y + desktop.center.height,
-      desktop.mock.y + desktop.mock.height,
-    ) - 24,
-  );
+  verifyThreeColumns(desktop);
   const navigation = workspace.getByRole("navigation", {
     name: "対戦編集の領域へ移動",
   });
-  const verifyNavigation = async (items: [string, string][]) => {
-    const links = navigation.getByRole("link");
-    await expect(links).toHaveText(items.map(([, label]) => label));
-    await links.first().focus();
-    for (const [, label] of items.slice(1)) {
-      await page.keyboard.press("Tab");
-      await expect(
-        navigation.getByRole("link", { name: label, exact: true }),
-      ).toBeFocused();
-    }
-    for (const [area, label] of items) {
-      await navigation.getByRole("link", { name: label, exact: true }).focus();
-      await page.keyboard.press("Enter");
-      await expect(workspace.locator(`.battle-${area}`)).toBeFocused();
-    }
-  };
-  const desktopNavigation: [string, string][] = [
+  const navigationItems: [string, string][] = [
     ["own", "自分のパーティ"],
     ["center", "対面・HP・技比較"],
     ["mock", "推定（モック）"],
     ["known", "相手の判明情報"],
   ];
+  const verifyNavigationOrder = async () => {
+    const links = navigation.getByRole("link");
+    await expect(links).toHaveText(navigationItems.map(([, label]) => label));
+  };
+  const verifyNavigation = async () => {
+    const links = navigation.getByRole("link");
+    await verifyNavigationOrder();
+    await links.first().focus();
+    for (const [, label] of navigationItems.slice(1)) {
+      await page.keyboard.press("Tab");
+      await expect(
+        navigation.getByRole("link", { name: label, exact: true }),
+      ).toBeFocused();
+    }
+    for (const [area, label] of navigationItems) {
+      await navigation.getByRole("link", { name: label, exact: true }).focus();
+      await page.keyboard.press("Enter");
+      await expect(workspace.locator(`.battle-${area}`)).toBeFocused();
+    }
+  };
+  await verifyColumnsFit(1440, desktop);
   const ownWidthSlider = workspace.getByRole("slider", {
     name: "手持ちのカラム幅",
     exact: true,
@@ -1057,47 +1236,78 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
       return box ? Math.abs(box.width - beforeResize.own.width) : Infinity;
     })
     .toBeLessThanOrEqual(1);
-  await verifyNavigation(desktopNavigation);
-  expect(
-    await page.evaluate(() => document.documentElement.scrollWidth),
-  ).toBeLessThanOrEqual(1440);
+  await verifyNavigation();
   await page.screenshot({
-    path: test.info().outputPath("task-62-desktop.png"),
-    fullPage: true,
-  });
-  await page.setViewportSize({ width: 390, height: 844 });
-  const narrow = await measureColumns();
-  expect(narrow.own.y).toBeLessThan(narrow.center.y);
-  expect(narrow.center.y).toBeLessThan(narrow.known.y);
-  expect(narrow.known.y).toBeLessThan(narrow.mock.y);
-  await expect(workspace.locator(".pokemon-frame")).toHaveCount(14);
-  await expect(workspace.locator(".battle-mock")).toContainText(
-    "モック・未接続",
-  );
-  const sendOut = workspace
-    .getByRole("region", { name: "自分の6枠", exact: true })
-    .getByRole("button", { name: /を場に出す/ });
-  await sendOut.focus();
-  await page.keyboard.press("Enter");
-  await expect(
-    workspace.getByRole("region", { name: "実際の場", exact: true }),
-  ).toContainText(battle.own[0]?.speciesId ?? "");
-  expect(
-    await page.evaluate(() => document.documentElement.scrollWidth),
-  ).toBeLessThanOrEqual(390);
-  await verifyNavigation([
-    ["own", "自分のパーティ"],
-    ["center", "対面・HP・技比較"],
-    ["known", "相手の判明情報"],
-    ["mock", "推定（モック）"],
-  ]);
-  await page.screenshot({
-    path: test.info().outputPath("task-62-narrow.png"),
+    path: test.info().outputPath("task-63-1440.png"),
     fullPage: true,
   });
   const states = workspace.getByRole("region", {
     name: "実際と仮想の手動状態",
     exact: true,
+  });
+  const retainedHp = states.getByLabel("最大HP", { exact: true });
+  await retainedHp.fill("123");
+  await expect(retainedHp).toBeFocused();
+
+  await page.setViewportSize({ width: 1051, height: 1000 });
+  const aboveMedium = await measureColumns();
+  verifyThreeColumns(aboveMedium);
+  await verifyColumnsFit(1051, aboveMedium);
+  await verifyNavigationOrder();
+  await expect(retainedHp).toBeFocused();
+  await expect(retainedHp).toHaveValue("123");
+
+  await page.setViewportSize({ width: 1050, height: 1000 });
+  const medium = await measureColumns();
+  expect(medium.own.x).toBeLessThan(medium.center.x);
+  expect(Math.abs(medium.own.y - medium.center.y)).toBeLessThanOrEqual(24);
+  const mediumFirstRowBottom = Math.max(
+    medium.own.y + medium.own.height,
+    medium.center.y + medium.center.height,
+  );
+  const mediumStart = medium.own.x;
+  const mediumEnd = medium.center.x + medium.center.width;
+  expect(medium.mock.y).toBeGreaterThanOrEqual(mediumFirstRowBottom);
+  expect(Math.abs(medium.mock.x - mediumStart)).toBeLessThanOrEqual(1);
+  expect(
+    Math.abs(medium.mock.x + medium.mock.width - mediumEnd),
+  ).toBeLessThanOrEqual(1);
+  expect(medium.known.y).toBeGreaterThanOrEqual(
+    medium.mock.y + medium.mock.height,
+  );
+  expect(Math.abs(medium.known.x - mediumStart)).toBeLessThanOrEqual(1);
+  expect(
+    Math.abs(medium.known.x + medium.known.width - mediumEnd),
+  ).toBeLessThanOrEqual(1);
+  await verifyNavigationOrder();
+  await verifyColumnsFit(1050, medium);
+  await expect(retainedHp).toBeFocused();
+  await expect(retainedHp).toHaveValue("123");
+
+  await page.setViewportSize({ width: 650, height: 1000 });
+  const compact = await measureColumns();
+  verifySingleColumn(compact);
+  await verifyNavigationOrder();
+  await verifyColumnsFit(650, compact);
+  await expect(retainedHp).toBeFocused();
+  await expect(retainedHp).toHaveValue("123");
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  const narrow = await measureColumns();
+  verifySingleColumn(narrow);
+  await verifyNavigationOrder();
+  await verifyColumnsFit(390, narrow);
+  await expect(retainedHp).toBeFocused();
+  await expect(retainedHp).toHaveValue("123");
+  await expect(workspace.locator(".pokemon-frame")).toHaveCount(14);
+  await expect(workspace.locator(".battle-mock")).toContainText(
+    "モック・未接続",
+  );
+  await verifyColumnsFit(390, await measureColumns());
+  await verifyNavigation();
+  await page.screenshot({
+    path: test.info().outputPath("task-63-390.png"),
+    fullPage: true,
   });
   await states.getByLabel("最大HP", { exact: true }).fill("100");
   await states.getByLabel("最大HP", { exact: true }).blur();
@@ -1154,7 +1364,7 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
   expect(
     sent.every((value) => !("virtual" in value) && !("undo" in value)),
   ).toBe(true);
-  expect(individual.build).toEqual({ ...raw, speciesId: "rotomwash" });
+  expect(individual.build).toEqual({ ...raw, speciesId });
   await page.reload();
   await open();
   await expect(

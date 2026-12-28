@@ -378,13 +378,6 @@ it("配置と全画像枠を表示し、場のHPを数値とゲージで併記�
       ([, area]) => area,
     ),
   ).toEqual(["own", "center", "mock", "known"]);
-  expect(html).toContain(
-    ".battle-columns { color: #172b40; align-items: start; }",
-  );
-  expect(html).toContain(".battle-mock { grid-column: 3; grid-row: 1; }");
-  expect(html).toContain(
-    ".battle-own { order: 0; } .battle-center { order: 1; } .battle-known { order: 2; } .battle-mock { order: 3; }",
-  );
   expect(html.match(/class="pokemon-frame"/g)).toHaveLength(14);
   expect(html).toContain("75 / 200");
   expect(html).toContain('aria-label="自分の現在HP" value="75" max="200"');
@@ -407,7 +400,51 @@ it("配置と全画像枠を表示し、場のHPを数値とゲージで併記�
   ).toHaveLength(2);
 });
 
-it("1000px以下では領域ナビを判明情報から推定の順に表示する", () => {
+it("1051px以上は3列、651〜1050pxは2列、650px以下は1列へ折り返し、かつての1000px以下の並べ替えを行わない", () => {
+  const editor = initial();
+  editor.battle = activateBattle(editor.battle);
+  const html = renderToStaticMarkup(
+    <BattleEditorView editor={editor} change={() => {}} species={[]} />,
+  );
+  expect(html).toContain(".battle-own { grid-column: 1; grid-row: 1; }");
+  expect(html).toContain(".battle-center { grid-column: 2; grid-row: 1; }");
+  expect(html).toContain(".battle-mock { grid-column: 3; grid-row: 1; }");
+  expect(html).toContain(".battle-known { grid-column: 1 / 3; grid-row: 2;");
+  expect(html).toContain("@media (max-width: 1050px)");
+  expect(html).toContain(
+    ".battle-columns { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }",
+  );
+  expect(html).toContain(".battle-mock { grid-column: 1 / 3; grid-row: 2; }");
+  expect(html).toContain(".battle-known { grid-column: 1 / 3; grid-row: 3; }");
+  expect(html).toContain("@media (max-width: 650px)");
+  expect(html).toContain(
+    ".battle-columns { grid-template-columns: minmax(0, 1fr) !important; }",
+  );
+  expect(html).toContain(".battle-center { grid-column: 1; grid-row: 2; }");
+  expect(html).toContain(".battle-mock { grid-column: 1; grid-row: 3; }");
+  expect(html).toContain(".battle-known { grid-column: 1; grid-row: 4; }");
+  expect(html).not.toMatch(
+    /\.battle-(?:own|center|known|mock)\s*\{[^}]*\border\s*:/,
+  );
+  expect(html).not.toMatch(/@media[^{]*max-width:\s*1000px/);
+  const preparing = renderToStaticMarkup(
+    <BattleEditorView editor={initial()} change={() => {}} species={[]} />,
+  );
+  expect(preparing).toContain(
+    '[data-phase="preparing"] .battle-known { grid-column: 2; grid-row: 1; }',
+  );
+  expect(preparing).toContain(
+    "display: block; grid-column: 1 / -1; grid-row: 2;",
+  );
+  expect(preparing).toContain(
+    '[data-phase="preparing"] .battle-known { grid-column: 1; grid-row: 2; }',
+  );
+  expect(preparing).toContain(
+    '[data-phase="preparing"]:has(.selection-calculations[open]) .battle-center { grid-row: 3; }',
+  );
+});
+
+it("1000px以下でも領域ナビの表示順を手持ち、場・技、推定、判明情報の順に保つ", () => {
   const editor = initial();
   editor.battle = activateBattle(editor.battle);
   vi.stubGlobal("window", {
@@ -421,7 +458,7 @@ it("1000px以下では領域ナビを判明情報から推定の順に表示す�
       [...html.matchAll(/href="#state-test-(own|center|mock|known)"/g)].map(
         ([, area]) => area,
       ),
-    ).toEqual(["own", "center", "known", "mock"]);
+    ).toEqual(["own", "center", "mock", "known"]);
   } finally {
     vi.unstubAllGlobals();
   }
