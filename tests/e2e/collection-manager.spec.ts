@@ -645,6 +645,17 @@ test("パーティの合法性と開始時コピーを確認し、編集・参�
   const verify = review.getByRole("button", {
     name: "合法性を検査して開始時コピーを作る",
   });
+  await view
+    .getByRole("combobox", { name: "ルール", exact: true })
+    .selectOption("");
+  await verify.click();
+  await expect(review).toContainText("ルール未指定（合法性制約なし）");
+  await expect(review.locator("pre")).toHaveCount(0);
+  await view.getByLabel("ルールを検索", { exact: true }).fill("");
+  await view.getByLabel("ルールを検索", { exact: true }).blur();
+  await view
+    .getByRole("combobox", { name: "ルール", exact: true })
+    .selectOption("synthetic");
   await verify.click();
   await expect(review.locator("pre")).toContainText(catalog.dataVersion);
   await view
@@ -653,6 +664,9 @@ test("パーティの合法性と開始時コピーを確認し、編集・参�
   await expect(review.locator("pre")).toHaveCount(0);
   await verify.click();
   await expect(review).toContainText("Duplicate individual");
+  await expect(review).toContainText(
+    "ルール違反だけでは保存・同期を制限しません",
+  );
   await expect(review.locator("pre")).toHaveCount(0);
   await view.getByLabel("枠2 個体ID（空欄で空枠）", { exact: true }).fill("");
   let copied: typeof individual | null = null;
@@ -692,6 +706,21 @@ test("パーティの合法性と開始時コピーを確認し、編集・参�
   await expect(review).toContainText("検査できません");
   await expect(review.locator("pre")).toHaveCount(0);
   await expect(view.getByLabel("名前", { exact: true })).toHaveValue("構築");
+  await view
+    .getByRole("combobox", { name: "ルール", exact: true })
+    .selectOption("");
+  await expect(
+    view.getByRole("combobox", { name: "ルール", exact: true }),
+  ).toHaveValue("");
+  await view.getByRole("button", { name: "端末に保存して同期" }).click();
+  await expect(view).toContainText("端末に保存しました");
+  await view
+    .getByRole("button", { name: "端末の保存内容を表示（オフライン可）" })
+    .click();
+  const local = view.locator("details");
+  await expect(local).toContainText("ルール: 未選択");
+  await local.locator("summary").click();
+  await expect(local.getByLabel("rulesetId", { exact: true })).toHaveValue("");
 });
 
 test("保存済みボックスの編集を端末保存し、リース競合の比較・再送・ログアウトを扱う", async ({

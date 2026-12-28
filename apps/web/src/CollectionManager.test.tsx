@@ -13,6 +13,8 @@ import {
   copyPartyMember,
   movePartySlot,
   newCollection,
+  partyRulesetForInput,
+  partyRulesetFromInput,
 } from "./CollectionManager";
 
 it("パーティの選択枠だけを独立した個体へ差し替え、端末保存完了前には参照を変更しない", async () => {
@@ -454,6 +456,41 @@ it("パーティのルール検索は版・空枠・未知の既存ルールを�
   expect(html).toContain("試験ルール");
   expect(html).toContain("不明・選択対象外: unknown");
   expect(html.match(/個体ID/g)).toHaveLength(6);
+  expect(value).toEqual(original);
+});
+
+it("パーティの未選択ルールを空の入力と保存用の値で往復し、元データを変更しない", () => {
+  expect(partyRulesetForInput("未選択")).toBe("");
+  expect(partyRulesetForInput("synthetic")).toBe("synthetic");
+  expect(partyRulesetFromInput("")).toBe("未選択");
+  expect(partyRulesetFromInput("synthetic")).toBe("synthetic");
+  const value = collectionResourceSchema.parse({
+    schemaVersion: 1,
+    revision: 0,
+    id: crypto.randomUUID(),
+    kind: "party",
+    name: "構築",
+    rulesetId: partyRulesetFromInput(""),
+    dataVersion: "v1",
+    engineVersion: "m02-v2",
+    slots: [null, null, null, null, null, null],
+  });
+  const original = structuredClone(value);
+  const html = renderToStaticMarkup(
+    createElement(CollectionFields, {
+      value,
+      change: () => {},
+      catalog: {
+        species: [],
+        abilities: [],
+        items: [],
+        moves: [],
+        rulesets: [{ id: "synthetic", nameJa: "試験ルール" }],
+      },
+    }),
+  );
+  expect(html).toContain('<option value="" selected="">未選択</option>');
+  expect(html).not.toContain("不明・選択対象外: 未選択");
   expect(value).toEqual(original);
 });
 

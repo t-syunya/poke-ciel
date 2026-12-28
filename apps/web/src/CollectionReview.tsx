@@ -91,7 +91,12 @@ export function CollectionReview({
             </details>
           ) : (
             <output>
-              合法性: {report.legality.status}{" "}
+              合法性:{" "}
+              {report.legality.status === "unrestricted"
+                ? "ルール未指定（合法性制約なし）"
+                : report.legality.status}{" "}
+              {report.legality.status === "illegal" &&
+                "ルール違反だけでは保存・同期を制限しません。"}
               {report.legality.reasons.join(" / ")}
             </output>
           )}

@@ -116,7 +116,7 @@ describe("個体とパーティの独立した編集", () => {
       "changed" as (typeof individual.build.moves)[number],
     );
     expect(individual.build.moves).toEqual(["synthetic"]);
-    for (const status of ["illegal", "unsupported"]) {
+    for (const status of ["illegal", "unsupported", "unrestricted"]) {
       expect(
         captureParty(party, [individual], versions, () => ({
           status,

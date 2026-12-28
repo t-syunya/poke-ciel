@@ -145,6 +145,40 @@ describe("Champions stats", () => {
       "unsupported",
     );
   });
+  it("distinguishes unrestricted validation from rule-specific checks", () => {
+    const unconstrained = {
+      ...build,
+      speciesId: "missing",
+      itemId: "missing",
+      abilityId: "missing",
+      natureId: "missing",
+      level: 1,
+      moves: ["missing", "missing"],
+      statPoints: { hp: 32, atk: 32, def: 3, spa: 0, spd: 0, spe: 0 },
+    };
+    for (const rulesetId of ["", "未選択"]) {
+      expect(validatePokemon(master, rulesetId, unconstrained)).toEqual({
+        status: "unrestricted",
+        reasons: [],
+      });
+      expect(calculateStats(master, rulesetId, build).status).toBe(
+        "unsupported",
+      );
+      expect(
+        validatePokemon(master, rulesetId, { ...build, statPoints: null }),
+      ).toEqual({ status: "illegal", reasons: ["Stat points"] });
+      expect(
+        validatePokemon(master, rulesetId, { ...build, level: 0 }),
+      ).toEqual({ status: "illegal", reasons: ["Invalid domain build"] });
+    }
+    expect(validatePokemon(master, "unknown", build)).toEqual({
+      status: "unsupported",
+      reasons: ["Unknown or unsupported ruleset"],
+    });
+    expect(validatePokemon(master, "test", unconstrained).status).toBe(
+      "illegal",
+    );
+  });
 });
 
 // DaWoblefet and Nails' Champions Grass Knot trial (April 2026).
