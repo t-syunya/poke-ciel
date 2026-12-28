@@ -108,6 +108,18 @@ const reasonLabels: Record<string, string> = {
   "Species clause": "同じ種族が重複しています",
   "Item clause": "同じ持ち物が重複しています",
   "Form cycle": "フォルムの変身元が循環しています",
+  "Invalid Pokemon state": "ポケモンの状態が不正です",
+  "Unknown speed state or field": "素早さの状態またはフィールドが不明です",
+  "Unsupported speed ability": "未対応の素早さ特性です",
+  "Unsupported speed item": "未対応の素早さ持ち物です",
+  "Positive, consistent exact target HP required":
+    "防御側のHPが正確かつ整合している必要があります",
+  "KO convolution work limit exceeded": "撃破率の計算上限を超えました",
+  "All selected attacks must be supported":
+    "選択したすべての攻撃を計算できる必要があります",
+  "Same target HP required": "同じ相手のHPが必要です",
+  "Aggregate work limit exceeded": "合算の計算上限を超えました",
+  "Inconsistent candidate HP": "候補のHPが整合しません",
 };
 
 const detailLabels: Record<string, string> = {
@@ -230,7 +242,7 @@ export function presentationReason(reason: string): string {
   if (exact) return exact;
   return (
     normalized
-      .split(/\s*;\s*/)
+      .split(/\s*;\s*|\s+\/\s+/)
       .filter(Boolean)
       .map((part) => labelFrom(reasonLabels, part) ?? "未対応の計算条件")
       .join(" / ") || "未対応の計算条件"

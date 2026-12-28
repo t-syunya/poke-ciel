@@ -11,16 +11,21 @@ export function catalogChoices(entries: NamedEntry[], query: string) {
   if (!query.trim()) return entries;
   // Use M01's kana/width normalization and dictionary aliases. Include IDs for
   // diagnostics and synthetic catalogs; filtering never changes the selection.
-  return search(
+  const byId = new Map(entries.map((entry) => [entry.id, entry]));
+  const matches = search(
     {
       species: entries.map((entry) => ({
-        ...entry,
-        nameJa: entry.nameJa ?? entry.id,
+        id: entry.id,
+        nameJa: entry.nameJa ?? "",
         aliases: [...(entry.aliases ?? []), entry.id],
       })),
     },
     query,
   ) as NamedEntry[];
+  return matches.flatMap((entry) => {
+    const original = byId.get(entry.id);
+    return original ? [original] : [];
+  });
 }
 
 export function CatalogChoice({
