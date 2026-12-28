@@ -162,6 +162,7 @@ test("本人一覧を開始日時の両端と全条件で検索し詳細・空�
 });
 
 test("履歴の当時版と最新版を独立した仮想下書きで比較する", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
   const recorded = catalogAt("m04-old");
   const latest = catalogAt("m04-new");
   const battle = historyBattle(recorded.dataVersion);
@@ -217,6 +218,43 @@ test("履歴の当時版と最新版を独立した仮想下書きで比較す�
   });
   await expect(recordedView).toContainText("データ版 m04-old / エンジン");
   await expect(latestView).toContainText("データ版 m04-new / エンジン");
+  const recordedBox = await recordedView.boundingBox();
+  const latestBox = await latestView.boundingBox();
+  if (!recordedBox || !latestBox) throw new Error("Missing comparison view");
+  expect(recordedBox.x + recordedBox.width).toBeLessThanOrEqual(
+    latestBox.x + 1,
+  );
+  expect(Math.abs(recordedBox.y - latestBox.y)).toBeLessThanOrEqual(2);
+  for (const view of [recordedView, latestView]) {
+    const boxes = await view
+      .locator(".free-calculation-layout > .free-calculation-panel")
+      .evaluateAll((panels) =>
+        panels.map((panel) => {
+          const box = panel.getBoundingClientRect();
+          return {
+            x: box.x,
+            y: box.y,
+            width: box.width,
+            height: box.height,
+          };
+        }),
+      );
+    expect(boxes).toHaveLength(4);
+    const first = boxes[0];
+    if (!first) throw new Error("Missing calculation panel");
+    for (const box of boxes) {
+      expect(Math.abs(box.x - first.x)).toBeLessThanOrEqual(1);
+      expect(Math.abs(box.width - first.width)).toBeLessThanOrEqual(1);
+    }
+    for (let index = 1; index < boxes.length; index++) {
+      const previous = boxes[index - 1];
+      const current = boxes[index];
+      if (!previous || !current) throw new Error("Missing calculation panel");
+      expect(current.y).toBeGreaterThanOrEqual(
+        previous.y + previous.height - 1,
+      );
+    }
+  }
   for (const view of [recordedView, latestView]) {
     await expect(view).toContainText(
       "計算用の仮定（履歴の判明情報ではありません）",
@@ -289,6 +327,12 @@ test("履歴の当時版と最新版を独立した仮想下書きで比較す�
     .getByRole("group", { name: "攻撃側", exact: true })
     .getByLabel("攻撃ランク", { exact: true });
   await recordedAttackRank.fill("2");
+  await expect(
+    recordedView.getByRole("region", {
+      name: "通常（命中時）",
+      exact: true,
+    }),
+  ).toContainText("ダメージ");
   await expect(
     recordedView
       .getByRole("group", { name: "攻撃側", exact: true })

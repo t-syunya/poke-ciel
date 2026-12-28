@@ -462,14 +462,6 @@ export function BattleSummary({
   );
 }
 
-function matchesNarrowBattleLayout() {
-  return (
-    typeof window !== "undefined" &&
-    typeof window.matchMedia === "function" &&
-    window.matchMedia("(max-width: 1000px)").matches
-  );
-}
-
 function BattleRegionNavigation({
   battle,
   workspaceId,
@@ -477,19 +469,6 @@ function BattleRegionNavigation({
   battle: Battle;
   workspaceId: string;
 }) {
-  const [narrow, setNarrow] = useState(matchesNarrowBattleLayout());
-  useEffect(() => {
-    if (
-      typeof window === "undefined" ||
-      typeof window.matchMedia !== "function"
-    )
-      return;
-    const media = window.matchMedia("(max-width: 1000px)");
-    const sync = () => setNarrow(media.matches);
-    sync();
-    media.addEventListener("change", sync);
-    return () => media.removeEventListener("change", sync);
-  }, []);
   const regions = [
     ["own", "自分のパーティ"],
     ["center", "対面・HP・技比較"],
@@ -499,9 +478,7 @@ function BattleRegionNavigation({
   const ordered =
     battle.status === "preparing"
       ? regions.filter(([area]) => area === "own" || area === "known")
-      : narrow
-        ? [regions[0], regions[1], regions[3], regions[2]]
-        : regions;
+      : regions;
   return (
     <nav className="battle-navigation" aria-label="対戦編集の領域へ移動">
       {ordered.map(([area, label]) => (
@@ -778,9 +755,10 @@ export function BattleEditorView({
         [data-phase="preparing"]:has(.selection-calculations[open]) .battle-center {
           display: block; grid-column: 1 / -1; grid-row: 2;
         }
-        @media (max-width: 800px) {
+        @media (max-width: 650px) {
           [data-phase="preparing"] .battle-columns { grid-template-columns: minmax(0, 1fr) !important; }
-          [data-phase="preparing"] .battle-known { grid-column: 1; }
+          [data-phase="preparing"] .battle-known { grid-column: 1; grid-row: 2; }
+          [data-phase="preparing"]:has(.selection-calculations[open]) .battle-center { grid-row: 3; }
         }
       `}</style>
       <h2>

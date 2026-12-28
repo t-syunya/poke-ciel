@@ -38,10 +38,17 @@ export const workspaceStyles = `
 .battle-mock-badge { display: inline-block; border: 1px solid #8a7138; background: #fff2ce; color: #60480e; border-radius: 6px; padding: 4px 8px; }
 .battle-mock p, .battle-mock li { line-height: 1.6; }
 .battle-mock h3:not(:first-child) { border-top: 1px solid #bdcddd; padding-top: 16px; margin-top: 20px; }
-@media (max-width: 1000px) {
-.battle-columns { display: flex !important; flex-direction: column; }
-.battle-columns > section { box-sizing: border-box; width: 100%; }
-.battle-own { order: 0; } .battle-center { order: 1; } .battle-known { order: 2; } .battle-mock { order: 3; }
+@media (max-width: 1050px) {
+.battle-columns { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
+.battle-mock { grid-column: 1 / 3; grid-row: 2; }
+.battle-known { grid-column: 1 / 3; grid-row: 3; }
+}
+@media (max-width: 650px) {
+.battle-columns { grid-template-columns: minmax(0, 1fr) !important; }
+.battle-own { grid-column: 1; grid-row: 1; }
+.battle-center { grid-column: 1; grid-row: 2; }
+.battle-mock { grid-column: 1; grid-row: 3; }
+.battle-known { grid-column: 1; grid-row: 4; }
 }
 @media (max-width: 540px) { .battle-comparisons, .battle-field { grid-template-columns: minmax(0, 1fr); } }
 `;
