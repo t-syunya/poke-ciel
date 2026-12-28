@@ -131,6 +131,7 @@ export async function copyPartyMember(
 
 export type CollectionSpeciesEntry = NamedEntry & {
   abilities?: string[];
+  learnset?: string[];
 };
 
 export type CollectionCatalog = {
@@ -138,7 +139,7 @@ export type CollectionCatalog = {
   abilities: NamedEntry[];
   items: NamedEntry[];
   moves: NamedEntry[];
-  rulesets: NamedEntry[];
+  rulesets: (NamedEntry & { species?: string[] })[];
 };
 
 function abilityChoicesForSpecies(
@@ -153,6 +154,48 @@ function abilityChoicesForSpecies(
     ...catalog.abilities.filter(({ id }) => preferred.includes(id)),
     ...catalog.abilities.filter(({ id }) => !preferred.includes(id)),
   ];
+}
+
+function moveChoicesForIndividual(
+  speciesId: string,
+  catalog: CollectionCatalog | undefined,
+  rulesetId: string | undefined,
+): { entries: NamedEntry[]; reason?: string } {
+  if (rulesetId === undefined || rulesetId === "" || rulesetId === "未選択")
+    return { entries: catalog?.moves ?? [] };
+  if (!catalog)
+    return {
+      entries: [],
+      reason: "指定ルールのデータがありません。技候補は表示できません。",
+    };
+  const rule = catalog.rulesets.find(({ id }) => id === rulesetId);
+  if (!rule)
+    return {
+      entries: [],
+      reason: "指定ルールのデータがありません。技候補は表示できません。",
+    };
+  if (!rule.species?.includes(speciesId))
+    return {
+      entries: [],
+      reason:
+        "選択した種族・フォルムは指定ルールの対象外です。技候補は表示できません。",
+    };
+  const learnset = catalog.species.find(({ id }) => id === speciesId)?.learnset;
+  if (!learnset?.length)
+    return {
+      entries: [],
+      reason:
+        "選択した種族・フォルムには習得技データがありません。技候補は表示できません。",
+    };
+  const learned = new Set(learnset);
+  const entries = catalog.moves.filter(({ id }) => learned.has(id));
+  if (!entries.length)
+    return {
+      entries: [],
+      reason:
+        "指定ルールで絞り込んだ技候補がありません。技候補は表示できません。",
+    };
+  return { entries };
 }
 
 export function changeSpecies(
@@ -173,6 +216,7 @@ export function CollectionFields({
   value,
   change,
   catalog,
+  rulesetId,
   copyMember,
   showInputGuide = true,
   speciesSearchOnly = false,
@@ -180,6 +224,7 @@ export function CollectionFields({
   value: CollectionResource;
   change: (value: CollectionResource) => void;
   catalog?: CollectionCatalog | undefined;
+  rulesetId?: string | undefined;
   copyMember?: ((slot: number) => void) | undefined;
   showInputGuide?: boolean | undefined;
   speciesSearchOnly?: boolean;
@@ -189,6 +234,14 @@ export function CollectionFields({
     value.kind === "individual" && catalog
       ? abilityChoicesForSpecies(value.build.speciesId, catalog)
       : [];
+  const moveChoices =
+    value.kind === "individual"
+      ? moveChoicesForIndividual(value.build.speciesId, catalog, rulesetId)
+      : { entries: catalog?.moves ?? [] };
+  const unknownMoveLabel = (moveId: string) => {
+    const name = catalog?.moves.find(({ id }) => id === moveId)?.nameJa?.trim();
+    return name ? `${name}（選択対象外）` : "名称不明";
+  };
   const partyRulesets =
     catalog?.rulesets.map((rule, index) => ({
       ...rule,
@@ -388,16 +441,19 @@ export function CollectionFields({
               />
             </label>
           ))}
+        {moveChoices.reason && <p>{moveChoices.reason}</p>}
         {[0, 1, 2, 3].map((slot) =>
           catalog ? (
             <CatalogChoice
               key={slot}
               label={`技${slot + 1}`}
-              entries={catalog.moves}
+              entries={moveChoices.entries}
               value={value.build.moves[slot] ?? ""}
               empty="空枠"
               missingNameLabel="名称不明"
-              unknownValueLabel="名称不明"
+              unknownValueLabel={unknownMoveLabel(
+                value.build.moves[slot] ?? "",
+              )}
               onChange={(selected) => {
                 const moves = [...value.build.moves];
                 moves[slot] = selected as (typeof moves)[number];
@@ -682,6 +738,7 @@ export function CollectionManager({
               setItems([]);
               setLocalItems([]);
               setCursor(null);
+              setRegistrationRulesetId("");
               setMessage("");
               setError("");
             }}
@@ -757,6 +814,7 @@ export function CollectionManager({
                     if (!active()) return;
                     setDraft(loaded);
                     setCreating(false);
+                    setRegistrationRulesetId("");
                     setSpeciesSearchFirst(false);
                     setValue(structuredClone(loaded.payload));
                     onEditing(true);
@@ -853,6 +911,7 @@ export function CollectionManager({
                   if (!active()) return;
                   setDraft(loaded);
                   setCreating(false);
+                  setRegistrationRulesetId("");
                   setSpeciesSearchFirst(false);
                   setValue(structuredClone(loaded.payload));
                   onEditing(true);
@@ -875,6 +934,7 @@ export function CollectionManager({
                   setDraft({ resourceId: payload.id, revision: 0, payload });
                   setValue(payload);
                   setCreating(true);
+                  setRegistrationRulesetId("");
                   setSpeciesSearchFirst(false);
                   onEditing(true);
                 })
@@ -922,6 +982,7 @@ export function CollectionManager({
                     setDraft(null);
                     setValue(null);
                     setDetailOpen(false);
+                    setRegistrationRulesetId("");
                     setSpeciesSearchFirst(false);
                     setItems([]);
                     setLocalItems([]);
@@ -963,6 +1024,9 @@ export function CollectionManager({
               session={session}
               value={value}
               change={setValue}
+              rulesetId={
+                value.kind === "individual" ? registrationRulesetId : undefined
+              }
               speciesSearchOnly={searchingSpecies && !individualDialogFlow}
               registrationDialog={
                 individualDialogFlow
@@ -1055,7 +1119,16 @@ export function CollectionManager({
             />
             {!individualDialogFlow && !searchingSpecies && (
               <>
-                <CollectionReview session={session} value={value} />
+                {value.kind === "individual" ? (
+                  <CollectionReview
+                    session={session}
+                    value={value}
+                    rulesetId={registrationRulesetId}
+                    onRulesetIdChange={setRegistrationRulesetId}
+                  />
+                ) : (
+                  <CollectionReview session={session} value={value} />
+                )}
                 <button
                   type="button"
                   onClick={() =>
@@ -1103,6 +1176,7 @@ export function CollectionCatalogEditor({
   session,
   value,
   change,
+  rulesetId,
   copyMember,
   speciesSearchOnly = false,
   registrationDialog,
@@ -1110,6 +1184,7 @@ export function CollectionCatalogEditor({
   session: Pick<SyncSession, "loadCatalog">;
   value: CollectionResource;
   change: (value: CollectionResource) => void;
+  rulesetId?: string | undefined;
   copyMember?: ((slot: number) => void) | undefined;
   speciesSearchOnly?: boolean;
   registrationDialog?:
@@ -1245,6 +1320,7 @@ export function CollectionCatalogEditor({
             value={value}
             change={changeSearch}
             catalog={catalog}
+            rulesetId={rulesetId}
             copyMember={copyMember}
             speciesSearchOnly
           />
@@ -1274,6 +1350,7 @@ export function CollectionCatalogEditor({
                 value={value}
                 change={changeDetail}
                 catalog={catalog}
+                rulesetId={rulesetId}
                 copyMember={copyMember}
               />
               {registrationDialog.content}
@@ -1288,6 +1365,7 @@ export function CollectionCatalogEditor({
         value={value}
         change={change}
         catalog={catalog}
+        rulesetId={rulesetId}
         copyMember={copyMember}
         speciesSearchOnly={speciesSearchOnly}
       />

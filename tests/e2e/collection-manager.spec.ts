@@ -1841,7 +1841,7 @@ test("同期済みボックスをオフライン編集して再読込し、保�
 });
 
 for (const rule of ["", "synthetic"]) {
-  test(`種族変更後も特性を保持し、${rule ? "ルール違反の警告中" : "ルール未指定"}に全カタログからの選択を保存できる`, async ({
+  test(`種族変更後も特性を保持し、${rule ? "指定ルールの習得技候補と選択済み技を保持できる" : "ルール未指定の全技候補と選択済み技を保持できる"}`, async ({
     page,
   }) => saveCatalogSelection(page, rule));
 }
@@ -1917,6 +1917,10 @@ async function saveCatalogSelection(page: Page, rule: string) {
     name: "技1",
     exact: true,
   });
+  const otherMoveChoice = dialog.getByRole("combobox", {
+    name: "技2",
+    exact: true,
+  });
   const memo = dialog.getByRole("textbox", { name: "メモ", exact: true });
   await expect(abilityChoice.locator("option")).toHaveText([
     "未選択",
@@ -1934,9 +1938,16 @@ async function saveCatalogSelection(page: Page, rule: string) {
     "試験外技",
     "試験技一",
   ]);
+  await expect(otherMoveChoice.locator("option")).toHaveText([
+    "空枠",
+    "試験技二",
+    "試験外技",
+    "試験技一",
+  ]);
   await abilityChoice.selectOption("roughskin");
   await itemChoice.selectOption("outsideitem");
   await moveChoice.selectOption("outsidemove");
+  await expect(moveChoice.locator("option:checked")).toHaveText("試験外技");
   await memo.fill("未保存の入力");
   await species.selectOption("beta");
   await expect(abilityChoice).toHaveValue("roughskin");
@@ -1962,6 +1973,15 @@ async function saveCatalogSelection(page: Page, rule: string) {
   await expect(review).toContainText("ルール未指定（合法性制約なし）");
   if (rule) {
     await ruleset.fill(rule);
+    await expect(otherMoveChoice.locator("option")).toHaveText([
+      "空枠",
+      "試験技二",
+      "試験技一",
+    ]);
+    await expect(moveChoice).toHaveValue("outsidemove");
+    await expect(moveChoice.locator("option:checked")).toHaveText(
+      "試験外技（選択対象外）",
+    );
     await inspect.click();
     await expect(review).toContainText("合法性: illegal");
     await expect(review).toContainText("Ability unavailable");
@@ -1970,6 +1990,14 @@ async function saveCatalogSelection(page: Page, rule: string) {
     await expect(review).toContainText(
       "ルール違反だけでは保存・同期を制限しません。",
     );
+  } else {
+    await expect(otherMoveChoice.locator("option")).toHaveText([
+      "空枠",
+      "試験技二",
+      "試験外技",
+      "試験技一",
+    ]);
+    await expect(moveChoice.locator("option:checked")).toHaveText("試験外技");
   }
   await expect(abilityChoice).toHaveValue("roughskin");
   await expect(itemChoice).toHaveValue("outsideitem");
@@ -1990,6 +2018,64 @@ async function saveCatalogSelection(page: Page, rule: string) {
       moves: ["outsidemove"],
     });
 }
+
+test("保存済み個体編集で検査ルールとフォルム変更に応じて技候補を更新し、選択値とメモを保持する", async ({
+  page,
+}) => {
+  const extended = abilityCatalog(["pressure"], true);
+  const alpha = extended.master.species.find((entry) => entry.id === "alpha");
+  const form = extended.master.species.find(
+    (entry) => entry.id === "alphaform",
+  );
+  const rule = extended.master.rulesets.find(
+    (entry) => entry.id === "synthetic",
+  );
+  if (!alpha || !form || !rule) throw new Error("fixture entries missing");
+  alpha.moves = ["tackle"];
+  alpha.learnset = ["tackle"];
+  form.moves = ["bodyslam"];
+  form.learnset = ["bodyslam"];
+  rule.species = ["alpha", "alphaform"];
+  extended.sha256 = createHash("sha256")
+    .update(encode(extended.master))
+    .digest("hex");
+
+  const draft = savedIndividualDraft();
+  draft.payload.build.speciesId = "alpha";
+  draft.payload.build.moves = ["tackle"];
+  const view = await openSavedIndividual(
+    page,
+    (route) => route.fulfill({ json: extended }),
+    draft,
+  );
+  const ruleset = view.getByLabel("検査ルールID", { exact: true });
+  const move = view.getByRole("combobox", { name: "技1", exact: true });
+  const memo = view.getByRole("textbox", { name: "メモ", exact: true });
+  await expect(move.locator("option")).toHaveText([
+    "空枠",
+    "試験技二",
+    "試験技一",
+  ]);
+  await ruleset.fill("synthetic");
+  await expect(move.locator("option")).toHaveText(["空枠", "試験技一"]);
+  await memo.fill("未保存メモ");
+  await choose(page, "種族・フォルム", "試験甲・形態");
+  await expect(move.locator("option")).toHaveText([
+    "空枠",
+    "試験技一（選択対象外）",
+    "試験技二",
+  ]);
+  await expect(move).toHaveValue("tackle");
+  await expect(memo).toHaveValue("未保存メモ");
+  await ruleset.fill("");
+  await expect(move.locator("option")).toHaveText([
+    "空枠",
+    "試験技二",
+    "試験技一",
+  ]);
+  await expect(move.locator("option:checked")).toHaveText("試験技一");
+  await expect(memo).toHaveValue("未保存メモ");
+});
 
 test("読込中は種族と特性を固定し、取得後も未保存のメモを保持する", async ({
   page,
