@@ -101,6 +101,58 @@ it("ルール未指定の個体は形式と配分を必須にし、空ルール�
   ).toMatchObject({ legality: { status: "illegal" } });
 });
 
+it("種族外の特性・ルール外の持ち物・未習得の技の組合せを、ルール未指定ではunrestricted、指定ルールでは理由を付けてillegalにする", async () => {
+  const api = session();
+  const master = structuredClone(fixture.master);
+  master.abilities.push({
+    aliases: [],
+    id: "roughskin",
+    nameEvidence: "synthetic TASK-80 test",
+    nameJa: "試験粗皮",
+  });
+  master.items.push({
+    aliases: [],
+    id: "toxicorb",
+    nameEvidence: "synthetic TASK-80 test",
+    nameJa: "試験第二道具",
+  });
+  const move = master.moves[0];
+  if (!move) throw new Error("fixture move missing");
+  master.moves.push({
+    ...move,
+    id: "splash",
+    nameJa: "試験技三",
+  });
+  api.loadCatalog.mockResolvedValue({
+    ...fixture,
+    schemaVersion: 1,
+    status: "fresh",
+    master,
+  });
+  const combined = individualSchema.parse({
+    ...individual,
+    build: {
+      ...individual.build,
+      abilityId: "roughskin",
+      itemId: "toxicorb",
+      moves: ["splash"],
+    },
+  });
+  expect(
+    await reviewCollection(api, combined, { ...selection, rulesetId: "" }),
+  ).toMatchObject({
+    status: "reviewed",
+    legality: { status: "unrestricted", reasons: [] },
+  });
+  expect(await reviewCollection(api, combined, selection)).toMatchObject({
+    status: "reviewed",
+    legality: {
+      status: "illegal",
+      reasons: ["Ability unavailable", "Item unavailable", "Moves unavailable"],
+    },
+  });
+});
+
 it("ルール未選択のパーティはunrestrictedでも開始時コピーを作らない", async () => {
   const api = session();
   const result = await reviewCollection(

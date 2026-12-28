@@ -8,6 +8,17 @@ const entries = [
 ];
 
 describe("M01日本語辞書からの選択", () => {
+  it("候補順を指定した検索では一致した項目の優先順を保つ", () => {
+    const preferred = [...entries]
+      .reverse()
+      .concat([{ id: "other", nameJa: "対象外", aliases: [] }]);
+    expect(catalogChoices(preferred, "てすと", true)).toEqual([
+      entries[1],
+      entries[0],
+    ]);
+    expect(catalogChoices(preferred, "てすと")).toEqual(entries);
+  });
+
   it("かな・半角・別名・IDを検索し、不一致と空検索を扱う", () => {
     expect(catalogChoices(entries, "てすと")).toHaveLength(2);
     expect(catalogChoices(entries, "ﾃｽﾄ二").map((row) => row.id)).toEqual([

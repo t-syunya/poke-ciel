@@ -8,7 +8,6 @@ import {
 import build from "../../../tests/fixtures/domain/build-v1.json";
 import { CatalogChoice } from "./CatalogChoice";
 import {
-  abilityChoicesForSpecies,
   assertOwnStatPoints,
   type CollectionCatalog,
   CollectionFields,
@@ -38,6 +37,7 @@ const catalog: CollectionCatalog = {
 type FieldElement = ReactElement<{
   children?: unknown;
   label?: string;
+  entries?: { id: string; nameJa?: string }[];
   onChange?: (value: string) => void;
 }>;
 
@@ -52,7 +52,7 @@ function descendants(node: unknown): FieldElement[] {
 
 function speciesChange(
   value: Extract<CollectionResource, { kind: "individual" }>,
-  speciesSearchFirst: boolean,
+  speciesId: string,
 ) {
   let changed: CollectionResource | undefined;
   let tree: unknown;
@@ -60,7 +60,6 @@ function speciesChange(
     tree = CollectionFields({
       value,
       catalog,
-      speciesSearchFirst,
       change: (next) => {
         changed = next;
       },
@@ -74,7 +73,7 @@ function speciesChange(
       element.props.label === "種族・フォルム",
   );
   if (!choice) throw new Error("Species choice not rendered");
-  choice.props.onChange?.("");
+  choice.props.onChange?.(speciesId);
   if (!changed || changed.kind !== "individual")
     throw new Error("Species change not emitted");
   return changed;
@@ -439,7 +438,7 @@ it("登録編集に日本語の種族・特性・道具・4技検索を表示し
   expect(value).toEqual(original);
 });
 
-it("種族候補外の既知特性は日本語名と選択対象外を表示し、名称欠損・未知IDを名称不明のまま保持する", () => {
+it("種族外の既知特性も通常候補として表示し、名称欠損と未知IDは名称不明のまま保持する", () => {
   const catalog: CollectionCatalog = {
     species: [{ id: "synthetic", abilities: ["roughskin"] }],
     abilities: [
@@ -470,7 +469,8 @@ it("種族候補外の既知特性は日本語名と選択対象外を表示し�
     }),
   );
   expect(outside).toContain('value="pressure" selected=""');
-  expect(outside).toContain("試験特性（選択対象外）");
+  expect(outside).toContain(">試験特性</option>");
+  expect(outside).not.toContain("選択対象外");
   expect(outside).not.toContain("不明・選択対象外");
   for (const abilityId of ["nameless", "blank"]) {
     const missingName = renderToStaticMarkup(
@@ -481,7 +481,8 @@ it("種族候補外の既知特性は日本語名と選択対象外を表示し�
       }),
     );
     expect(missingName).toContain(`value="${abilityId}" selected=""`);
-    expect(missingName).toContain(">名称不明（選択対象外）</option>");
+    expect(missingName).toContain(">名称不明</option>");
+    expect(missingName).not.toContain("選択対象外");
   }
   const unknown = renderToStaticMarkup(
     createElement(CollectionFields, {
@@ -497,56 +498,75 @@ it("種族候補外の既知特性は日本語名と選択対象外を表示し�
   expect(unknown).not.toContain("不明・選択対象外");
 });
 
-it("選択した種族のabilitiesだけをカタログ順で特性候補として返す", () => {
-  const catalog: Pick<CollectionCatalog, "species" | "abilities"> = {
+it("種族の特性を先頭に並べ、特性・持ち物・技の全候補を残す", () => {
+  const catalog: CollectionCatalog = {
     abilities: [
       { id: "roughskin", nameJa: "試験粗皮" },
       { id: "pressure", nameJa: "試験特性" },
       { id: "sandveil", nameJa: "試験砂隠れ" },
     ],
+    items: [
+      { id: "choiceband", nameJa: "試験道具" },
+      { id: "leftovers", nameJa: "試験残飯" },
+    ],
+    moves: [
+      { id: "tackle", nameJa: "試験技一" },
+      { id: "bodyslam", nameJa: "試験技二" },
+    ],
+    rulesets: [],
     species: [
       { id: "alpha", nameJa: "試験甲", abilities: ["sandveil", "roughskin"] },
-      { id: "empty", nameJa: "候補なし", abilities: [] },
-      { id: "missing", nameJa: "abilitiesなし" },
     ],
   };
-  expect(
-    abilityChoicesForSpecies("alpha", catalog).map(({ id }) => id),
-  ).toEqual(["roughskin", "sandveil"]);
-  for (const id of ["empty", "missing", "unknown", ""])
-    expect(abilityChoicesForSpecies(id, catalog)).toEqual([]);
-  const initial = newCollection("individual", crypto.randomUUID());
-  if (initial.kind !== "individual") throw new Error("individual required");
-  const value = changeSpecies(initial, "empty", catalog);
-  const html = renderToStaticMarkup(
+  const value = collectionResourceSchema.parse({
+    schemaVersion: 1,
+    revision: 0,
+    id: build.id,
+    kind: "individual",
+    build: { ...build, speciesId: "alpha", abilityId: "pressure" },
+    memo: "",
+    boxId: null,
+  });
+  if (value.kind !== "individual") throw new Error("individual required");
+  let tree: unknown;
+  function Fields() {
+    tree = CollectionFields({ value, catalog, change: () => {} });
+    return null;
+  }
+  renderToStaticMarkup(createElement(Fields));
+  const choice = (label: string) => {
+    const found = descendants(tree).find(
+      (element) =>
+        element.type === CatalogChoice && element.props.label === label,
+    );
+    if (!found) throw new Error(`${label} choice not rendered`);
+    return found;
+  };
+  expect(choice("特性").props.entries?.map(({ id }) => id)).toEqual([
+    "roughskin",
+    "sandveil",
+    "pressure",
+  ]);
+  expect(choice("持ち物").props.entries?.map(({ id }) => id)).toEqual([
+    "choiceband",
+    "leftovers",
+  ]);
+  for (const slot of [1, 2, 3, 4])
+    expect(choice(`技${slot}`).props.entries?.map(({ id }) => id)).toEqual([
+      "tackle",
+      "bodyslam",
+    ]);
+  const emptyAbilities = renderToStaticMarkup(
     createElement(CollectionFields, {
       value,
-      catalog: {
-        species: [{ id: "empty", nameJa: "候補なし", abilities: [] }],
-        abilities: [],
-        items: [],
-        moves: [],
-        rulesets: [],
-      },
+      catalog: { ...catalog, abilities: [] },
       change: () => {},
     }),
   );
-  expect(html).toContain("特性候補はありません。");
+  expect(emptyAbilities).toContain("特性候補はありません。");
 });
 
-it("異なる種族へ変更したときだけ有効な特性を保持し、無効または未知の特性を解除する", () => {
-  const catalog: Pick<CollectionCatalog, "species" | "abilities"> = {
-    abilities: [
-      { id: "pressure", nameJa: "試験特性" },
-      { id: "roughskin", nameJa: "試験粗皮" },
-    ],
-    species: [
-      { id: "alpha", nameJa: "試験甲", abilities: ["pressure"] },
-      { id: "beta", nameJa: "試験乙", abilities: ["pressure"] },
-      { id: "gamma", nameJa: "試験丙", abilities: ["roughskin"] },
-      { id: "empty", nameJa: "候補なし", abilities: [] },
-    ],
-  };
+it("種族を変更しても、特性がカタログに既知か未知かにかかわらず解除しない", () => {
   const make = (abilityId: string | null) => {
     const value = collectionResourceSchema.parse({
       schemaVersion: 1,
@@ -562,31 +582,29 @@ it("異なる種族へ変更したときだけ有効な特性を保持し、無�
   };
   const retained = make("pressure");
   const original = structuredClone(retained);
-  expect(changeSpecies(retained, "beta", catalog)).toMatchObject({
-    id: retained.id,
-    memo: "原本",
-    build: { speciesId: "beta", abilityId: "pressure" },
+  expect(changeSpecies(retained, "beta")).toEqual({
+    ...retained,
+    build: { ...retained.build, speciesId: "beta" },
   });
-  expect(changeSpecies(retained, "gamma", catalog).build).toMatchObject({
-    speciesId: "gamma",
-    abilityId: null,
-  });
+  expect(changeSpecies(make("roughskin"), "gamma").build.abilityId).toBe(
+    "roughskin",
+  );
   const unknown = make("futureability");
-  expect(changeSpecies(unknown, "alpha", catalog)).toBe(unknown);
-  expect(changeSpecies(unknown, "beta", catalog).build.abilityId).toBeNull();
-  expect(changeSpecies(make(null), "alpha", catalog).build).toMatchObject({
+  expect(changeSpecies(unknown, "alpha")).toBe(unknown);
+  expect(changeSpecies(unknown, "beta").build.abilityId).toBe("futureability");
+  expect(changeSpecies(make(null), "alpha").build).toMatchObject({
     speciesId: "alpha",
     abilityId: null,
   });
-  expect(changeSpecies(retained, "", catalog).build).toMatchObject({
+  expect(changeSpecies(retained, "").build).toMatchObject({
     speciesId: "",
-    abilityId: null,
+    abilityId: "pressure",
   });
-  expect(changeSpecies(retained, "empty", catalog).build.abilityId).toBeNull();
+  expect(changeSpecies(retained, "empty").build.abilityId).toBe("pressure");
   expect(retained).toEqual(original);
 });
 
-it("新規二段階の種族未選択だけ特性を保持し、既存編集と複製では解除する", () => {
+it("種族を選択解除・変更または複製しても特性を保持する", () => {
   const retained = collectionResourceSchema.parse({
     schemaVersion: 1,
     revision: 2,
@@ -600,12 +618,12 @@ it("新規二段階の種族未選択だけ特性を保持し、既存編集と�
   const copied = copyCollection(retained, crypto.randomUUID());
   if (copied.kind !== "individual") throw new Error("individual required");
   for (const value of [retained, copied])
-    expect(speciesChange(value, false).build).toMatchObject({
+    expect(speciesChange(value, "").build).toMatchObject({
       speciesId: "",
-      abilityId: null,
+      abilityId: "pressure",
     });
-  expect(speciesChange(retained, true).build).toMatchObject({
-    speciesId: "",
+  expect(speciesChange(retained, "beta").build).toMatchObject({
+    speciesId: "beta",
     abilityId: "pressure",
   });
 });
@@ -749,7 +767,7 @@ it("種族が未確定の間は種族検索だけを表示し、確定後は選�
   ])
     expect(searchHtml).not.toContain(label);
 
-  const selected = changeSpecies(draft, "alpha", catalog);
+  const selected = changeSpecies(draft, "alpha");
   const detailHtml = renderToStaticMarkup(
     createElement(CollectionFields, {
       value: selected,
