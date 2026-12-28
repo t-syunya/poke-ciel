@@ -526,7 +526,14 @@ export function CollectionManager({
 
   function showBoxes(item: CollectionDraft, cursor?: string) {
     void perform(async (active) => {
-      const page = await session.listCollection("box", cursor);
+      const page = await session.listCollection(
+        "box",
+        cursor,
+        undefined,
+        () => {
+          if (active()) setDestinations(null);
+        },
+      );
       if (active())
         setDestinations({
           item,
@@ -829,7 +836,17 @@ export function CollectionManager({
             disabled={!!draft}
             onClick={() =>
               void perform(async (active) => {
-                const page = await session.listCollection(kind, cursor);
+                const page = await session.listCollection(
+                  kind,
+                  cursor,
+                  undefined,
+                  () => {
+                    if (active()) {
+                      setItems([]);
+                      setCursor(null);
+                    }
+                  },
+                );
                 if (!active()) return;
                 setItems(page.items);
                 setCursor(page.nextCursor);

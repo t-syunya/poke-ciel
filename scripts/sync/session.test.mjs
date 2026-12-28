@@ -1538,25 +1538,29 @@ test("collection discovery validates pagination without granting edit capabiliti
     name: "Box",
   };
   const item = { resourceId: resource.id, revision: 0, payload: resource };
-  let page = { items: [item], nextCursor: "a+/=" };
+  let page = { items: [item], nextCursor: "v1.a+/=" };
   let requested;
   f.session.request = async (url, options) => {
     requested = url;
-    assert.equal(new Headers(options.headers).has("X-Expected-Owner"), false);
+    assert.equal(
+      new Headers(options.headers).get("X-Expected-Owner"),
+      f.session.owner,
+    );
     assert.equal(options.credentials, "same-origin");
     assert.equal(options.cache, "no-store");
     return Response.json(page);
   };
   const loaded = await f.session.listCollection("box");
   assert.equal(requested, "/api/resources?kind=box");
+  assert.equal("restarted" in loaded, false);
   assert.equal(Object.isFrozen(loaded.items[0].payload), true);
   await assert.rejects(
     () => f.session.saveCollection(loaded.items[0], resource),
     /verified build/,
   );
   page = { items: [], nextCursor: null };
-  assert.deepEqual(await f.session.listCollection("box", "a+/="), page);
-  assert.equal(requested, "/api/resources?kind=box&cursor=a%2B%2F%3D");
+  assert.deepEqual(await f.session.listCollection("box", "v1.a+/="), page);
+  assert.equal(requested, "/api/resources?kind=box&cursor=v1.a%2B%2F%3D");
   for (const invalid of [
     { items: [item, item], nextCursor: null },
     { items: [{ ...item, revision: 1 }], nextCursor: null },
@@ -1569,9 +1573,9 @@ test("collection discovery validates pagination without granting edit capabiliti
     page = invalid;
     await assert.rejects(() => f.session.listCollection("box"));
   }
-  page = { items: [], nextCursor: "same" };
+  page = { items: [], nextCursor: "v1.same" };
   await assert.rejects(
-    () => f.session.listCollection("box", "same"),
+    () => f.session.listCollection("box", "v1.same"),
     /invalid collection page/,
   );
   for (const kind of [null, "build", "unknown"])
@@ -1581,6 +1585,200 @@ test("collection discovery validates pagination without granting edit capabiliti
       () => f.session.listCollection("box", cursor),
       /invalid cursor/,
     );
+});
+
+function boxPage(nextCursor = null) {
+  const resource = {
+    schemaVersion: 1,
+    revision: 0,
+    id: payload.id,
+    kind: "box",
+    name: "Box",
+  };
+  const item = { resourceId: resource.id, revision: 0, payload: resource };
+  return { items: [item], nextCursor };
+}
+
+test("先頭の再取得に失敗しても旧一覧の破棄を通知する", async () => {
+  for (const cursor of ["legacy", "v1.old"]) {
+    const { session } = fixture();
+    await session.tick();
+    let cleared = false;
+    session.request = async (path) => {
+      if (path.includes("cursor=")) return new Response(null, { status: 400 });
+      assert.equal(cleared, true);
+      if (cursor === "legacy") throw new Error("offline");
+      return new Response(null, { status: 503 });
+    };
+    await assert.rejects(
+      session.listCollection("party", cursor, undefined, () => {
+        cleared = true;
+      }),
+      /offline|collection unavailable/,
+    );
+    assert.equal(cleared, true);
+  }
+});
+
+test("collection discovery restarts legacy and rejected cursors only from the first page", async () => {
+  const page = boxPage("v1.next");
+  const item = page.items[0];
+  const first = "/api/resources?kind=box";
+  const rejected = `${first}&cursor=v1.rejected`;
+  const cases = [
+    {
+      cursor: "legacy-owner-alice",
+      responses: [page],
+      paths: [first],
+    },
+    {
+      cursor: "v1.rejected",
+      responses: [400, page],
+      paths: [rejected, first],
+    },
+    {
+      cursor: null,
+      responses: [400],
+      paths: [first],
+      error: /collection unavailable/,
+    },
+    {
+      cursor: "v1.rejected",
+      responses: [400, 400],
+      paths: [rejected, first],
+      error: /collection unavailable/,
+    },
+    {
+      cursor: "v1.rejected",
+      responses: [400, { items: [item, item], nextCursor: null }],
+      paths: [rejected, first],
+      error: /invalid collection/,
+    },
+    {
+      cursor: "v1.rejected",
+      responses: [400, { ...page, nextCursor: "v1.rejected" }],
+      paths: [rejected, first],
+      error: /invalid collection page/,
+    },
+  ];
+  for (const { cursor, responses, paths, error } of cases) {
+    const f = fixture();
+    await f.session.tick();
+    const requests = [];
+    f.session.request = async (url, options) => {
+      assert.equal(
+        new Headers(options.headers).get("X-Expected-Owner"),
+        f.session.owner,
+      );
+      requests.push(url);
+      const next = responses.shift();
+      return typeof next === "number"
+        ? new Response(null, { status: next })
+        : Response.json(next);
+    };
+    if (error)
+      await assert.rejects(
+        () => f.session.listCollection("box", cursor),
+        error,
+      );
+    else {
+      const result = await f.session.listCollection("box", cursor);
+      assert.deepEqual(result, { ...page, restarted: true });
+      assert.deepEqual(Object.keys(result), [
+        "items",
+        "nextCursor",
+        "restarted",
+      ]);
+      assert.equal(Object.isFrozen(result), true);
+    }
+    assert.deepEqual(requests, paths);
+    if (typeof cursor === "string" && !cursor.startsWith("v1."))
+      assert.equal(
+        requests.some((url) => url.includes(cursor)),
+        false,
+      );
+  }
+});
+
+function historyBattle() {
+  return finishBattle(battleResource(), {
+    outcome: "win",
+    reason: "",
+    tags: [],
+    memo: "",
+    finishedAt: "2026-12-06T01:00:00.000Z",
+  });
+}
+
+function historyPage(payloads, nextCursor = null) {
+  return Response.json({
+    items: payloads.map((payload) => ({
+      resourceId: payload.id,
+      revision: payload.revision,
+      payload,
+    })),
+    nextCursor,
+  });
+}
+
+test("history rebuilds after one restart and rejects duplicates, cycles, and repeated restarts", async () => {
+  const [old, fresh, tail] = Array.from({ length: 3 }, historyBattle);
+  const restarted = (nextCursor, rest = []) => [
+    historyPage([old], "v1.rejected"),
+    400,
+    historyPage([fresh], nextCursor),
+    ...rest,
+  ];
+  const cases = [
+    {
+      responses: [
+        historyPage([old], "v1.first"),
+        historyPage([], "v1.rejected"),
+        400,
+        historyPage([fresh], "v1.first"),
+        historyPage([tail]),
+      ],
+      ids: [fresh.id, tail.id],
+    },
+    {
+      responses: restarted("v1.next", [historyPage([tail])]),
+      ids: [fresh.id, tail.id],
+    },
+    {
+      responses: restarted("v1.duplicate", [historyPage([fresh])]),
+      error: /duplicate history item/,
+    },
+    {
+      responses: restarted("v1.first", [
+        historyPage([tail], "v1.second"),
+        historyPage([], "v1.first"),
+      ]),
+      error: /repeated history cursor/,
+    },
+    {
+      responses: restarted("v1.second", [400]),
+      error: /repeated history restart/,
+    },
+  ];
+  for (const { responses, ids, error } of cases) {
+    const { session } = fixture();
+    await session.tick();
+    session.request = async () => {
+      const next = responses.shift();
+      return typeof next === "number"
+        ? new Response(null, { status: next })
+        : next;
+    };
+    if (error) await assert.rejects(session.searchHistory(), error);
+    else {
+      const result = await session.searchHistory();
+      assert.deepEqual(
+        new Set(result.map((battle) => battle.id)),
+        new Set(ids),
+      );
+    }
+    assert.equal(responses.length, 0);
+  }
 });
 
 test("history rejects broken continuations without changing the source", async () => {
@@ -1620,14 +1818,40 @@ test("history rejects broken continuations without changing the source", async (
       page([missingResult]),
     ],
     [/duplicate history item/, page(items)],
-    [/repeated history cursor/, page([], "second"), page([], "first")],
+    [/repeated history cursor/, page([], "v1.second"), page([], "v1.first")],
   ]) {
-    const pages = [page(items, "first"), ...tail];
+    const pages = [page(items, "v1.first"), ...tail];
     session.request = async () => pages.shift() ?? page([]);
     await assert.rejects(session.searchHistory(), expected);
     assert.equal(pages.length, 0);
   }
   assert.deepEqual(payload, original);
+});
+
+test("中断後の認証失敗は同じ世代の一覧だけを非表示にする", async () => {
+  for (const restart of [false, true]) {
+    for (const changed of [false, true]) {
+      const { session } = fixture();
+      await session.tick();
+      const controller = new AbortController();
+      session.request = async (path) => {
+        if (path.includes("cursor="))
+          return new Response(null, { status: 400 });
+        controller.abort();
+        if (changed) session.generation++;
+        return new Response(null, { status: restart ? 403 : 401 });
+      };
+      await assert.rejects(
+        session.listCollection(
+          "box",
+          restart ? "v1.old" : null,
+          controller.signal,
+        ),
+        changed ? /session changed/ : /abort/i,
+      );
+      assert.equal(Boolean(session.owner), changed);
+    }
+  }
 });
 
 test("history stops on cancellation or logout even when the transport ignores abort", async () => {

@@ -49,7 +49,7 @@ export function createApi(
 ) {
   const app = new Hono();
   let inFlight = 0;
-  const resources = new Resources(db, now);
+  const resources = new Resources(db, now, config.secret);
   const error = (c, status, code, revision) =>
     c.json(
       {
