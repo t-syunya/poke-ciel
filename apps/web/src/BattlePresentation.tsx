@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { Battle } from "../../../packages/domain/src/battle";
+import type { Battle, BattleState } from "../../../packages/domain/src/battle";
 import { hpPresentation } from "./battleHpPresentation";
 import type { NamedEntry } from "./CatalogChoice";
 
@@ -17,14 +17,19 @@ export function PokemonFrame({
   name,
   form,
   use = "icon",
+  hp,
+  hpLabel,
 }: {
   name: string;
   form?: string | undefined;
   use?: ImageUse;
+  hp?: BattleState["pokemon"][number] | undefined;
+  hpLabel?: string | undefined;
 }) {
   const src = pokemonImage(form, use);
   const [failed, setFailed] = useState<string>();
   const available = src && failed !== src;
+  const hpView = hpPresentation(hp);
   return (
     <div className="pokemon-frame">
       {available ? (
@@ -48,6 +53,20 @@ export function PokemonFrame({
           <small>{src ? "画像を表示できません" : " / 画像未提供"}</small>
         )}
       </span>
+      {hpLabel && (
+        <>
+          <p className="battle-hp">HP: {hpView.label}</p>
+          {hpView.value !== null && hpView.maximum ? (
+            <progress
+              aria-label={hpLabel}
+              value={hpView.value}
+              max={hpView.maximum}
+            />
+          ) : (
+            <p>HPゲージ未確認</p>
+          )}
+        </>
+      )}
     </div>
   );
 }
@@ -69,7 +88,6 @@ export function BattlefieldPreview({
         const row = battle.latest?.pokemon.find(
           (row) => row.pokemonId === member?.id,
         );
-        const hp = hpPresentation(row);
         return (
           <div key={side} className={`battle-side battle-side-${side}`}>
             <h4>{side === "own" ? "自分の場" : "相手の場"}</h4>
@@ -77,17 +95,9 @@ export function BattlefieldPreview({
               form={member?.speciesId}
               use="artwork"
               name={pokemonName(species, member?.speciesId)}
+              hp={row}
+              hpLabel={`${side === "own" ? "自分" : "相手"}の現在HP`}
             />
-            <p className="battle-hp">HP: {hp.label}</p>
-            {hp.value !== null && hp.maximum ? (
-              <progress
-                aria-label={`${side === "own" ? "自分" : "相手"}の現在HP`}
-                value={hp.value}
-                max={hp.maximum}
-              />
-            ) : (
-              <p>HPゲージ未確認</p>
-            )}
           </div>
         );
       })}

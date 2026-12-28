@@ -1238,6 +1238,37 @@ test("手持ちと対面の画像を使い分け、対象切替と画像404で�
   );
   battle = setOpponent(battle, 1, targetSpecies[1].id, crypto.randomUUID());
   battle = setOpponent(battle, 2, targetSpecies[2].id, crypto.randomUUID());
+  if (!battle.latest) throw new Error("Missing battle state");
+  const hpBySlot = [
+    {
+      maxHp: 200,
+      currentHp: {
+        kind: "exact" as const,
+        value: 200,
+        full: true,
+        fainted: false,
+      },
+    },
+    {
+      maxHp: 150,
+      currentHp: {
+        kind: "exact" as const,
+        value: 0,
+        full: false,
+        fainted: true,
+      },
+    },
+    { maxHp: 175, currentHp: null },
+  ];
+  for (const [index, hp] of hpBySlot.entries()) {
+    const member = battle.opponent[index];
+    const row = battle.latest.pokemon.find(
+      (entry) => entry.pokemonId === member?.id,
+    );
+    if (!row) throw new Error("Missing opponent state");
+    row.maxHp = hp.maxHp;
+    row.state.currentHp = hp.currentHp;
+  }
   const battleCatalog = structuredClone(catalog);
   const seed = catalog.master.species[0];
   const ruleset = battleCatalog.master.rulesets[0];
@@ -1314,6 +1345,7 @@ test("手持ちと対面の画像を使い分け、対象切替と画像404で�
     name: "相手の6枠",
     exact: true,
   });
+  const opponentCards = opponent.locator(".pokemon-frame");
   const field = workspace.getByRole("region", {
     name: "実際の場",
     exact: true,
@@ -1336,6 +1368,8 @@ test("手持ちと対面の画像を使い分け、対象切替と画像404で�
     "src",
     `${imageRoot}/other/official-artwork/10009.png`,
   );
+  await expect(opponentCards.nth(0)).toContainText("HP: 200 / 200");
+  await expect(opponentField.locator(".battle-hp")).toHaveText("HP: 200 / 200");
   await expect.poll(opponentImageLoaded).toBe(true);
   await opponentField.screenshot({
     path: test.info().outputPath("task-66-opponent-image.png"),
@@ -1352,6 +1386,8 @@ test("手持ちと対面の画像を使い分け、対象切替と画像404で�
   await expect(opponentField.locator('img[src$="/10009.png"]')).toHaveCount(0);
   await expect(opponentField).not.toContainText("試験甲");
   await expect(opponentField).toContainText("試験乙");
+  await expect(opponentCards.nth(1)).toContainText("HP: 0 / 150");
+  await expect(opponentField.locator(".battle-hp")).toHaveText("HP: 0 / 150");
   await expect
     .poll(
       async () => previousImage?.evaluate((node) => node.isConnected) ?? true,
@@ -1373,6 +1409,8 @@ test("手持ちと対面の画像を使い分け、対象切替と画像404で�
   await expect(opponentField.locator(".pokemon-placeholder")).toBeVisible();
   await expect(opponentField).toContainText("試験丙");
   await expect(opponentField).toContainText("画像を表示できません");
+  await expect(opponentCards.nth(2)).toContainText("HP: 不明");
+  await expect(opponentField.locator(".battle-hp")).toHaveText("HP: 不明");
   await opponentField.screenshot({
     path: test.info().outputPath("task-66-opponent-image-missing.png"),
   });
@@ -1729,6 +1767,8 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
   await expect(states.getByLabel("HPゲージ", { exact: true })).toHaveValue(
     "75",
   );
+  await expect(frame).toContainText("HP: 75 / 100");
+  await expect(field.locator(".battle-side-own")).toContainText("HP: 75 / 100");
   await expect(
     workspace.getByLabel("自分の現在HP", { exact: true }),
   ).toHaveAttribute("value", "75");
@@ -1759,10 +1799,14 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
   await expect(
     states.getByLabel("正確HP", { exact: true }).first(),
   ).toHaveValue("");
+  await expect(frame).toContainText("HP: 不明");
+  await expect(field.locator(".battle-side-own")).toContainText("HP: 不明");
   await workspace.getByRole("button", { name: "Redo", exact: true }).click();
   await expect(
     states.getByLabel("正確HP", { exact: true }).first(),
   ).toHaveValue("75");
+  await expect(frame).toContainText("HP: 75 / 100");
+  await expect(field.locator(".battle-side-own")).toContainText("HP: 75 / 100");
   await workspace
     .getByRole("combobox", { name: "勝敗", exact: true })
     .selectOption("win");
