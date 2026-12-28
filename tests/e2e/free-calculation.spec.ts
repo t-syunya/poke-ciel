@@ -1,77 +1,344 @@
 import { createHash } from "node:crypto";
-import { expect, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import { encode } from "../../packages/master/src/catalog.mjs";
 import catalog from "../fixtures/m04-catalog.json";
 import { mockOwner, switchWorkspace } from "./helpers/workspace";
 
-test("自由計算の下書き保存失敗は再保存または確認した破棄まで更新を抑止する", async ({
+const viewports = [
+  { label: "広幅", width: 1440, height: 900 },
+  { label: "狭幅", width: 390, height: 844 },
+] as const;
+
+type FreeCalculationWorkerMode = "pass" | "hold" | "fail" | "start-fail";
+
+async function controlFreeCalculationWorker(
+  page: Page,
+  action: { mode: FreeCalculationWorkerMode } | "release",
+) {
+  await page.evaluate((action) => {
+    const control = (
+      window as unknown as {
+        __freeCalculationWorkerControl: {
+          mode: FreeCalculationWorkerMode;
+          release: () => void;
+        };
+      }
+    ).__freeCalculationWorkerControl;
+    if (action === "release") control.release();
+    else control.mode = action.mode;
+  }, action);
+}
+
+async function installFreeCalculationWorkerControl(page: Page) {
+  await page.addInitScript(() => {
+    type Mode = "pass" | "hold" | "fail" | "start-fail";
+    const NativeWorker = window.Worker;
+    const control = {
+      mode: "pass" as Mode,
+      held: [] as (() => void)[],
+      release() {
+        for (const run of this.held.splice(0)) run();
+      },
+    };
+    Object.defineProperty(window, "__freeCalculationWorkerControl", {
+      value: control,
+    });
+    class ControlledWorker extends EventTarget {
+      private readonly native?: Worker;
+      private terminated = false;
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super();
+        if (control.mode === "start-fail")
+          throw new Error("Worker startup failed");
+        const native = new NativeWorker(url, options);
+        this.native = native;
+        native.addEventListener("message", (event) => {
+          if (!this.terminated)
+            this.dispatchEvent(
+              new MessageEvent("message", { data: event.data }),
+            );
+        });
+        native.addEventListener("error", () => {
+          if (!this.terminated) this.dispatchEvent(new Event("error"));
+        });
+      }
+      postMessage(message: unknown) {
+        const native = this.native;
+        if (!native) return;
+        const kind = (message as { kind?: unknown } | null)?.kind;
+        if (kind === "initialize-calculation") {
+          native.postMessage(message);
+          return;
+        }
+        if (kind === "calculate") {
+          const send = () => {
+            if (this.terminated) return;
+            if (control.mode === "fail") {
+              this.fail();
+              return;
+            }
+            native.postMessage(message);
+          };
+          if (control.mode === "hold") {
+            control.held.push(send);
+            return;
+          }
+          if (control.mode === "fail") {
+            this.fail();
+            return;
+          }
+          send();
+          return;
+        }
+        native.postMessage(message);
+      }
+      terminate() {
+        this.terminated = true;
+        this.native?.terminate();
+      }
+      private fail() {
+        this.terminated = true;
+        this.native?.terminate();
+        this.dispatchEvent(new Event("error"));
+      }
+    }
+    Object.defineProperty(window, "Worker", {
+      value: ControlledWorker,
+      configurable: true,
+      writable: true,
+    });
+  });
+}
+
+async function expectFreeCalculationLayout(view: Locator, width: number) {
+  const panelSelector = ".free-calculation-layout > .free-calculation-panel";
+  const order = await view
+    .locator(panelSelector)
+    .evaluateAll((panels) =>
+      panels.map((panel) =>
+        ["attacker", "defender", "results", "planning"].find((name) =>
+          panel.classList.contains(`free-calculation-${name}`),
+        ),
+      ),
+    );
+  expect(order).toEqual(["attacker", "defender", "results", "planning"]);
+  const panel = async (name: string) => {
+    const box = await view
+      .locator(`${panelSelector}.free-calculation-${name}`)
+      .boundingBox();
+    if (!box) throw new Error(`Missing panel: ${name}`);
+    return box;
+  };
+  const [attacker, defender, results, planning] = await Promise.all([
+    panel("attacker"),
+    panel("defender"),
+    panel("results"),
+    panel("planning"),
+  ]);
+  const layout = await view.locator(".free-calculation-layout").boundingBox();
+  if (!layout) throw new Error("Missing layout");
+  if (width > 1100) {
+    expect(attacker.x + attacker.width).toBeLessThanOrEqual(defender.x + 1);
+    expect(defender.x + defender.width).toBeLessThanOrEqual(results.x + 1);
+    const tops = [attacker.y, defender.y, results.y];
+    expect(Math.max(...tops) - Math.min(...tops)).toBeLessThanOrEqual(2);
+    const bottoms = [
+      attacker.y + attacker.height,
+      defender.y + defender.height,
+      results.y + results.height,
+    ];
+    expect(planning.y).toBeGreaterThanOrEqual(Math.max(...bottoms) - 1);
+    expect(Math.abs(planning.width - layout.width)).toBeLessThanOrEqual(2);
+  } else {
+    for (const [first, second] of [
+      [attacker, defender],
+      [defender, results],
+      [results, planning],
+    ] as const) {
+      expect(Math.abs(second.x - first.x)).toBeLessThanOrEqual(1);
+      expect(Math.abs(second.width - first.width)).toBeLessThanOrEqual(1);
+      expect(second.y).toBeGreaterThanOrEqual(first.y + first.height - 1);
+    }
+    expect(Math.abs(attacker.width - layout.width)).toBeLessThanOrEqual(2);
+  }
+  expect(
+    await view.page().evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(width);
+}
+
+test("自由計算のパネルは広幅3列・狭幅縦積みで並び、横スクロールしない", async ({
   page,
 }) => {
-  await mockOwner(page, "draft-safety");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await mockOwner(page, "free-calculation-layout");
   await page.route("**/api/catalog", (route) =>
     route.fulfill({ json: catalog }),
   );
-  await page.addInitScript(() => {
-    const container = Object.assign(new EventTarget(), {
-      controller: {},
-      register: async () =>
-        Object.assign(new EventTarget(), {
-          waiting: Object.assign(new EventTarget(), { postMessage() {} }),
-        }),
-    });
-    Object.defineProperty(navigator, "serviceWorker", { value: container });
-  });
   await page.goto("/");
   await switchWorkspace(page, "自由計算");
   const view = page.getByRole("region", { name: "自由計算", exact: true });
-  const apply = page.getByRole("button", { name: "保存を終えて更新を適用" });
+  await expect(view).toHaveClass("free-calculation");
+  await expect(view.locator(".free-calculation-toolbar").first()).toBeVisible();
+  await expect(view.locator(".free-calculation-actions")).not.toHaveCount(0);
+  await expect(view.locator(".free-calculation-layout")).toHaveCount(1);
   await expect(
-    view.getByRole("group", { name: "攻撃側", exact: true }),
+    view.getByRole("region", { name: "通常（命中時）", exact: true }),
   ).toBeVisible();
-  await expect(apply).toBeEnabled();
-  await page.evaluate(() => {
-    sessionStorage.setItem("fail-calculation-save", "true");
-    const original = Storage.prototype.setItem;
-    Storage.prototype.setItem = function (key, value) {
-      if (
-        key.includes("poke-ciel-calculation-v1") &&
-        sessionStorage.getItem("fail-calculation-save")
-      )
-        throw new DOMException("quota", "QuotaExceededError");
-      original.call(this, key, value);
-    };
+  await expectFreeCalculationLayout(view, 1440);
+  await page.screenshot({
+    path: test.info().outputPath("task-64-desktop.png"),
+    fullPage: true,
   });
-  const attack = view.getByRole("group", { name: "攻撃側", exact: true });
-  await attack.getByLabel("攻撃ランク", { exact: true }).fill("2");
-  await expect(view).toContainText("下書きを保存できません");
-  await expect(
-    view.getByRole("combobox", { name: "保存済み下書き", exact: true }),
-  ).toBeDisabled();
-  await page.evaluate(() => window.dispatchEvent(new Event("online")));
-  await expect(apply).toBeDisabled();
-  await expect(view.getByRole("button", { name: "版を読み込む" })).toHaveCount(
-    0,
-  );
-  page.once("dialog", (dialog) => dialog.accept());
-  await view.getByRole("button", { name: "未保存の変更を破棄" }).click();
-  await expect(attack.getByLabel("攻撃ランク", { exact: true })).toHaveValue(
-    "0",
-  );
-  await page.evaluate(() => window.dispatchEvent(new Event("online")));
-  await expect(apply).toBeEnabled();
-  await attack.getByLabel("攻撃ランク", { exact: true }).fill("3");
-  await expect(apply).toBeDisabled();
-  await page.evaluate(() => sessionStorage.removeItem("fail-calculation-save"));
-  await view.getByRole("button", { name: "下書きの保存を再試行" }).click();
-  await expect(view).toContainText("下書きをこの端末に保存しました");
-  await page.evaluate(() => window.dispatchEvent(new Event("online")));
-  await expect(apply).toBeEnabled();
-  await page.reload();
-  await switchWorkspace(page, "自由計算");
-  await expect(attack.getByLabel("攻撃ランク", { exact: true })).toHaveValue(
-    "3",
-  );
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expectFreeCalculationLayout(view, 390);
+  await page.screenshot({
+    path: test.info().outputPath("task-64-narrow.png"),
+    fullPage: true,
+  });
 });
+
+test("自由計算は再計算中に旧結果を隠し、Worker失敗と再入力後の復帰を表示する", async ({
+  page,
+}) => {
+  await installFreeCalculationWorkerControl(page);
+  await mockOwner(page, "free-calculation-worker-state");
+  await page.route("**/api/catalog", (route) =>
+    route.fulfill({ json: catalog }),
+  );
+  await page.goto("/");
+  await switchWorkspace(page, "自由計算");
+  const view = page.getByRole("region", { name: "自由計算", exact: true });
+  const normal = view.getByRole("region", {
+    name: "通常（命中時）",
+    exact: true,
+  });
+  const pending = view.locator(".free-calculation-pending");
+  const calculationFailure = "計算できません。入力・版を確認してください。";
+  const alert = view.getByRole("alert").filter({ hasText: calculationFailure });
+  const rank = view
+    .getByRole("group", { name: "攻撃側", exact: true })
+    .getByLabel("攻撃ランク", { exact: true });
+  await expect(normal).toContainText("ダメージ");
+
+  await controlFreeCalculationWorker(page, { mode: "hold" });
+  await rank.fill("2");
+  await expect(pending).toHaveText("計算中");
+  await expect(normal).toHaveCount(0);
+  await expect(alert).toHaveCount(0);
+  await controlFreeCalculationWorker(page, { mode: "pass" });
+  await controlFreeCalculationWorker(page, "release");
+  await expect(pending).toHaveCount(0);
+  await expect(normal).toContainText("ダメージ");
+
+  await controlFreeCalculationWorker(page, { mode: "hold" });
+  await rank.fill("3");
+  await expect(pending).toHaveText("計算中");
+  await expect(normal).toHaveCount(0);
+  await controlFreeCalculationWorker(page, { mode: "fail" });
+  await controlFreeCalculationWorker(page, "release");
+  await expect(alert).toHaveText(calculationFailure);
+  await expect(pending).toHaveCount(0);
+  await expect(normal).toHaveCount(0);
+
+  await controlFreeCalculationWorker(page, { mode: "pass" });
+  await rank.fill("4");
+  await expect(normal).toContainText("ダメージ");
+  await expect(alert).toHaveCount(0);
+  await expect(pending).toHaveCount(0);
+
+  await controlFreeCalculationWorker(page, { mode: "start-fail" });
+  await rank.fill("5");
+  await expect(alert).toHaveText(calculationFailure);
+  await expect(pending).toHaveCount(0);
+  await expect(normal).toHaveCount(0);
+
+  await controlFreeCalculationWorker(page, { mode: "pass" });
+  await rank.fill("6");
+  await expect(normal).toContainText("ダメージ");
+  await expect(alert).toHaveCount(0);
+  await expect(pending).toHaveCount(0);
+});
+
+for (const viewport of viewports) {
+  test(`自由計算の下書き保存失敗は再保存または確認した破棄まで更新を抑止する（${viewport.label}）`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({
+      width: viewport.width,
+      height: viewport.height,
+    });
+    await mockOwner(page, "draft-safety");
+    await page.route("**/api/catalog", (route) =>
+      route.fulfill({ json: catalog }),
+    );
+    await page.addInitScript(() => {
+      const container = Object.assign(new EventTarget(), {
+        controller: {},
+        register: async () =>
+          Object.assign(new EventTarget(), {
+            waiting: Object.assign(new EventTarget(), { postMessage() {} }),
+          }),
+      });
+      Object.defineProperty(navigator, "serviceWorker", { value: container });
+    });
+    await page.goto("/");
+    await switchWorkspace(page, "自由計算");
+    const view = page.getByRole("region", { name: "自由計算", exact: true });
+    const apply = page.getByRole("button", { name: "保存を終えて更新を適用" });
+    const savedDraft = view.getByRole("combobox", {
+      name: "保存済み下書き",
+      exact: true,
+    });
+    await expect(
+      view.getByRole("group", { name: "攻撃側", exact: true }),
+    ).toBeVisible();
+    await expect(apply).toBeEnabled();
+    await page.evaluate(() => {
+      sessionStorage.setItem("fail-calculation-save", "true");
+      const original = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (key, value) {
+        if (
+          key.includes("poke-ciel-calculation-v1") &&
+          sessionStorage.getItem("fail-calculation-save")
+        )
+          throw new DOMException("quota", "QuotaExceededError");
+        original.call(this, key, value);
+      };
+    });
+    const attack = view.getByRole("group", { name: "攻撃側", exact: true });
+    await attack.getByLabel("攻撃ランク", { exact: true }).fill("2");
+    await expect(view).toContainText("下書きを保存できません");
+    await expect(savedDraft).toBeDisabled();
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect(apply).toBeDisabled();
+    await expect(
+      view.getByRole("button", { name: "版を読み込む" }),
+    ).toHaveCount(0);
+    page.once("dialog", (dialog) => dialog.accept());
+    await view.getByRole("button", { name: "未保存の変更を破棄" }).click();
+    await expect(attack.getByLabel("攻撃ランク", { exact: true })).toHaveValue(
+      "0",
+    );
+    await expect(savedDraft).toBeEnabled();
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect(apply).toBeEnabled();
+    await attack.getByLabel("攻撃ランク", { exact: true }).fill("3");
+    await expect(apply).toBeDisabled();
+    await page.evaluate(() =>
+      sessionStorage.removeItem("fail-calculation-save"),
+    );
+    await view.getByRole("button", { name: "下書きの保存を再試行" }).click();
+    await expect(view).toContainText("下書きをこの端末に保存しました");
+    await expect(savedDraft).toBeEnabled();
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect(apply).toBeEnabled();
+    await page.reload();
+    await switchWorkspace(page, "自由計算");
+    await expect(attack.getByLabel("攻撃ランク", { exact: true })).toHaveValue(
+      "3",
+    );
+  });
+}
 
 test("認証済みcatalogから専用Workerで自由計算し、入力変更・交換・未対応・再読込を扱う", async ({
   page,

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { expect, test } from "@playwright/test";
+import { expect, type Locator, test } from "@playwright/test";
 import { encode } from "../../packages/master/src/catalog.mjs";
 import build from "../fixtures/domain/build-v1.json";
 import raw from "../fixtures/m04-catalog.json";
@@ -14,53 +14,107 @@ catalog.sha256 = createHash("sha256")
   .update(encode(catalog.master))
   .digest("hex");
 
-test("最新版更新後も保存済み下書きの版を取得して復元できる", async ({
-  page,
-}) => {
-  const latest = structuredClone(catalog);
-  latest.dataVersion = "m04-synthetic-next";
-  latest.master.dataVersion = latest.dataVersion;
-  latest.sha256 = createHash("sha256")
-    .update(encode(latest.master))
-    .digest("hex");
-  let updated = false;
-  const requests: string[] = [];
-  await mockOwner(page, "draft-version-recovery");
-  await page.route("**/api/catalog**", (route) => {
-    const path = new URL(route.request().url()).pathname;
-    requests.push(path);
-    return route.fulfill({
-      json: path === "/api/catalog" && updated ? latest : catalog,
-    });
-  });
-  const open = async () => {
-    await page.goto("/");
-    await switchWorkspace(page, "自由計算");
+const viewports = [
+  { label: "広幅", width: 1440, height: 900 },
+  { label: "狭幅", width: 390, height: 844 },
+] as const;
+
+async function expectFreeCalculationOrder(view: Locator, width: number) {
+  const selector = ".free-calculation-layout > .free-calculation-panel";
+  const order = await view
+    .locator(selector)
+    .evaluateAll((panels) =>
+      panels.map((panel) =>
+        ["attacker", "defender", "results", "planning"].find((name) =>
+          panel.classList.contains(`free-calculation-${name}`),
+        ),
+      ),
+    );
+  expect(order).toEqual(["attacker", "defender", "results", "planning"]);
+  const panel = async (name: string) => {
+    const box = await view
+      .locator(`${selector}.free-calculation-${name}`)
+      .boundingBox();
+    if (!box) throw new Error(`Missing panel: ${name}`);
+    return box;
   };
-  await open();
-  const view = page.getByRole("region", { name: "自由計算", exact: true });
-  const rank = view
-    .getByRole("group", { name: "攻撃側", exact: true })
-    .getByLabel("攻撃ランク", { exact: true });
-  await rank.fill("2");
-  await expect(view).toContainText("下書きをこの端末に保存しました");
-  updated = true;
-  await open();
-  await expect(view).toContainText(`データ版 ${latest.dataVersion}`);
-  await expect(rank).toHaveValue("0");
-  await view
-    .getByRole("combobox", { name: "保存済み下書き", exact: true })
-    .selectOption(catalog.dataVersion);
-  await expect(view).toContainText(`データ版 ${catalog.dataVersion} /`);
-  await expect(view).toContainText("この端末の下書きを復元しました");
-  await expect(rank).toHaveValue("2");
-  expect(requests).toContain(`/api/catalog/${catalog.dataVersion}`);
-  await view
-    .getByRole("combobox", { name: "保存済み下書き", exact: true })
-    .selectOption("");
-  await expect(view).toContainText(`データ版 ${latest.dataVersion}`);
-  await expect(rank).toHaveValue("0");
-});
+  const [attacker, defender, results, planning] = await Promise.all([
+    panel("attacker"),
+    panel("defender"),
+    panel("results"),
+    panel("planning"),
+  ]);
+  if (width > 1100) {
+    expect(attacker.x).toBeLessThan(defender.x);
+    expect(defender.x).toBeLessThan(results.x);
+    expect(planning.y).toBeGreaterThan(attacker.y);
+  } else {
+    expect(attacker.y).toBeLessThan(defender.y);
+    expect(defender.y).toBeLessThan(results.y);
+    expect(results.y).toBeLessThan(planning.y);
+  }
+}
+
+for (const viewport of viewports) {
+  test(`最新版更新後も保存済み下書きの版を取得して復元できる（${viewport.label}）`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({
+      width: viewport.width,
+      height: viewport.height,
+    });
+    const latest = structuredClone(catalog);
+    latest.dataVersion = "m04-synthetic-next";
+    latest.master.dataVersion = latest.dataVersion;
+    latest.sha256 = createHash("sha256")
+      .update(encode(latest.master))
+      .digest("hex");
+    let updated = false;
+    const requests: string[] = [];
+    await mockOwner(page, "draft-version-recovery");
+    await page.route("**/api/catalog**", (route) => {
+      const path = new URL(route.request().url()).pathname;
+      requests.push(path);
+      return route.fulfill({
+        json: path === "/api/catalog" && updated ? latest : catalog,
+      });
+    });
+    const open = async () => {
+      await page.goto("/");
+      await switchWorkspace(page, "自由計算");
+    };
+    await open();
+    const view = page.getByRole("region", { name: "自由計算", exact: true });
+    const rank = view
+      .getByRole("group", { name: "攻撃側", exact: true })
+      .getByLabel("攻撃ランク", { exact: true });
+    await rank.fill("2");
+    await expect(view).toContainText("下書きをこの端末に保存しました");
+    updated = true;
+    await open();
+    await expect(view).toContainText(`データ版 ${latest.dataVersion}`);
+    await expect(rank).toHaveValue("0");
+    await view
+      .getByRole("combobox", { name: "保存済み下書き", exact: true })
+      .selectOption(catalog.dataVersion);
+    await expect(view).toContainText(`データ版 ${catalog.dataVersion} /`);
+    await expect(view).toContainText("この端末の下書きを復元しました");
+    await expect(rank).toHaveValue("2");
+    await expect(
+      view.getByRole("region", { name: "通常（命中時）", exact: true }),
+    ).toBeVisible();
+    await expectFreeCalculationOrder(view, viewport.width);
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(viewport.width);
+    expect(requests).toContain(`/api/catalog/${catalog.dataVersion}`);
+    await view
+      .getByRole("combobox", { name: "保存済み下書き", exact: true })
+      .selectOption("");
+    await expect(view).toContainText(`データ版 ${latest.dataVersion}`);
+    await expect(rank).toHaveValue("0");
+  });
+}
 
 test("通常の画面遷移で最新版を取得しIME・部分一致・キー・クリックで登録する", async ({
   page,
