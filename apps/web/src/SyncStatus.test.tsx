@@ -1507,6 +1507,30 @@ it("履歴JSONの取込に失敗した場合はエラーだけを表示し、容
   expect(renderToStaticMarkup(view())).not.toContain("取込候補:");
   expect(invalidRead).toHaveBeenCalledTimes(1);
   expect(fetchMock).not.toHaveBeenCalled();
+  const unreadableRead = vi.fn().mockRejectedValue(new Error("read failed"));
+  selectHistoryJson(view(), { arrayBuffer: unreadableRead });
+  await vi.waitFor(() =>
+    expect(alertMarkup(view())).toContain(
+      "ファイルの状態を確認して再選択してください",
+    ),
+  );
+  expect(alertMarkup(view())).not.toContain("形式・版・項目を確認してください");
+  expect(renderToStaticMarkup(view())).not.toContain("取込候補:");
+  expect(unreadableRead).toHaveBeenCalledTimes(1);
+  expect(fetchMock).not.toHaveBeenCalled();
+  buttonByText(view(), "取消")?.props.onClick?.();
+  expect(alertMarkup(view())).not.toContain("履歴JSONファイルを読み込めません");
+  const recovered = vi
+    .fn()
+    .mockResolvedValue(historyJsonBytes(exportHistoryJson([])).buffer);
+  selectHistoryJson(view(), { size: 1, arrayBuffer: recovered });
+  await vi.waitFor(() =>
+    expect(renderToStaticMarkup(view())).toContain("取込候補: 0件"),
+  );
+  expect(alertMarkup(view())).not.toContain(
+    "ファイルの状態を確認して再選択してください",
+  );
+  expect(fetchMock).not.toHaveBeenCalled();
   cleanup();
 });
 
@@ -1561,6 +1585,9 @@ it("履歴JSONの連続選択では古い非同期読み込みの結果が新し
   const afterFailure = renderToStaticMarkup(view());
   expect(afterFailure).toContain("取込候補: 3件");
   expect(afterFailure).not.toContain("履歴JSONを読み込めません。");
+  expect(afterFailure).not.toContain(
+    "ファイルの状態を確認して再選択してください",
+  );
   expect(fetchMock).not.toHaveBeenCalled();
   cleanup();
 });

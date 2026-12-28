@@ -70,7 +70,7 @@ export function BattleHistory({
   const [rows, setRows] = useState<History | "failed" | null>(null);
   const [comparison, setComparison] = useState<History[number] | null>(null);
   const [importPreview, setImportPreview] = useState<
-    number | "failed" | "too-large" | null
+    number | "failed" | "too-large" | "unreadable" | null
   >(null);
   const importRequest = useRef(0);
   useEffect(() => {
@@ -109,8 +109,14 @@ export function BattleHistory({
       setImportPreview("too-large");
       return;
     }
+    let bytes: ArrayBuffer;
     try {
-      const bytes = await file.arrayBuffer();
+      bytes = await file.arrayBuffer();
+    } catch {
+      if (request === importRequest.current) setImportPreview("unreadable");
+      return;
+    }
+    try {
       const parsed = parseHistoryJson(
         new TextDecoder("utf-8", { fatal: true }).decode(bytes),
       );
@@ -224,6 +230,10 @@ export function BattleHistory({
         {importPreview === "failed" ? (
           <p role="alert">
             履歴JSONを読み込めません。形式・版・項目を確認してください。
+          </p>
+        ) : importPreview === "unreadable" ? (
+          <p role="alert">
+            履歴JSONファイルを読み込めません。ファイルの状態を確認して再選択してください。
           </p>
         ) : importPreview === "too-large" ? (
           <p role="alert">
