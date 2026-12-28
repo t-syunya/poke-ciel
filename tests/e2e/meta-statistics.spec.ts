@@ -1,5 +1,47 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Locator, test } from "@playwright/test";
 import { normalizeSynthetic } from "../../packages/meta/src/index";
+
+async function expectMetaLayout(region: Locator, width: number) {
+  const columns = await region
+    .locator(".meta-categories")
+    .evaluate(
+      (element) =>
+        getComputedStyle(element).gridTemplateColumns.trim().split(/\s+/)
+          .length,
+    );
+  expect(columns).toBe(width > 800 ? 2 : 1);
+  const cards = region.locator(".meta-category");
+  await expect(cards).toHaveCount(6);
+  const [first, second] = await Promise.all([
+    cards.nth(0).boundingBox(),
+    cards.nth(1).boundingBox(),
+  ]);
+  if (!first || !second) throw new Error("Missing category card");
+  if (width > 800) {
+    expect(Math.abs(first.y - second.y)).toBeLessThanOrEqual(2);
+    expect(first.x + first.width).toBeLessThanOrEqual(second.x + 1);
+  } else {
+    expect(Math.abs(first.x - second.x)).toBeLessThanOrEqual(2);
+    expect(first.y + first.height).toBeLessThanOrEqual(second.y + 1);
+  }
+  const fit = await region.locator(".meta-content").evaluate((content) => {
+    const elements = [
+      content,
+      ...Array.from(
+        content.querySelectorAll<HTMLElement>(".meta-summary, .meta-category"),
+      ),
+    ];
+    return {
+      documentWidth: document.documentElement.scrollWidth,
+      overflows: elements.flatMap((element) => {
+        const overflow = element.scrollWidth - element.clientWidth;
+        return overflow > 1 ? [`${element.className}:${overflow}`] : [];
+      }),
+    };
+  });
+  expect(fit.documentWidth).toBeLessThanOrEqual(width);
+  expect(fit.overflows).toEqual([]);
+}
 
 test("認証後だけ環境統計を表示し、フォルム切替と未確認ソースを安全に扱う", async ({
   page,
@@ -47,13 +89,23 @@ test("認証後だけ環境統計を表示し、フォルム切替と未確認�
                       percentage: "0%",
                       percentage_value: 0,
                     },
+                    {
+                      category: "held_item",
+                      name: "missing",
+                      rank: 1,
+                      percentage: "",
+                      percentage_value: null,
+                    },
                   ],
                 },
                 "example",
                 {
                   species: { example: "合成" },
                   move: { sample: "合成技" },
-                  held_item: {},
+                  held_item: {
+                    missing:
+                      "欠損を含む長い日本語の名前が環境統計カードから横に溢れないことを確かめる持ち物",
+                  },
                   ability: {},
                   stat_alignment: {},
                   teammate: {},
@@ -78,11 +130,48 @@ test("認証後だけ環境統計を表示し、フォルム切替と未確認�
   await expect(region).toContainText("合成技: 0%");
   await expect(region).toContainText("実統計ではありません");
   await expect(region).toContainText("旧正常版");
+  const moveCard = region.locator('.meta-category[aria-label="技"]');
+  const missingCard = region.locator('.meta-category[aria-label="持ち物"]');
+  const unpublishedCard = region.locator('.meta-category[aria-label="特性"]');
+  await expect(moveCard).toHaveAttribute("data-state", "fresh");
+  await expect(moveCard).toContainText("合成技: 0%");
+  await expect(missingCard).toHaveAttribute("data-state", "missing");
+  await expect(missingCard).toContainText("欠損あり");
+  await expect(missingCard).toContainText(
+    "欠損を含む長い日本語の名前が環境統計カードから横に溢れないことを確かめる持ち物",
+  );
+  await expect(missingCard).toContainText("割合不明");
+  await expect(unpublishedCard).toHaveAttribute("data-state", "unpublished");
+  await expect(unpublishedCard).toContainText("掲載データなし");
+  await expect(unpublishedCard).not.toContainText("0%");
+  await expect(unpublishedCard).not.toContainText("0件");
+  const staleStatus = region.locator(".meta-summary .ui-status");
+  await expect(staleStatus).toContainText("旧正常版");
+  await expect(staleStatus).toHaveAttribute("data-tone", /.+/);
+  const staleTone = await staleStatus.getAttribute("data-tone");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expectMetaLayout(region, 1440);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expectMetaLayout(region, 390);
+  await page.setViewportSize({ width: 1440, height: 900 });
   currentVersion = "c".repeat(64);
   currentStatus = "fresh";
   await page.clock.runFor(5000);
   await expect(region).toContainText(currentVersion);
   await expect(region).not.toContainText("旧正常版");
+  const freshStatus = region.locator(".meta-summary .ui-status");
+  await expect(freshStatus).toBeVisible();
+  await expect(freshStatus).toContainText("正常");
+  await expect(freshStatus).toHaveAttribute("data-tone", /.+/);
+  expect(await freshStatus.getAttribute("data-tone")).not.toBe(staleTone);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expectMetaLayout(region, 1440);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(freshStatus).toBeVisible();
+  await expect(freshStatus).toContainText("正常");
+  await expect(region).not.toContainText("旧正常版");
+  await expectMetaLayout(region, 390);
+  await page.setViewportSize({ width: 1440, height: 900 });
   currentStatus = "stale";
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(region).toContainText("旧正常版");
@@ -302,6 +391,9 @@ test("認証後だけ環境統計を表示し、フォルム切替と未確認�
   await restore.click();
   await expect(region).toContainText("対戦ID・版・期限を確認してください");
   await expect(region).toContainText("環境統計は利用できません");
+  const unavailableStatus = region.locator(".meta-content .ui-status");
+  await expect(unavailableStatus).toContainText("候補の除外は行いません");
+  await expect(unavailableStatus).toHaveAttribute("data-tone", /.+/);
   await expect(region).not.toContainText(referenceVersion);
   await expect(region).not.toContainText(success);
   await input.fill("exampleform");
