@@ -945,7 +945,10 @@ export class SyncSession {
           method: "POST",
           credentials: "same-origin",
           cache: "no-store",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            "X-Expected-Owner": this.owner,
+          },
           body: text,
           signal: this.abort.signal,
         });

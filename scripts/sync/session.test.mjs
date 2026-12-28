@@ -1849,6 +1849,7 @@ test("履歴取込は検査済みの生JSONを一度だけ送り、凍結した�
     assert.equal(options.credentials, "same-origin");
     assert.equal(options.cache, "no-store");
     assert.equal(options.headers["Content-Type"], "application/json");
+    assert.equal(options.headers["X-Expected-Owner"], f.session.owner);
     assert.ok(options.signal instanceof AbortSignal);
     assert.equal(options.body, text);
     return Response.json({ imported: 2, resourceIds, ignored: true });
