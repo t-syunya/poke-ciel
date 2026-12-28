@@ -2781,13 +2781,25 @@ it("計算対象変更後は旧範囲を消して計算中を示し、失敗時�
   expect(text(pending)).not.toContain("120–340");
   expect(text(pending)).toContain("計算中");
   expect(alertText(pending)).toBe("");
-  matchupWorker.start.mockImplementation(() => {
-    throw new Error("Worker unavailable");
-  });
+  const partial = calculationResult(editor, [560, 780]);
+  matchupWorker.start.mockImplementation(() => ({
+    run: async (requests: readonly unknown[]) => ({
+      status: "failed" as const,
+      results: [partial],
+      total: requests.length,
+    }),
+    cancel: vi.fn(),
+    dispose: vi.fn(),
+  }));
   hooks.effects.at(-1)?.();
+  const running = render();
+  expect(text(running)).toContain("計算中");
+  expect(alertText(running)).toBe("");
   await vi.waitFor(() => expect(text(render())).toContain("再試行"));
   const failed = render();
   expect(text(failed)).not.toContain("120–340");
+  expect(text(failed)).not.toContain("560–780");
+  expect(text(failed)).not.toContain("計算中");
   expect(alertText(failed)).toContain("計算できませんでした。");
 });
 
