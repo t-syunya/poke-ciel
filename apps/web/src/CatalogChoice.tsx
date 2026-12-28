@@ -7,11 +7,14 @@ export type NamedEntry = {
   aliases?: string[];
 };
 
-export function catalogChoices(entries: NamedEntry[], query: string) {
+export function catalogChoices(
+  entries: NamedEntry[],
+  query: string,
+  keepOrder = false,
+) {
   if (!query.trim()) return entries;
   // Use M01's kana/width normalization and dictionary aliases. Include IDs for
   // diagnostics and synthetic catalogs; filtering never changes the selection.
-  const byId = new Map(entries.map((entry) => [entry.id, entry]));
   const matches = search(
     {
       species: entries.map((entry) => ({
@@ -22,6 +25,11 @@ export function catalogChoices(entries: NamedEntry[], query: string) {
     },
     query,
   ) as NamedEntry[];
+  if (keepOrder) {
+    const ids = new Set(matches.map(({ id }) => id));
+    return entries.filter(({ id }) => ids.has(id));
+  }
+  const byId = new Map(entries.map((entry) => [entry.id, entry]));
   return matches.flatMap((entry) => {
     const original = byId.get(entry.id);
     return original ? [original] : [];
@@ -38,6 +46,7 @@ export function CatalogChoice({
   missingNameLabel,
   unknownValueLabel,
   searchOnly = false,
+  keepOrder = false,
 }: {
   label: string;
   entries: NamedEntry[];
@@ -48,13 +57,14 @@ export function CatalogChoice({
   missingNameLabel?: string | undefined;
   unknownValueLabel?: string | undefined;
   searchOnly?: boolean;
+  keepOrder?: boolean;
 }) {
   const [query, setQuery] = useState("");
   const [highlight, setHighlight] = useState(0);
   const [open, setOpen] = useState(false);
   const [composing, setComposing] = useState(false);
   const listId = useId();
-  const filtered = catalogChoices(entries, query);
+  const filtered = catalogChoices(entries, query, keepOrder);
   const activeIndex = Math.min(highlight, Math.max(0, filtered.length - 1));
   const choose = (id: string) => {
     onChange(id);

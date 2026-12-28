@@ -253,6 +253,7 @@ export function CollectionFields({
                       itemId: "持ち物",
                     }[key]
                   }
+                  keepOrder={key === "abilityId"}
                   entries={
                     key === "abilityId"
                       ? abilityChoices
