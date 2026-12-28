@@ -738,229 +738,276 @@ function Calculator({
     (factor, type) => factor * (chart?.effectiveness[type] ?? Number.NaN),
     1,
   );
+  const changeSide = (key: "attacker" | "defender", side: CalculationSide) => {
+    if (
+      key === unknownItemSide &&
+      side.build.speciesId !== draft[key].build.speciesId
+    )
+      setUnknownItemSide(null);
+    change({ ...draft, [key]: side });
+  };
   return (
     <>
-      <p>
-        データ版 {master.dataVersion} / エンジン {draft.versions.engineVersion}
-        {stale ? "（端末の保存版・オフライン）" : ""}
-      </p>
-      <p>仮想計算の変更は登録個体へ保存されません。</p>
-      {!persist &&
-        !unsaved &&
-        assumptionNote?.map((line) => <p key={line}>{line}</p>)}
-      <output>{persistence}。クラウド同期はしません。</output>
-      {unsaved && persist && (
-        <>
-          <button type="button" onClick={() => change(draft)}>
-            下書きの保存を再試行
+      <div className="free-calculation-toolbar">
+        <div className="free-calculation-status">
+          <p>
+            データ版 {master.dataVersion} / エンジン{" "}
+            {draft.versions.engineVersion}
+            {stale ? "（端末の保存版・オフライン）" : ""}
+          </p>
+          <p>仮想計算の変更は登録個体へ保存されません。</p>
+          {!persist &&
+            !unsaved &&
+            assumptionNote?.map((line) => <p key={line}>{line}</p>)}
+          <output>{persistence}。クラウド同期はしません。</output>
+        </div>
+        <div className="free-calculation-actions">
+          {unsaved && persist && (
+            <>
+              <button type="button" onClick={() => change(draft)}>
+                下書きの保存を再試行
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!window.confirm("未保存の自由計算の変更を破棄しますか？"))
+                    return;
+                  importToken.current++;
+                  setImporting(false);
+                  setDraft(structuredClone(persisted));
+                  setReport(null);
+                  setUnsaved(false);
+                  onUnsaved?.(false);
+                  setPersistence("未保存の変更を破棄しました");
+                }}
+              >
+                未保存の変更を破棄
+              </button>
+            </>
+          )}
+          {unsaved && !persist && (
+            <button
+              type="button"
+              onClick={() => {
+                importToken.current++;
+                setImporting(false);
+                setDraft(structuredClone(persisted));
+                setUnknownItemSide(opponentUnknownItem ? "defender" : null);
+                setReport(null);
+                setError("");
+                setUnsaved(false);
+                setPersistence(
+                  "複製時点の仮想下書きへ戻しました。保存済みの履歴は変更していません",
+                );
+              }}
+            >
+              仮想編集を複製時点へ戻す
+            </button>
+          )}
+        </div>
+      </div>
+      <div className="free-calculation-toolbar">
+        <fieldset disabled={importing}>
+          <legend>登録個体から読み込む</legend>
+          <label>
+            個体ID
+            <input
+              value={individualId}
+              onChange={(event) => setIndividualId(event.target.value)}
+            />
+          </label>
+          <label>
+            読込先
+            <select
+              value={importSide}
+              onChange={(event) =>
+                setImportSide(event.target.value as "attacker" | "defender")
+              }
+            >
+              <option value="attacker">攻撃側</option>
+              <option value="defender">防御側</option>
+            </select>
+          </label>
+          <button type="button" onClick={() => setImporting(true)}>
+            個体を仮想下書きへ読み込む
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              if (!window.confirm("未保存の自由計算の変更を破棄しますか？"))
-                return;
-              importToken.current++;
-              setImporting(false);
-              setDraft(structuredClone(persisted));
-              setReport(null);
-              setUnsaved(false);
-              onUnsaved?.(false);
-              setPersistence("未保存の変更を破棄しました");
-            }}
-          >
-            未保存の変更を破棄
-          </button>
-        </>
-      )}
-      {unsaved && !persist && (
-        <button
-          type="button"
-          onClick={() => {
-            importToken.current++;
-            setImporting(false);
-            setDraft(structuredClone(persisted));
-            setUnknownItemSide(opponentUnknownItem ? "defender" : null);
-            setReport(null);
-            setError("");
-            setUnsaved(false);
-            setPersistence(
-              "複製時点の仮想下書きへ戻しました。保存済みの履歴は変更していません",
-            );
-          }}
-        >
-          仮想編集を複製時点へ戻す
-        </button>
-      )}
-      <fieldset disabled={importing}>
-        <legend>登録個体から読み込む</legend>
+        </fieldset>
         <label>
-          個体ID
-          <input
-            value={individualId}
-            onChange={(event) => setIndividualId(event.target.value)}
-          />
-        </label>
-        <label>
-          読込先
+          ルール
           <select
-            value={importSide}
+            value={draft.versions.rulesetId}
+            disabled={!persist}
             onChange={(event) =>
-              setImportSide(event.target.value as "attacker" | "defender")
+              change({
+                ...draft,
+                versions: {
+                  ...draft.versions,
+                  rulesetId: event.target.value,
+                },
+              })
             }
           >
-            <option value="attacker">攻撃側</option>
-            <option value="defender">防御側</option>
+            {!master.rulesets.some(
+              (rule) => rule.id === draft.versions.rulesetId,
+            ) && <option value={draft.versions.rulesetId}>名称不明</option>}
+            {master.rulesets.map((rule, index) => (
+              <option key={rule.id} value={rule.id}>
+                {rulesetDisplayName(
+                  rule,
+                  master.rulesets.length > 1 ? index + 1 : undefined,
+                )}
+              </option>
+            ))}
           </select>
         </label>
-        <button type="button" onClick={() => setImporting(true)}>
-          個体を仮想下書きへ読み込む
-        </button>
-      </fieldset>
+      </div>
       {importError && <p role="alert">{importError}</p>}
-      <label>
-        ルール
-        <select
-          value={draft.versions.rulesetId}
-          disabled={!persist}
-          onChange={(event) =>
-            change({
-              ...draft,
-              versions: { ...draft.versions, rulesetId: event.target.value },
-            })
-          }
+      <div className="free-calculation-layout">
+        <section
+          className="free-calculation-panel free-calculation-attacker"
+          aria-label="攻撃側の入力"
         >
-          {!master.rulesets.some(
-            (rule) => rule.id === draft.versions.rulesetId,
-          ) && <option value={draft.versions.rulesetId}>名称不明</option>}
-          {master.rulesets.map((rule, index) => (
-            <option key={rule.id} value={rule.id}>
-              {rulesetDisplayName(
-                rule,
-                master.rulesets.length > 1 ? index + 1 : undefined,
-              )}
-            </option>
-          ))}
-        </select>
-      </label>
-      {(["attacker", "defender"] as const).map((key) => (
-        <SideEditor
-          key={key}
-          label={key === "attacker" ? "攻撃側" : "防御側"}
-          master={master}
-          rulesetId={draft.versions.rulesetId}
-          value={draft[key]}
-          itemEmpty={
-            key === unknownItemSide ? "未判明（計算用になし）" : "なし"
-          }
-          change={(side) => {
-            if (
-              key === unknownItemSide &&
-              side.build.speciesId !== draft[key].build.speciesId
-            )
-              setUnknownItemSide(null);
-            change({ ...draft, [key]: side });
-          }}
-        />
-      ))}
-      <button
-        type="button"
-        onClick={() => {
-          change(swapCalculation(draft));
-          if (unknownItemSide)
-            setUnknownItemSide(
-              unknownItemSide === "attacker" ? "defender" : "attacker",
-            );
-        }}
-      >
-        攻守を入れ替え
-      </button>
-      <label>
-        天候
-        <select
-          value={draft.weather ?? ""}
-          onChange={(event) =>
-            change({ ...draft, weather: event.target.value || null })
-          }
-        >
-          {(["none", "sun", "rain", "sandstorm", "snow"] as const).map((id) => (
-            <option key={id} value={id}>
-              {weatherLabels[id]}
-            </option>
-          ))}
-          {draft.weather !== null &&
-            !Object.hasOwn(weatherLabels, draft.weather) && (
-              <option value={draft.weather}>
-                {weatherLabel(draft.weather)}
-              </option>
-            )}
-          <option value="">不明</option>
-        </select>
-      </label>
-      <label>
-        フィールド
-        <select
-          value={draft.terrain ?? ""}
-          onChange={(event) =>
-            change({ ...draft, terrain: event.target.value || null })
-          }
-        >
-          {(
-            [
-              "none",
-              "electricterrain",
-              "grassyterrain",
-              "psychicterrain",
-              "mistyterrain",
-            ] as const
-          ).map((id) => (
-            <option key={id} value={id}>
-              {terrainLabels[id]}
-            </option>
-          ))}
-          {draft.terrain !== null &&
-            !Object.hasOwn(terrainLabels, draft.terrain) && (
-              <option value={draft.terrain}>
-                {terrainLabel(draft.terrain)}
-              </option>
-            )}
-          <option value="">不明</option>
-        </select>
-      </label>
-      <p>
-        技の基礎命中:{" "}
-        {move?.accuracy === true
-          ? "必中"
-          : move?.accuracy === undefined
-            ? "不明"
-            : `${move.accuracy}%`}
-        {draft.versions.engineVersion === "m02-v2" &&
-          "（最終命中・急所率を含む無条件分布は計算時に判定します）"}
-      </p>
-      <p>
-        タイプ相性:{" "}
-        {effectiveness !== undefined && Number.isFinite(effectiveness)
-          ? `${effectiveness}倍`
-          : "不明"}
-      </p>
-      {error && <p role="alert">{error}</p>}
-      {report?.draft === draft &&
-        report.results.map((result, i) => (
-          <Result
-            key={resultTitles[i]}
-            title={resultTitles[i] ?? "計算結果"}
-            result={result}
-            draft={draft}
+          <SideEditor
+            label="攻撃側"
             master={master}
+            rulesetId={draft.versions.rulesetId}
+            value={draft.attacker}
+            itemEmpty={
+              unknownItemSide === "attacker" ? "未判明（計算用になし）" : "なし"
+            }
+            change={(side) => changeSide("attacker", side)}
           />
-        ))}
-      {draft.versions.engineVersion === "m02-v2" ? (
-        <PlanningSupport master={master} draft={draft} />
-      ) : (
-        <p>
-          育成・構築支援はエンジン {draft.versions.engineVersion}{" "}
-          では未対応です。
-        </p>
-      )}
+        </section>
+        <section
+          className="free-calculation-panel free-calculation-defender"
+          aria-label="防御側と計算条件"
+        >
+          <SideEditor
+            label="防御側"
+            master={master}
+            rulesetId={draft.versions.rulesetId}
+            value={draft.defender}
+            itemEmpty={
+              unknownItemSide === "defender" ? "未判明（計算用になし）" : "なし"
+            }
+            change={(side) => changeSide("defender", side)}
+          />
+          <div className="free-calculation-actions">
+            <button
+              type="button"
+              onClick={() => {
+                change(swapCalculation(draft));
+                if (unknownItemSide)
+                  setUnknownItemSide(
+                    unknownItemSide === "attacker" ? "defender" : "attacker",
+                  );
+              }}
+            >
+              攻守を入れ替え
+            </button>
+          </div>
+          <label>
+            天候
+            <select
+              value={draft.weather ?? ""}
+              onChange={(event) =>
+                change({ ...draft, weather: event.target.value || null })
+              }
+            >
+              {(["none", "sun", "rain", "sandstorm", "snow"] as const).map(
+                (id) => (
+                  <option key={id} value={id}>
+                    {weatherLabels[id]}
+                  </option>
+                ),
+              )}
+              {draft.weather !== null &&
+                !Object.hasOwn(weatherLabels, draft.weather) && (
+                  <option value={draft.weather}>
+                    {weatherLabel(draft.weather)}
+                  </option>
+                )}
+              <option value="">不明</option>
+            </select>
+          </label>
+          <label>
+            フィールド
+            <select
+              value={draft.terrain ?? ""}
+              onChange={(event) =>
+                change({ ...draft, terrain: event.target.value || null })
+              }
+            >
+              {(
+                [
+                  "none",
+                  "electricterrain",
+                  "grassyterrain",
+                  "psychicterrain",
+                  "mistyterrain",
+                ] as const
+              ).map((id) => (
+                <option key={id} value={id}>
+                  {terrainLabels[id]}
+                </option>
+              ))}
+              {draft.terrain !== null &&
+                !Object.hasOwn(terrainLabels, draft.terrain) && (
+                  <option value={draft.terrain}>
+                    {terrainLabel(draft.terrain)}
+                  </option>
+                )}
+              <option value="">不明</option>
+            </select>
+          </label>
+        </section>
+        <section
+          className="free-calculation-panel free-calculation-results"
+          aria-label="計算結果"
+        >
+          <h3>計算結果</h3>
+          <p>
+            技の基礎命中:{" "}
+            {move?.accuracy === true
+              ? "必中"
+              : move?.accuracy === undefined
+                ? "不明"
+                : `${move.accuracy}%`}
+            {draft.versions.engineVersion === "m02-v2" &&
+              "（最終命中・急所率を含む無条件分布は計算時に判定します）"}
+          </p>
+          <p>
+            タイプ相性:{" "}
+            {effectiveness !== undefined && Number.isFinite(effectiveness)
+              ? `${effectiveness}倍`
+              : "不明"}
+          </p>
+          {error && <p role="alert">{error}</p>}
+          {!error && report?.draft !== draft && (
+            <p className="free-calculation-pending">計算中</p>
+          )}
+          {report?.draft === draft &&
+            report.results.map((result, i) => (
+              <Result
+                key={resultTitles[i]}
+                title={resultTitles[i] ?? "計算結果"}
+                result={result}
+                draft={draft}
+                master={master}
+              />
+            ))}
+        </section>
+        <div className="free-calculation-panel free-calculation-planning">
+          {draft.versions.engineVersion === "m02-v2" ? (
+            <PlanningSupport master={master} draft={draft} />
+          ) : (
+            <p>
+              育成・構築支援はエンジン {draft.versions.engineVersion}{" "}
+              では未対応です。
+            </p>
+          )}
+        </div>
+      </div>
     </>
   );
 }
@@ -1073,8 +1120,11 @@ export function FreeCalculation({
     };
   }, [session, selection, fixed, initialDraft]);
   return (
-    <section aria-label={embedded ? heading : "自由計算"}>
-      {embedded ? <h3>{heading}</h3> : <h2>自由計算</h2>}
+    <section
+      className="free-calculation"
+      aria-label={embedded ? heading : "自由計算"}
+    >
+      {embedded && <h3>{heading}</h3>}
       {!fixed && (
         <>
           <label>
