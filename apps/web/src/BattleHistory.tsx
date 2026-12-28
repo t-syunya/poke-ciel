@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { exportHistoryCsv } from "../../../packages/history/src/export-csv.ts";
 import type { HistoryFilter } from "../../../packages/history/src/search.ts";
 import type { SyncSession } from "../../../packages/sync/src/session.mjs";
 import { HistoryAnalysis } from "./HistoryAnalysis";
@@ -39,6 +40,30 @@ function instant(value: string) {
 
 export function validPeriod({ from, to }: HistoryFilter) {
   return (from ? instant(from) : -Infinity) <= (to ? instant(to) : Infinity);
+}
+
+function downloadHistoryCsv(rows: History, filter: HistoryFilter) {
+  const url = URL.createObjectURL(
+    new Blob(
+      [
+        exportHistoryCsv(
+          rows as Parameters<typeof exportHistoryCsv>[0],
+          filter,
+        ),
+      ],
+      {
+        type: "text/csv;charset=utf-8",
+      },
+    ),
+  );
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "battle-history.csv";
+  try {
+    link.click();
+  } finally {
+    URL.revokeObjectURL(url);
+  }
 }
 
 export function BattleHistory({
@@ -119,6 +144,14 @@ export function BattleHistory({
       {filter ? (
         <>
           {results(rows, setComparison, onAuthenticationLost)}
+          {rows !== null && rows !== "failed" && (
+            <button
+              type="button"
+              onClick={() => downloadHistoryCsv(rows, filter)}
+            >
+              CSVをダウンロード
+            </button>
+          )}
           {comparison && (
             <HistoryCalculation
               key={String(comparison.id)}

@@ -175,6 +175,11 @@ test("本人一覧を開始日時の両端と全条件で検索し詳細・空�
   await search.click();
   await summary.click();
   await expect(view.getByText("メモ：本人メモ")).toBeVisible();
+  const downloadPromise = page.waitForEvent("download");
+  await view.getByRole("button", { name: "CSVをダウンロード" }).click();
+  const download = await downloadPromise;
+  expect(download.suggestedFilename()).toBe("battle-history.csv");
+  expect(await download.failure()).toBeNull();
   await view.getByLabel("下限").clear();
   await view.getByLabel("上限").clear();
   const mismatches = [

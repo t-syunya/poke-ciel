@@ -7,6 +7,18 @@ const stylesheet = readFileSync(
   "utf8",
 ).replace(/\s+/g, " ");
 
+function hasDeclaration(
+  source: string,
+  className: string,
+  declaration: RegExp,
+) {
+  const selector = new RegExp(`\\.${className}(?=[\\s,{])`);
+  return Array.from(source.matchAll(/([^{}]+)\{([^{}]*)\}/g)).some(
+    (match) =>
+      selector.test(match[1] ?? "") && declaration.test(match[2] ?? ""),
+  );
+}
+
 describe("共通CSS", () => {
   it("読み込みと配色トークン", () => {
     const main = readFileSync(new URL("./main.tsx", import.meta.url), "utf8");
@@ -144,6 +156,43 @@ describe("共通CSS", () => {
     );
     expect(rules).not.toHaveLength(0);
     const declarations = rules.map((match) => match[2]).join(" ");
+    expect(declarations).not.toMatch(
+      /:focus\b|:disabled\b|\[disabled\]|cursor:/,
+    );
+  });
+  it("環境統計のカードを2列と1列で切り替え、折り返しを共通部品に合わせる", () => {
+    for (const className of [
+      "meta-content",
+      "meta-summary",
+      "meta-categories",
+      "meta-category",
+      "ui-status",
+    ])
+      expect(stylesheet).toMatch(new RegExp(`\\.${className}(?=[\\s,{])`));
+    const metaRules = [...stylesheet.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(
+      (match) => /\.(?:meta-|ui-status)/.test(match[1] ?? ""),
+    );
+    expect(metaRules).not.toHaveLength(0);
+    const declarations = metaRules.map((match) => match[2] ?? "").join(" ");
+    expect(declarations).toContain("min-width: 0;");
+    expect(declarations).toContain("overflow-wrap: anywhere;");
+    expect(
+      hasDeclaration(
+        stylesheet,
+        "meta-categories",
+        /grid-template-columns: (?:repeat\(2, minmax\(0, 1fr\)\)|minmax\(0, 1fr\) minmax\(0, 1fr\));/,
+      ),
+    ).toBe(true);
+    const mobile = stylesheet.slice(
+      stylesheet.lastIndexOf("@media (max-width: 800px)"),
+    );
+    expect(
+      hasDeclaration(
+        mobile,
+        "meta-categories",
+        /grid-template-columns: (?:minmax\(0, 1fr\)|1fr);/,
+      ),
+    ).toBe(true);
     expect(declarations).not.toMatch(
       /:focus\b|:disabled\b|\[disabled\]|cursor:/,
     );
