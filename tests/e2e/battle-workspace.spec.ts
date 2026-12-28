@@ -633,6 +633,9 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
   });
   await expect(openButton).toBeEnabled();
   await workspace
+    .getByRole("combobox", { name: "保存済み構築", exact: true })
+    .selectOption("");
+  await workspace
     .getByLabel("保存対戦ID", { exact: true })
     .fill(selectionBattleId as string);
   await openButton.click();
@@ -643,6 +646,9 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
       { exact: true },
     ),
   ).toBeVisible();
+  await expect(phaseSummary).toHaveText(
+    `対戦ID: ${selectionBattleId} / 選出中`,
+  );
   await selectionSummary.locator("summary").click();
   await expect(selectionCenter).toBeVisible();
   await expect(ownSelectionTarget).toHaveAttribute("aria-pressed", "false");
