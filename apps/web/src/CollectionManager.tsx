@@ -132,6 +132,7 @@ export async function copyPartyMember(
 export type CollectionSpeciesEntry = NamedEntry & {
   abilities?: string[];
   learnset?: string[];
+  requiredItems?: string[];
 };
 
 export type CollectionCatalog = {
@@ -139,7 +140,7 @@ export type CollectionCatalog = {
   abilities: NamedEntry[];
   items: NamedEntry[];
   moves: NamedEntry[];
-  rulesets: (NamedEntry & { species?: string[] })[];
+  rulesets: (NamedEntry & { species?: string[]; items?: string[] })[];
 };
 
 function abilityChoicesForSpecies(
@@ -198,6 +199,71 @@ function moveChoicesForIndividual(
   return { entries };
 }
 
+function itemChoicesForIndividual(
+  speciesId: string,
+  catalog: CollectionCatalog | undefined,
+  rulesetId: string | undefined,
+): { entries: NamedEntry[]; requiredItemIds: string[]; reason?: string } {
+  if (rulesetId === undefined || rulesetId === "" || rulesetId === "未選択")
+    return { entries: catalog?.items ?? [], requiredItemIds: [] };
+  if (!catalog)
+    return {
+      entries: [],
+      requiredItemIds: [],
+      reason: "指定ルールのデータがありません。持ち物候補は表示できません。",
+    };
+  const species = catalog.species.find(({ id }) => id === speciesId);
+  const requiredItemIds = [...(species?.requiredItems ?? [])];
+  const rule = catalog.rulesets.find(({ id }) => id === rulesetId);
+  if (!rule)
+    return {
+      entries: [],
+      requiredItemIds,
+      reason: "指定ルールのデータがありません。持ち物候補は表示できません。",
+    };
+  if (!rule.species?.includes(speciesId))
+    return {
+      entries: [],
+      requiredItemIds,
+      reason:
+        "選択した種族・フォルムは指定ルールの対象外です。持ち物候補は表示できません。",
+    };
+  if (!species)
+    return {
+      entries: [],
+      requiredItemIds,
+      reason:
+        "選択した種族・フォルムのデータがありません。持ち物候補は表示できません。",
+    };
+  if (!Array.isArray(rule.items))
+    return {
+      entries: [],
+      requiredItemIds,
+      reason:
+        "指定ルールの持ち物データがありません。持ち物候補は表示できません。",
+    };
+  const required = new Set(requiredItemIds);
+  const allowed = new Set(rule.items);
+  const entries = catalog.items
+    .filter(({ id }) => allowed.has(id) && (!required.size || required.has(id)))
+    .map((entry) => {
+      if (!required.has(entry.id)) return entry;
+      const name = entry.nameJa?.trim();
+      return name
+        ? { ...entry, nameJa: `${name}（必須）` }
+        : { ...entry, nameJa: "名称不明" };
+    });
+  if (!entries.length)
+    return {
+      entries: [],
+      requiredItemIds,
+      reason: required.size
+        ? "指定ルールに選択したフォルムの必須持ち物がありません。持ち物候補は表示できません。"
+        : "指定ルールで絞り込んだ持ち物候補がありません。持ち物候補は表示できません。",
+    };
+  return { entries, requiredItemIds };
+}
+
 export function changeSpecies(
   value: Extract<CollectionResource, { kind: "individual" }>,
   speciesId: string,
@@ -238,9 +304,22 @@ export function CollectionFields({
     value.kind === "individual"
       ? moveChoicesForIndividual(value.build.speciesId, catalog, rulesetId)
       : { entries: catalog?.moves ?? [] };
+  const itemChoices =
+    value.kind === "individual"
+      ? itemChoicesForIndividual(value.build.speciesId, catalog, rulesetId)
+      : { entries: catalog?.items ?? [], requiredItemIds: [] };
   const unknownMoveLabel = (moveId: string) => {
     const name = catalog?.moves.find(({ id }) => id === moveId)?.nameJa?.trim();
     return name ? `${name}（選択対象外）` : "名称不明";
+  };
+  const itemValueLabel = (itemId: string) => {
+    const name = catalog?.items.find(({ id }) => id === itemId)?.nameJa?.trim();
+    if (!name) return "名称不明";
+    const states = [
+      itemChoices.requiredItemIds.includes(itemId) ? "必須" : "",
+      itemChoices.entries.some(({ id }) => id === itemId) ? "" : "選択対象外",
+    ].filter(Boolean);
+    return states.length ? `${name}（${states.join("・")}）` : name;
   };
   const partyRulesets =
     catalog?.rulesets.map((rule, index) => ({
@@ -306,22 +385,28 @@ export function CollectionFields({
                       itemId: "持ち物",
                     }[key]
                   }
-                  keepOrder={key === "abilityId"}
+                  keepOrder={key === "abilityId" || key === "itemId"}
                   entries={
                     key === "abilityId"
                       ? abilityChoices
-                      : catalog[
-                          {
-                            speciesId: "species",
-                            abilityId: "abilities",
-                            itemId: "items",
-                          }[key] as "species" | "abilities" | "items"
-                        ]
+                      : key === "itemId"
+                        ? itemChoices.entries
+                        : catalog[
+                            {
+                              speciesId: "species",
+                              abilityId: "abilities",
+                              itemId: "items",
+                            }[key] as "species" | "abilities" | "items"
+                          ]
                   }
                   value={value.build[key] ?? ""}
                   empty="未選択"
                   missingNameLabel="名称不明"
-                  unknownValueLabel="名称不明"
+                  unknownValueLabel={
+                    key === "itemId"
+                      ? itemValueLabel(value.build.itemId ?? "")
+                      : "名称不明"
+                  }
                   onChange={(selected) => {
                     if (key === "speciesId") {
                       change(changeSpecies(value, selected));
@@ -339,6 +424,14 @@ export function CollectionFields({
                 {key === "abilityId" && abilityChoices.length === 0 && (
                   <output>特性候補はありません。</output>
                 )}
+                {key === "itemId" && itemChoices.reason && (
+                  <p>{itemChoices.reason}</p>
+                )}
+                {key === "itemId" &&
+                  !itemChoices.reason &&
+                  itemChoices.entries.length === 0 && (
+                    <output>持ち物候補はありません。</output>
+                  )}
               </Fragment>
             ) : (
               <label key={key}>
