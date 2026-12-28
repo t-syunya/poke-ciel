@@ -71,6 +71,14 @@ export function copyCollection(
   return collectionResourceSchema.parse({ ...input, id, revision: 0 });
 }
 
+export function partyRulesetForInput(rulesetId: string) {
+  return rulesetId === "未選択" ? "" : rulesetId;
+}
+
+export function partyRulesetFromInput(rulesetId: string) {
+  return rulesetId === "" ? "未選択" : rulesetId;
+}
+
 export function movePartySlot(
   value: Extract<CollectionResource, { kind: "party" }>,
   from: number,
@@ -434,17 +442,25 @@ export function CollectionFields({
                 key={key}
                 label="ルール"
                 entries={catalog.rulesets}
-                value={value.rulesetId}
+                value={partyRulesetForInput(value.rulesetId)}
                 empty="未選択"
-                onChange={(rulesetId) => change({ ...value, rulesetId })}
+                onChange={(rulesetId) =>
+                  change({
+                    ...value,
+                    rulesetId: partyRulesetFromInput(rulesetId),
+                  })
+                }
               />
             ) : (
               <label key={key}>
                 {key}
                 <input
-                  value={value[key]}
+                  value={partyRulesetForInput(value.rulesetId)}
                   onChange={(event) =>
-                    change({ ...value, [key]: event.target.value })
+                    change({
+                      ...value,
+                      rulesetId: partyRulesetFromInput(event.target.value),
+                    })
                   }
                 />
               </label>

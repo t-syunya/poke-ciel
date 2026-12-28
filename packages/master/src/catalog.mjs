@@ -323,7 +323,8 @@ export function search(master, query, kind = "species") {
 
 export function checkTeam(master, rulesetId, input) {
   const rule = master.rulesets.find((r) => r.id === rulesetId);
-  if (!rule || !rule.verified || rule.unsupported.length)
+  const unspecified = rulesetId === "" || rulesetId === "未選択";
+  if (!unspecified && (!rule || !rule.verified || rule.unsupported.length))
     return {
       status: "unsupported",
       reasons: ["Unknown or unsupported ruleset"],
@@ -335,6 +336,14 @@ export function checkTeam(master, rulesetId, input) {
     team = Array.from(input, (build) => buildSchema.parse(build));
   } catch {
     return { status: "illegal", reasons: ["Invalid domain build"] };
+  }
+  if (unspecified) {
+    for (const build of team)
+      if (build.statPoints === null) reasons.push("Stat points");
+    return {
+      status: reasons.length ? "illegal" : "unrestricted",
+      reasons,
+    };
   }
   if (team.length < rule.minTeam || team.length > rule.maxTeam)
     reasons.push("Team size");
