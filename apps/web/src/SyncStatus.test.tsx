@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import { buildSchema } from "../../../packages/domain/src/index";
 import type { SyncSession } from "../../../packages/sync/src/session.mjs";
+import { historyAnalysisBattles } from "../../../tests/fixtures/history-analysis.mjs";
 import catalogFixture from "../../../tests/fixtures/m04-catalog.json";
 import { BattleHistory, validPeriod } from "./BattleHistory";
 import { BattleWorkspace } from "./BattleWorkspace";
@@ -14,6 +15,7 @@ import {
   calculationSide,
   type FreeDraft,
 } from "./freeCalculationModel";
+import { HistoryAnalysis } from "./HistoryAnalysis";
 import { HistoryCalculation } from "./HistoryCalculation";
 import { SyncStatus } from "./SyncStatus";
 import { TemporaryInfo } from "./TemporaryInfo";
@@ -62,6 +64,7 @@ vi.mock("react", async (importOriginal) => ({
     if (!(index in harness.slots)) harness.slots[index] = { current: initial };
     return harness.slots[index];
   },
+  useMemo: (factory: () => unknown) => factory(),
   useCallback: (callback: unknown) => callback,
   useEffect: (effect: () => () => void) => {
     harness.effect = effect;
@@ -1108,20 +1111,20 @@ it("履歴比較は別の履歴へ切り替えると履歴IDで作り直す", as
   cleanup();
 });
 
+function historyRow(tags: string[] = []) {
+  const [row] = historyAnalysisBattles();
+  if (!row?.result) throw new Error("missing fixture result");
+  row.result.memo = "本人メモ";
+  row.result.tags = tags;
+  return row;
+}
+
 it("本人の一覧と詳細を表示し、復帰時の空・失敗と離脱後の遅延完了を区別する", async () => {
   harness.slots = [];
   const page = Object.assign(new EventTarget(), { hidden: false });
   vi.stubGlobal("document", page);
-  const rows = [
-    {
-      id: "battle",
-      startedAt: "2026-12-06T00:00:00.000Z",
-      versions: { rulesetId: "test" },
-      own: [null],
-      opponent: [{ speciesId: "pikachu" }],
-      result: { outcome: "win", tags: ["決勝"], memo: "本人メモ" },
-    },
-  ];
+  const row = historyRow(["決勝"]);
+  const rows = [row];
   let finish!: (value: typeof rows) => void;
   const late = new Promise<typeof rows>((resolve) => {
     finish = resolve;
@@ -1145,7 +1148,7 @@ it("本人の一覧と詳細を表示し、復帰時の空・失敗と離脱後�
   const cleanup = harness.effect?.();
   await vi.waitFor(() => expect(view()).toContain("本人メモ"));
   expect(view()).toContain("勝ち");
-  expect(view()).toContain("相手：pikachu");
+  expect(view()).toContain("相手：bulbasaur");
   visibility(true);
   expect(view()).not.toContain("本人メモ");
   visibility(false);
@@ -1166,16 +1169,7 @@ it("履歴の非表示で検索を中止し、再表示時に同じ条件で取�
   harness.slots = [];
   const page = Object.assign(new EventTarget(), { hidden: false });
   vi.stubGlobal("document", page);
-  const rows = [
-    {
-      id: "battle",
-      startedAt: "2026-12-06T00:00:00.000Z",
-      versions: { rulesetId: "test" },
-      own: [null],
-      opponent: [{ speciesId: "pikachu" }],
-      result: { outcome: "win", tags: [], memo: "本人メモ" },
-    },
-  ];
+  const rows = [historyRow()];
   const searchHistory = vi
     .fn()
     .mockReturnValueOnce(new Promise(() => {}))
@@ -1204,6 +1198,64 @@ it("履歴の非表示で検索を中止し、再表示時に同じ条件で取�
   expect(searchHistory).toHaveBeenCalledTimes(2);
   expect(searchHistory.mock.lastCall?.[0]).toEqual({});
   cleanupRestored();
+});
+
+it("履歴が空でも本人の対戦分析と分析・遭遇記録なしを表示する", async () => {
+  harness.slots = [];
+  const page = Object.assign(new EventTarget(), { hidden: false });
+  vi.stubGlobal("document", page);
+  const searchHistory = vi.fn().mockResolvedValue([]);
+  const session = { searchHistory } as unknown as SyncSession;
+  const view = () => {
+    harness.cursor = 0;
+    return renderToStaticMarkup(BattleHistory({ session, visible: true }));
+  };
+  expect(view()).toContain("取得中");
+  const cleanup = harness.effect?.();
+  await vi.waitFor(() => expect(view()).toContain("対戦はありません"));
+  const html = view();
+  expect(html).toContain('aria-label="本人の対戦分析"');
+  expect(html).toContain("構築版の分析: 記録なし");
+  expect(html).toContain("遭遇なし（6枠構築の記録なし）");
+  cleanup?.();
+});
+
+it("本人の対戦分析を構築版で切り替え、勝率・選出率・遭遇結果を表示する", () => {
+  harness.slots = [];
+  const battles = historyAnalysisBattles();
+  const view = () => {
+    harness.cursor = 0;
+    return HistoryAnalysis({ battles });
+  };
+  let tree = view();
+  let html = renderToStaticMarkup(tree);
+  expect(html).toContain('aria-label="本人の対戦分析"');
+  expect(html).toContain("勝率: 50%（1/2）");
+  expect(html).toContain("第1枠: 50%（1/2）");
+  expect(html).toContain("第2枠: 50%（1/2）");
+  expect(html).toContain(
+    "bulbasaur・charizard・mew・pikachu・snorlax・squirtle：2件",
+  );
+  expect(html).not.toContain("mewtwo");
+  const select = descendants(tree).find(
+    (element) => element.type === "select",
+  ) as ReactElement<{
+    onChange?: (event: { target: { value: string } }) => void;
+  }>;
+  const options = descendants(select).filter(
+    (element) => element.type === "option",
+  ) as ReactElement<{ value?: string }>[];
+  expect(options).toHaveLength(2);
+  select.props.onChange?.({
+    target: { value: options[1]?.props.value ?? "" },
+  });
+  tree = view();
+  html = renderToStaticMarkup(tree);
+  expect(html).toContain("勝率: 記録なし（0/0）");
+  expect(html).not.toContain("勝率: 50%");
+  expect(html).toContain("第1枠: 100%（1/1）");
+  expect(html).toContain("第1枠・第2枠: 1回、100%（1/1）");
+  expect(html).toContain("squirtle：2件");
 });
 
 it("競合・保存停止をデータ管理の非表示領域から分離して通知する", () => {

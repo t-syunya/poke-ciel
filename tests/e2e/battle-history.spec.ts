@@ -12,6 +12,7 @@ import {
 } from "../../packages/domain/src/index";
 import { encode } from "../../packages/master/src/catalog.mjs";
 import { battleResource } from "../fixtures/battle-resource.mjs";
+import { historyAnalysisBattles } from "../fixtures/history-analysis.mjs";
 import rawCatalog from "../fixtures/m04-catalog.json";
 
 const owner = "poke-ciel-private-trial";
@@ -102,6 +103,12 @@ function historyBattle(version: string, engineVersion = "m02-v2") {
   );
 }
 
+const analysisItems = historyAnalysisBattles().map((payload) => ({
+  resourceId: payload.id,
+  revision: payload.revision,
+  payload,
+}));
+
 test.beforeEach(async ({ page }) => {
   await page.route("**/api/me", (route) =>
     route.fulfill({ json: { id: owner } }),
@@ -159,6 +166,74 @@ test("本人一覧を開始日時の両端と全条件で検索し詳細・空�
   await search.click();
   await expect(view.getByRole("alert")).toBeVisible();
   expect(requests).toBe(2 + mismatches.length);
+});
+
+test("本人の対戦分析を構築版で切り替え、記録なしと本人切替後の非表示を確認する", async ({
+  page,
+}) => {
+  let currentOwner = owner;
+  await page.route("**/api/me", (route) =>
+    route.fulfill({ json: { id: currentOwner } }),
+  );
+  await page.route("**/api/resources?kind=battle", (route) => {
+    const requestOwner = route.request().headers()["x-expected-owner"];
+    expect(requestOwner).toBe(currentOwner);
+    return route.fulfill({
+      json: {
+        items: requestOwner === owner ? analysisItems : [],
+        nextCursor: null,
+      },
+    });
+  });
+  await page.goto(url);
+  await page.getByRole("button", { name: "対戦履歴" }).click();
+  const history = page.locator("#workspace-history");
+  await history.getByRole("button", { name: "履歴を検索" }).click();
+  const analysis = history.getByRole("region", {
+    name: "本人の対戦分析",
+    exact: true,
+  });
+  await expect(analysis).toBeVisible();
+  const version = analysis.getByLabel("構築版", { exact: true });
+  await expect(version.locator("option")).toHaveCount(2);
+  await expect(analysis).toContainText(/勝率[\s\S]*50(?:\.0+)?%/);
+  await expect(analysis).toContainText(/選出率[\s\S]*50(?:\.0+)?%/);
+  const encounters = analysis.getByRole("region", {
+    name: "遭遇結果",
+    exact: true,
+  });
+  for (const speciesId of [
+    "bulbasaur",
+    "charizard",
+    "mew",
+    "pikachu",
+    "snorlax",
+    "squirtle",
+  ]) {
+    await expect(encounters).toContainText(speciesId);
+  }
+  await expect(encounters).toContainText("2件");
+  await expect(encounters).not.toContainText("mewtwo");
+  await version.selectOption({ index: 1 });
+  await expect(analysis).toContainText(/勝率[\s\S]*記録なし/);
+  await expect(analysis).toContainText(/選出率[\s\S]*100(?:\.0+)?%/);
+  await expect(encounters).toContainText("2件");
+  await expect(encounters).not.toContainText("mewtwo");
+  await history.locator("summary").first().click();
+  await expect(
+    history.locator("details[open]").getByText("メモ：分析メモ"),
+  ).toBeVisible();
+
+  currentOwner = "other-analysis-owner";
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect(page.locator("#workspace-history")).toHaveCount(0);
+  await expect(
+    page.getByRole("region", { name: "本人の対戦分析", exact: true }),
+  ).toHaveCount(0);
+  await expect(page.getByText("メモ：分析メモ")).toHaveCount(0);
+  await expect(
+    page.getByText("本人確認ができるまで対戦履歴は表示されません。"),
+  ).toBeVisible();
 });
 
 test("履歴の当時版と最新版を独立した仮想下書きで比較する", async ({ page }) => {
@@ -798,5 +873,8 @@ test("履歴の次ページが失敗したら部分結果も空表示も出さ�
     "対戦履歴を取得できません",
   );
   await expect(view.locator("summary")).toHaveCount(0);
+  await expect(
+    view.getByRole("region", { name: "本人の対戦分析" }),
+  ).toHaveCount(0);
   await expect(view.getByText(/終了した対戦はありません/)).toHaveCount(0);
 });
