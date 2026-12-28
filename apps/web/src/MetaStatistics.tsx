@@ -21,50 +21,83 @@ export function MetaContent({
 }) {
   if (result.status === "unavailable" || !result.data)
     return (
-      <p>
-        環境統計は利用できません。未掲載候補を含め、統計による候補の除外は行いません。
-      </p>
+      <div className="meta-content">
+        <div className="ui-card meta-summary">
+          <p className="ui-status" data-tone="missing">
+            環境統計は利用できません。未掲載候補を含め、統計による候補の除外は行いません。
+          </p>
+        </div>
+      </div>
     );
   const data = result.data;
   return (
-    <>
-      <p>{data.attribution}</p>
-      <p>
-        版: {result.version} / 種族・フォルム: {speciesName ?? data.speciesId}
-      </p>
-      <p>
-        取得日: {new Date(data.fetchedAt).toISOString()} / 集計日:{" "}
-        {data.sourceDate ?? "不明"}
-      </p>
-      {result.status === "stale" && (
-        <output>
-          更新待ち、または更新に失敗したため、旧正常版を表示しています。
-        </output>
-      )}
-      <p>
-        周辺統計です。技などを結ぶ個体の結合確率ではありません。未掲載は0%を意味しません。
-      </p>
-      {categories.map((category) => (
-        <section key={category} aria-label={labels[category]}>
-          <h3>{labels[category]}</h3>
-          {data.missing.includes(category) && <p>欠損あり</p>}
-          {data.groups[category].length ? (
-            <ul>
-              {data.groups[category].map((entry) => (
-                <li key={entry.rank}>
-                  {entry.rank}位 {entry.label}:{" "}
-                  {entry.percentage === null
-                    ? "割合不明"
-                    : `${entry.percentage}%`}
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p>掲載データなし</p>
-          )}
-        </section>
-      ))}
-    </>
+    <div className="meta-content">
+      <div className="ui-card meta-summary">
+        <p>{data.attribution}</p>
+        <p>
+          版: {result.version} / 種族・フォルム: {speciesName ?? data.speciesId}
+        </p>
+        <p>
+          取得日: {new Date(data.fetchedAt).toISOString()} / 集計日:{" "}
+          {data.sourceDate ?? "不明"}
+        </p>
+        {result.status === "stale" ? (
+          <output className="ui-status" data-tone="warning">
+            旧版: 更新待ち、または更新に失敗したため、旧正常版を表示しています。
+          </output>
+        ) : (
+          <p className="ui-status" data-tone="success">
+            正常
+          </p>
+        )}
+        <p>
+          周辺統計です。技などを結ぶ個体の結合確率ではありません。未掲載は0%を意味しません。
+        </p>
+      </div>
+      <div className="meta-categories">
+        {categories.map((category) => {
+          const missing = data.missing.includes(category);
+          const entries = data.groups[category];
+          const state =
+            entries.length === 0
+              ? "unpublished"
+              : missing
+                ? "missing"
+                : "fresh";
+          return (
+            <section
+              key={category}
+              className="ui-card meta-category"
+              aria-label={labels[category]}
+              data-state={state}
+            >
+              <h3>{labels[category]}</h3>
+              {missing && (
+                <p className="ui-status" data-tone="missing">
+                  欠損あり
+                </p>
+              )}
+              {entries.length ? (
+                <ul>
+                  {entries.map((entry) => (
+                    <li key={entry.rank}>
+                      {entry.rank}位 {entry.label}:{" "}
+                      {entry.percentage === null
+                        ? "割合不明"
+                        : `${entry.percentage}%`}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="ui-status" data-tone="neutral">
+                  掲載データなし
+                </p>
+              )}
+            </section>
+          );
+        })}
+      </div>
+    </div>
   );
 }
 
