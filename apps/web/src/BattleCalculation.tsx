@@ -13,6 +13,7 @@ import {
   type CalculationTargets,
   createBattleCalculationRunner,
   opponentBaseline,
+  resolveCalculationTargets,
 } from "./battleCalculationModel";
 import { CatalogChoice, type NamedEntry } from "./CatalogChoice";
 import { catalogDisplayName, statLabels } from "./freeCalculationPresentation";
@@ -297,34 +298,25 @@ function Comparison({
 export function BattleCalculation({
   editor,
   master,
+  targets,
+  change,
 }: {
   editor: BattleEditor;
   master: BattleCatalog;
+  targets: CalculationTargets;
+  change: (targets: CalculationTargets, side: "own" | "opponent") => void;
 }) {
   // View-only targets never change actual active slots or persisted selections.
-  const [selected, setSelected] = useState<CalculationTargets>({
-    own: editor.battle.latest?.activeSlots.own[0] ?? "",
-    opponent: editor.battle.latest?.activeSlots.opponent[0] ?? "",
-  });
-  const targets = {
-    own: editor.battle.own.some((row) => row?.id === selected.own)
-      ? selected.own
-      : "",
-    opponent: editor.battle.opponent.some(
-      (row) => row?.id === selected.opponent,
-    )
-      ? selected.opponent
-      : "",
-  };
+  const resolved = resolveCalculationTargets(editor.battle, targets);
   let comparison: ReactNode;
-  if (!targets.own || !targets.opponent) {
+  if (!resolved.own || !resolved.opponent) {
     comparison = <p>計算対象を選んでください。準備中も計算できます。</p>;
   } else {
     try {
       const baseline = opponentBaseline(
         master,
         editor.battle,
-        targets.opponent,
+        resolved.opponent,
       );
       comparison = (
         <Comparison
@@ -336,7 +328,7 @@ export function BattleCalculation({
           editor={editor}
           master={master}
           baseline={baseline}
-          targets={targets}
+          targets={resolved}
         />
       );
     } catch {
@@ -371,8 +363,10 @@ export function BattleCalculation({
                   key={member.id}
                   type="button"
                   aria-label={`${slot}: ${name}${marker ? `（${marker}）` : ""}`}
-                  aria-pressed={targets[side] === member.id}
-                  onClick={() => setSelected({ ...targets, [side]: member.id })}
+                  aria-pressed={resolved[side] === member.id}
+                  onClick={() =>
+                    change({ ...resolved, [side]: member.id }, side)
+                  }
                 >
                   {`${slot}: ${name}${marker ? `（${marker}）` : ""}`}
                 </button>

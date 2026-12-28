@@ -60,6 +60,18 @@ export function opponentBaseline(
 
 export type CalculationTargets = { own: string; opponent: string };
 
+export function resolveCalculationTargets(
+  battle: Battle,
+  targets: CalculationTargets,
+): CalculationTargets {
+  return {
+    own: battle.own.some((row) => row?.id === targets.own) ? targets.own : "",
+    opponent: battle.opponent.some((row) => row?.id === targets.opponent)
+      ? targets.opponent
+      : "",
+  };
+}
+
 export type BattleSelectionEntry = {
   member: BattleMember;
   slot: number;

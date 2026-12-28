@@ -418,6 +418,8 @@ describe("対戦画面の計算接続", () => {
   it("通常表示は日本語の種族名・技名・配分ラベルを使い、内部IDを表示しない", () => {
     const html = renderToStaticMarkup(
       createElement(BattleCalculation, {
+        targets: { own: id(3), opponent: id(4) },
+        change: vi.fn(),
         editor: createBattleEditor(fixture()),
         master: catalog,
       }),
@@ -451,6 +453,8 @@ describe("対戦画面の計算接続", () => {
     };
     const html = renderToStaticMarkup(
       createElement(BattleCalculation, {
+        targets: { own: id(3), opponent: id(4) },
+        change: vi.fn(),
         editor: createBattleEditor(revealed),
         master: missingNames,
       }),
@@ -465,6 +469,8 @@ describe("対戦画面の計算接続", () => {
 
     const unknownSpecies = renderToStaticMarkup(
       createElement(BattleCalculation, {
+        targets: { own: id(3), opponent: id(4) },
+        change: vi.fn(),
         editor: createBattleEditor(
           setOpponent(fixture(), 0, "unknownspecies", id(4)),
         ),
@@ -477,6 +483,8 @@ describe("対戦画面の計算接続", () => {
   it("計算時の同期例外は日本語の案内へ変換し、最大HP不整合の診断だけを保持する", () => {
     const catalogMismatch = renderToStaticMarkup(
       createElement(BattleCalculation, {
+        targets: { own: id(3), opponent: id(4) },
+        change: vi.fn(),
         editor: createBattleEditor(fixture()),
         master: { ...catalog, dataVersion: "other" },
       }),
@@ -494,6 +502,8 @@ describe("対戦画面の計算接続", () => {
     try {
       const staleHtml = renderToStaticMarkup(
         createElement(BattleCalculation, {
+          targets: { own: id(3), opponent: id(4) },
+          change: vi.fn(),
           editor: createBattleEditor(fixture()),
           master: catalog,
         }),
@@ -518,6 +528,8 @@ describe("対戦画面の計算接続", () => {
     };
     const maxHpMismatch = renderToStaticMarkup(
       createElement(BattleCalculation, {
+        targets: { own: id(3), opponent: id(4) },
+        change: vi.fn(),
         editor: createBattleEditor(battle),
         master: catalog,
       }),
@@ -535,6 +547,8 @@ describe("対戦画面の計算接続", () => {
         createElement(BattleCalculation, {
           editor: createBattleEditor(battle),
           master: catalog,
+          targets: { own: id(3), opponent: "" },
+          change: () => {},
         }),
       ),
     ).toContain("準備中も計算できます");
@@ -544,6 +558,8 @@ describe("対戦画面の計算接続", () => {
         createElement(BattleCalculation, {
           editor: createBattleEditor(battle),
           master: { ...catalog, species: [] },
+          targets: { own: id(3), opponent: id(4) },
+          change: () => {},
         }),
       ),
     ).toContain("固定版カタログの対象を確認できない");
@@ -583,6 +599,8 @@ describe("対戦画面の計算接続", () => {
     });
     const html = renderToStaticMarkup(
       createElement(BattleCalculation, {
+        targets: { own: id(3), opponent: id(5) },
+        change: vi.fn(),
         editor: createBattleEditor(battle),
         master: catalog,
       }),
