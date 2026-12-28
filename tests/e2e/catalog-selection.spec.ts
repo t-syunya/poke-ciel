@@ -190,7 +190,7 @@ test("通常の画面遷移で最新版を取得しIME・部分一致・キー�
   await query.fill("がぶり");
   await candidate.click();
   await expect(
-    view.getByRole("spinbutton", { name: "hp 配分", exact: true }),
+    view.getByRole("spinbutton", { name: "HP 配分", exact: true }),
   ).toHaveValue("0");
   await view
     .getByRole("button", { name: "端末に保存して同期", exact: true })
@@ -276,7 +276,7 @@ test("既存の配分不明は閲覧でき、確定前の保存を拒否して�
     .getByRole("button", { name: "全能力0で配分を確定", exact: true })
     .click();
   await expect(
-    view.getByRole("spinbutton", { name: "hp 配分", exact: true }),
+    view.getByRole("spinbutton", { name: "HP 配分", exact: true }),
   ).toHaveValue("0");
   expect(individual.build.statPoints).toBeNull();
 });

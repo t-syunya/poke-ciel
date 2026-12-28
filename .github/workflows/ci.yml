@@ -31,6 +31,13 @@ jobs:
         env:
           POKECIEL_PERFORMANCE_ENV: shared-ubuntu
       - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: task-65-screenshots
+          path: test-results/**/task-65-*.png
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
         with:
           name: worker-latency
           path: test-results/**/worker-latency.json
