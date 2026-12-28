@@ -292,6 +292,93 @@ function loadedMaster(editor: BattleEditor): BattleCatalog {
     rulesets: [],
   };
 }
+function calculationCatalog(withNames = true): BattleCatalog {
+  return {
+    dataVersion: "v",
+    species: [
+      {
+        id: build.speciesId,
+        ...(withNames ? { nameJa: "試験個体" } : {}),
+        baseStats: {
+          hp: 100,
+          atk: 100,
+          def: 100,
+          spa: 100,
+          spd: 100,
+          spe: 100,
+        },
+        abilities: ["pressure"],
+        learnset: ["synthetic"],
+        types: ["normal"],
+      },
+    ],
+    moves: [
+      {
+        id: "synthetic",
+        ...(withNames ? { nameJa: "試験技" } : {}),
+        type: "normal",
+        category: "physical",
+        basePower: 50,
+        accuracy: 100,
+        critRatio: 1,
+      },
+    ],
+    abilities: [],
+    items: [],
+    types: [],
+    rulesets: [
+      {
+        id: "r",
+        verified: true,
+        unsupported: [],
+        species: [build.speciesId],
+        items: [],
+        minLevel: 50,
+        maxLevel: 50,
+        maxMoves: 4,
+        maxPoints: 66,
+        bannedCombinations: [],
+      },
+    ],
+  };
+}
+function calculationView(editor: BattleEditor, master: BattleCatalog) {
+  const renderBattle = () => {
+    hooks.cursor = 0;
+    return BattleCalculation({ editor, master });
+  };
+  const buttons = (tree: unknown) =>
+    elements(tree).filter((element) => element.type === "button");
+  buttons(renderBattle())[0]?.props.onClick?.();
+  buttons(renderBattle())[1]?.props.onClick?.();
+  const comparison = elements(renderBattle()).find(
+    (element) => typeof element.type === "function",
+  );
+  if (!comparison) throw new Error("Missing comparison");
+  const comparisonProps = comparison.props;
+  const comparisonType = comparison.type as (
+    props: typeof comparisonProps,
+  ) => unknown;
+  const renderComparison = () => {
+    hooks.cursor = 1;
+    return comparisonType(comparisonProps);
+  };
+  const actualResults = (tree: unknown) => {
+    const element = elements(tree).find(
+      (candidate) =>
+        (candidate.props as { title?: string }).title === "実際の状態で計算",
+    );
+    if (!element) throw new Error("Missing results");
+    return element;
+  };
+  const renderResults = (element: Node) => {
+    hooks.cursor = 3;
+    return (element.type as (props: typeof element.props) => unknown)(
+      element.props,
+    );
+  };
+  return { renderBattle, renderComparison, actualResults, renderResults };
+}
 beforeEach(() => {
   const rows = new Map<string, string>();
   vi.stubGlobal("localStorage", {
@@ -1960,88 +2047,53 @@ it("計算対象ボタンは場・選出を変えず、対象の消失後は旧�
   expect(editor.battle.latest?.activeSlots).toEqual({ own: [], opponent: [] });
 });
 
+it("計算対象を選択済みでも計算できる技がなければ不足を案内する", () => {
+  const source = initial();
+  const own = source.battle.own[0];
+  if (!own?.startBuild) throw new Error("Missing own member");
+  own.startBuild.moves = [];
+  const editor = createBattleEditor(source.battle);
+  const view = calculationView(editor, calculationCatalog());
+  const output = text(
+    view.renderResults(view.actualResults(view.renderComparison())),
+  );
+  expect(output).toContain("計算できる技がありません。");
+  expect(output).toContain("相手の判明技を入力");
+  expect(output).toContain("「相手の全習得技を展開」を有効にしてください。");
+  expect(output).not.toContain("計算する自分と相手の対象を選んでください。");
+});
+
+it("計算入力の検査失敗は確認先と保持を案内し、修正後に再計算する", () => {
+  const editor = initial();
+  const before = structuredClone(editor);
+  const view = calculationView(editor, calculationCatalog());
+  let comparison = view.renderComparison();
+  const level = field(comparison, "レベル");
+  expect(level.props.value).toBe(50);
+  level.props.onChange?.({ target: { value: "" } });
+  comparison = view.renderComparison();
+  let output = text(view.renderResults(view.actualResults(comparison)));
+  expect(output).toContain("計算入力を確認してください。");
+  expect(output).toContain("相手のレベル・配分などを確認してください。");
+  expect(output).toContain("対戦の入力は保持しています。");
+  expect(output).not.toMatch(/Invalid|level|minimum/i);
+  expect(editor).toEqual(before);
+
+  field(comparison, "レベル").props.onChange?.({ target: { value: "50" } });
+  comparison = view.renderComparison();
+  output = text(view.renderResults(view.actualResults(comparison)));
+  expect(output).toContain("計算中");
+  expect(output).toContain("試験技");
+  expect(output).not.toContain("計算入力を確認してください。");
+  expect(editor).toEqual(before);
+});
+
 it("Worker失敗時は入力を保持して再計算経路を案内する", async () => {
   const editor = initial();
   const before = structuredClone(editor);
-  const master: BattleCatalog = {
-    dataVersion: "v",
-    species: [
-      {
-        id: build.speciesId,
-        nameJa: "試験個体",
-        baseStats: {
-          hp: 100,
-          atk: 100,
-          def: 100,
-          spa: 100,
-          spd: 100,
-          spe: 100,
-        },
-        abilities: ["pressure"],
-        learnset: ["synthetic"],
-        types: ["normal"],
-      },
-    ],
-    moves: [
-      {
-        id: "synthetic",
-        nameJa: "試験技",
-        type: "normal",
-        category: "physical",
-        basePower: 50,
-        accuracy: 100,
-        critRatio: 1,
-      },
-    ],
-    abilities: [],
-    items: [],
-    types: [],
-    rulesets: [
-      {
-        id: "r",
-        verified: true,
-        unsupported: [],
-        species: [build.speciesId],
-        items: [],
-        minLevel: 50,
-        maxLevel: 50,
-        maxMoves: 4,
-        maxPoints: 66,
-        bannedCombinations: [],
-      },
-    ],
-  };
-  const render = () => {
-    hooks.cursor = 0;
-    return BattleCalculation({ editor, master });
-  };
-  const buttons = (tree: unknown) =>
-    elements(tree).filter((element) => element.type === "button");
-  buttons(render())[0]?.props.onClick?.();
-  buttons(render())[1]?.props.onClick?.();
-  const comparisonElement = elements(render()).find(
-    (element) => typeof element.type === "function",
-  );
-  if (!comparisonElement) throw new Error("Missing comparison");
-  const comparisonProps = comparisonElement.props;
-  const comparisonType = comparisonElement.type as (
-    props: typeof comparisonProps,
-  ) => unknown;
-  hooks.cursor = 1;
-  const comparison = comparisonType(comparisonProps);
-  const resultsElement = elements(comparison).find(
-    (element) =>
-      (element.props as { title?: string }).title === "実際の状態で計算",
-  );
-  if (!resultsElement) throw new Error("Missing results");
-  const resultsProps = resultsElement.props;
-  const resultsType = resultsElement.type as (
-    props: typeof resultsProps,
-  ) => unknown;
-  const renderResults = () => {
-    hooks.cursor = 3;
-    return resultsType(resultsProps);
-  };
+  const view = calculationView(editor, calculationCatalog());
+  const results = view.actualResults(view.renderComparison());
+  const renderResults = () => view.renderResults(results);
   renderResults();
   matchupWorker.start.mockImplementation(() => {
     throw new Error("Worker unavailable");
@@ -2057,6 +2109,39 @@ it("Worker失敗時は入力を保持して再計算経路を案内する", asyn
   );
   expect(output).not.toContain("計算対象を選び直");
   expect(output).not.toContain("未対応・候補を除外しません");
+  expect(editor).toEqual(before);
+});
+
+it("正常完了した未対応結果は操作失敗と区別し、内部IDを表示しない", async () => {
+  const editor = initial();
+  const before = structuredClone(editor);
+  const view = calculationView(editor, calculationCatalog(false));
+  const results = view.actualResults(view.renderComparison());
+  const renderResults = () => view.renderResults(results);
+  renderResults();
+  matchupWorker.start.mockImplementation(() => ({
+    run: async (requests: readonly unknown[]) => ({
+      status: "completed" as const,
+      results: requests.map(() => ({
+        status: "unsupported" as const,
+        versions: editor.battle.versions,
+        reason: "internal-unsupported-id",
+      })),
+      total: requests.length,
+    }),
+    cancel: vi.fn(),
+    dispose: vi.fn(),
+  }));
+  hooks.effects.at(-1)?.();
+  await vi.waitFor(() =>
+    expect(text(renderResults())).toContain("未対応・候補を除外しません"),
+  );
+  const output = text(renderResults());
+  expect(output).toContain("名称不明");
+  expect(output).not.toContain("計算できませんでした。");
+  expect(output).not.toContain("internal-unsupported-id");
+  expect(output).not.toContain(build.speciesId);
+  expect(output).not.toContain("synthetic");
   expect(editor).toEqual(before);
 });
 

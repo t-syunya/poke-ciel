@@ -25,7 +25,9 @@ export type BattleCatalog = Omit<DamageMaster, "species" | "moves"> & {
 };
 
 function calculationErrorMessage(error: unknown) {
-  if (!(error instanceof Error)) return "計算入力を確認してください。";
+  const invalidInput =
+    "計算入力を確認してください。相手のレベル・配分などを確認してください。対戦の入力は保持しています。";
+  if (!(error instanceof Error)) return invalidInput;
   if (error.message === "Stale opponent assumption")
     return "相手の計算用仮定が古くなりました。計算対象を選び直して再試行してください。";
   if (error.message === "Catalog version mismatch")
@@ -36,7 +38,7 @@ function calculationErrorMessage(error: unknown) {
     )
   )
     return error.message;
-  return "計算入力を確認してください。";
+  return invalidInput;
 }
 
 function Results({
@@ -90,7 +92,11 @@ function Results({
   return (
     <section aria-label={title}>
       <h4>{title}</h4>
-      {!rows.length && <p>計算する自分と相手の対象を選んでください。</p>}
+      {!rows.length && (
+        <p>
+          計算できる技がありません。相手の判明技を入力するか、「相手の全習得技を展開」を有効にしてください。
+        </p>
+      )}
       {current?.failed && (
         <p role="alert">
           計算できませんでした。対戦の入力は保持しています。「相手の全習得技を展開」を切り替えるか、状態を変更して再試行してください。
