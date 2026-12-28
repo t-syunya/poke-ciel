@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import {
   duplicateIndividual,
   moveIndividual,
@@ -113,13 +113,49 @@ export async function copyPartyMember(
   return { ...party, slots };
 }
 
+export type CollectionSpeciesEntry = NamedEntry & {
+  abilities?: string[];
+};
+
 export type CollectionCatalog = {
-  species: NamedEntry[];
+  species: CollectionSpeciesEntry[];
   abilities: NamedEntry[];
   items: NamedEntry[];
   moves: NamedEntry[];
   rulesets: NamedEntry[];
 };
+
+export function abilityChoicesForSpecies(
+  speciesId: string,
+  catalog: Pick<CollectionCatalog, "species" | "abilities">,
+) {
+  const allowed = catalog.species.find(
+    (entry) => entry.id === speciesId,
+  )?.abilities;
+  if (!allowed?.length) return [];
+  return catalog.abilities.filter((entry) => allowed.includes(entry.id));
+}
+
+export function changeSpecies(
+  value: Extract<CollectionResource, { kind: "individual" }>,
+  speciesId: string,
+  catalog: Pick<CollectionCatalog, "species" | "abilities">,
+) {
+  if (value.build.speciesId === speciesId) return value;
+  const abilityChoices = abilityChoicesForSpecies(speciesId, catalog);
+  return {
+    ...value,
+    build: {
+      ...value.build,
+      speciesId: speciesId as typeof value.build.speciesId,
+      abilityId: abilityChoices.some(
+        (entry) => entry.id === value.build.abilityId,
+      )
+        ? value.build.abilityId
+        : null,
+    },
+  };
+}
 
 export function CollectionFields({
   value,
@@ -132,6 +168,10 @@ export function CollectionFields({
   catalog?: CollectionCatalog | undefined;
   copyMember?: ((slot: number) => void) | undefined;
 }) {
+  const abilityChoices =
+    value.kind === "individual" && catalog
+      ? abilityChoicesForSpecies(value.build.speciesId, catalog)
+      : [];
   if (value.kind === "individual")
     return (
       <>
@@ -155,36 +195,46 @@ export function CollectionFields({
                 }
               />
             ) : catalog ? (
-              <CatalogChoice
-                key={key}
-                label={
-                  {
-                    speciesId: "種族・フォルム",
-                    abilityId: "特性",
-                    itemId: "持ち物",
-                  }[key]
-                }
-                entries={
-                  catalog[
+              <Fragment key={key}>
+                <CatalogChoice
+                  label={
                     {
-                      speciesId: "species",
-                      abilityId: "abilities",
-                      itemId: "items",
-                    }[key] as "species" | "abilities" | "items"
-                  ]
-                }
-                value={value.build[key] ?? ""}
-                empty="未選択"
-                onChange={(selected) =>
-                  change({
-                    ...value,
-                    build: {
-                      ...value.build,
-                      [key]: selected || (key === "speciesId" ? "" : null),
-                    },
-                  })
-                }
-              />
+                      speciesId: "種族・フォルム",
+                      abilityId: "特性",
+                      itemId: "持ち物",
+                    }[key]
+                  }
+                  entries={
+                    key === "abilityId"
+                      ? abilityChoices
+                      : catalog[
+                          {
+                            speciesId: "species",
+                            abilityId: "abilities",
+                            itemId: "items",
+                          }[key] as "species" | "abilities" | "items"
+                        ]
+                  }
+                  value={value.build[key] ?? ""}
+                  empty="未選択"
+                  onChange={(selected) => {
+                    if (key === "speciesId") {
+                      change(changeSpecies(value, selected, catalog));
+                      return;
+                    }
+                    change({
+                      ...value,
+                      build: {
+                        ...value.build,
+                        [key]: selected || null,
+                      },
+                    });
+                  }}
+                />
+                {key === "abilityId" && abilityChoices.length === 0 && (
+                  <output>特性候補はありません。</output>
+                )}
+              </Fragment>
             ) : (
               <label key={key}>
                 {
@@ -196,17 +246,20 @@ export function CollectionFields({
                   }[key]
                 }
                 <input
+                  readOnly={key !== "itemId"}
                   value={value.build[key] ?? ""}
-                  onChange={(event) =>
-                    change({
-                      ...value,
-                      build: {
-                        ...value.build,
-                        [key]:
-                          event.target.value ||
-                          (key === "speciesId" ? "" : null),
-                      },
-                    })
+                  onChange={
+                    key === "itemId"
+                      ? (event) =>
+                          change({
+                            ...value,
+                            build: {
+                              ...value.build,
+                              itemId: (event.target.value ||
+                                null) as typeof value.build.itemId,
+                            },
+                          })
+                      : undefined
                   }
                 />
               </label>
@@ -881,9 +934,10 @@ export function CollectionCatalogEditor({
         if (selectedVersion && result.dataVersion !== selectedVersion)
           throw new TypeError("Version mismatch");
         setCatalog(result.master as CollectionCatalog);
-        const current = latest.current.value;
+        const currentState = latest.current;
+        const current = currentState.value;
         if (current.kind === "party" && selectedVersion === null) {
-          latest.current.change({
+          currentState.change({
             ...current,
             dataVersion: result.dataVersion,
             engineVersion: "m02-v2",

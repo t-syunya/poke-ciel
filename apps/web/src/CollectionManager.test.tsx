@@ -4,8 +4,11 @@ import { expect, it } from "vitest";
 import { collectionResourceSchema } from "../../../packages/domain/src/index";
 import build from "../../../tests/fixtures/domain/build-v1.json";
 import {
+  abilityChoicesForSpecies,
   assertOwnStatPoints,
+  type CollectionCatalog,
   CollectionFields,
+  changeSpecies,
   copyCollection,
   copyPartyMember,
   movePartySlot,
@@ -351,6 +354,74 @@ it("登録編集に日本語の種族・特性・道具・4技検索を表示し
   ])
     expect(html).toContain(label);
   expect(value).toEqual(original);
+});
+
+it("選択した種族のabilitiesだけをカタログ順で特性候補として返す", () => {
+  const catalog: Pick<CollectionCatalog, "species" | "abilities"> = {
+    abilities: [
+      { id: "roughskin", nameJa: "試験粗皮" },
+      { id: "pressure", nameJa: "試験特性" },
+      { id: "sandveil", nameJa: "試験砂隠れ" },
+    ],
+    species: [
+      { id: "alpha", nameJa: "試験甲", abilities: ["sandveil", "roughskin"] },
+      { id: "empty", nameJa: "候補なし", abilities: [] },
+      { id: "missing", nameJa: "abilitiesなし" },
+    ],
+  };
+  expect(
+    abilityChoicesForSpecies("alpha", catalog).map(({ id }) => id),
+  ).toEqual(["roughskin", "sandveil"]);
+  for (const id of ["empty", "missing", "unknown", ""])
+    expect(abilityChoicesForSpecies(id, catalog)).toEqual([]);
+});
+
+it("異なる種族へ変更したときだけ有効な特性を保持し、無効または未知の特性を解除する", () => {
+  const catalog: Pick<CollectionCatalog, "species" | "abilities"> = {
+    abilities: [
+      { id: "pressure", nameJa: "試験特性" },
+      { id: "roughskin", nameJa: "試験粗皮" },
+    ],
+    species: [
+      { id: "alpha", nameJa: "試験甲", abilities: ["pressure"] },
+      { id: "beta", nameJa: "試験乙", abilities: ["pressure"] },
+      { id: "gamma", nameJa: "試験丙", abilities: ["roughskin"] },
+      { id: "empty", nameJa: "候補なし", abilities: [] },
+    ],
+  };
+  const make = (abilityId: string | null) => {
+    const value = collectionResourceSchema.parse({
+      schemaVersion: 1,
+      revision: 2,
+      id: build.id,
+      kind: "individual",
+      build: { ...build, revision: 2, speciesId: "alpha", abilityId },
+      memo: "原本",
+      boxId: null,
+    });
+    if (value.kind !== "individual") throw new Error("individual required");
+    return value;
+  };
+  const retained = make("pressure");
+  const original = structuredClone(retained);
+  expect(changeSpecies(retained, "beta", catalog)).toMatchObject({
+    id: retained.id,
+    memo: "原本",
+    build: { speciesId: "beta", abilityId: "pressure" },
+  });
+  expect(changeSpecies(retained, "gamma", catalog).build).toMatchObject({
+    speciesId: "gamma",
+    abilityId: null,
+  });
+  const unknown = make("futureability");
+  expect(changeSpecies(unknown, "alpha", catalog)).toBe(unknown);
+  expect(changeSpecies(unknown, "beta", catalog).build.abilityId).toBeNull();
+  expect(changeSpecies(make(null), "alpha", catalog).build).toMatchObject({
+    speciesId: "alpha",
+    abilityId: null,
+  });
+  expect(changeSpecies(retained, "empty", catalog).build.abilityId).toBeNull();
+  expect(retained).toEqual(original);
 });
 
 it("パーティのルール検索は版・空枠・未知の既存ルールを保持する", () => {

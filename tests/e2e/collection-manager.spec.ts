@@ -1,7 +1,94 @@
-import { expect, type Page, test } from "@playwright/test";
+import { createHash } from "node:crypto";
+import { expect, type Page, type Route, test } from "@playwright/test";
+import { encode } from "../../packages/master/src/catalog.mjs";
 import build from "../fixtures/domain/build-v1.json";
 import catalog from "../fixtures/m04-catalog.json";
 import { mockOwner, switchWorkspace } from "./helpers/workspace";
+
+function abilityCatalog(
+  betaAbilities: string[] = ["pressure"],
+  withForm = false,
+) {
+  const extended = structuredClone(catalog);
+  extended.master.abilities.push({
+    aliases: [],
+    id: "roughskin",
+    nameEvidence: "synthetic TASK-52 test",
+    nameJa: "試験粗皮",
+  });
+  const alpha = extended.master.species.find((entry) => entry.id === "alpha");
+  const beta = extended.master.species.find((entry) => entry.id === "beta");
+  if (!alpha || !beta) throw new Error("fixture species missing");
+  alpha.abilities = ["roughskin", "pressure"];
+  beta.abilities = betaAbilities;
+  if (withForm) {
+    const form = structuredClone(alpha);
+    Object.assign(form, {
+      id: "alphaform",
+      nameJa: "試験甲・形態",
+      baseSpeciesId: "alpha",
+      abilities: ["roughskin"],
+    });
+    extended.master.species.push(form);
+  }
+  extended.master.abilities.sort((a, b) =>
+    a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
+  );
+  extended.master.species.sort((a, b) =>
+    a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
+  );
+  extended.sha256 = createHash("sha256")
+    .update(encode(extended.master))
+    .digest("hex");
+  return extended;
+}
+
+function savedIndividualDraft(abilityId = "pressure") {
+  const id = "10000000-0000-4000-8000-000000000052";
+  const resource = {
+    schemaVersion: 1,
+    revision: 0,
+    id,
+    kind: "individual",
+    build: {
+      ...build,
+      id,
+      revision: 0,
+      speciesId: "alpha",
+      abilityId,
+      statPoints: { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
+    },
+    memo: "原本",
+    boxId: null,
+  };
+  return { resourceId: id, revision: 0, payload: resource };
+}
+
+async function openSavedIndividual(
+  page: Page,
+  catalogHandler: (route: Route) => Promise<void> | void,
+  draft = savedIndividualDraft(),
+) {
+  await mockOwner(page, "m04-ability-fallback");
+  await page.route("**/api/catalog**", catalogHandler);
+  await page.route("**/api/resources?*", (route) =>
+    route.fulfill({
+      json: { items: [draft], nextCursor: null },
+    }),
+  );
+  await page.route(`**/api/resources/${draft.resourceId}`, (route) =>
+    route.fulfill({ json: draft }),
+  );
+  await page.goto("/");
+  await switchWorkspace(page, "個体・パーティ管理");
+  const view = page.getByRole("region", {
+    name: "個体・ボックス・パーティ管理",
+    exact: true,
+  });
+  await view.getByRole("button", { name: "一覧を取得" }).click();
+  await view.getByRole("button", { name: "編集", exact: true }).click();
+  return view;
+}
 
 test("新規ボックスを作成しゴミ箱状態を再読込後も保持して復元する", async ({
   page,
@@ -124,7 +211,7 @@ test("新規登録をオフラインで端末保存し、再読込・応答消�
     connected ? route.fulfill({ json: { id: owner } }) : route.abort(),
   );
   await page.route("**/api/catalog**", (route) =>
-    route.fulfill({ status: 503, json: {} }),
+    route.fulfill({ json: abilityCatalog() }),
   );
   await page.route("**/api/resources", (route) => {
     const input = route.request().postDataJSON();
@@ -147,7 +234,9 @@ test("新規登録をオフラインで端末保存し、再読込・応答消�
     exact: true,
   });
   await view.getByRole("button", { name: "新規作成", exact: true }).click();
-  await view.getByLabel("種族・フォルム", { exact: true }).fill("alpha");
+  await view
+    .getByRole("combobox", { name: "種族・フォルム", exact: true })
+    .selectOption("alpha");
   await view.getByLabel("メモ", { exact: true }).fill("オフラインの新規個体");
   connected = false;
   await view.getByRole("button", { name: "端末に保存して同期" }).click();
@@ -779,4 +868,180 @@ test("同期済みボックスをオフライン編集して再読込し、保�
   });
   expect(sends.length).toBeGreaterThan(1);
   expect(new Set(sends).size).toBe(1);
+});
+
+test("種族・フォルムを変更すると特性候補を限定し、有効な特性の保持・無効な特性の解除・0件表示を保存する", async ({
+  page,
+}) => {
+  const extended = abilityCatalog(["pressure"], true);
+
+  let saved: { id: string; build: Record<string, unknown> } | undefined;
+  await mockOwner(page, "m04-ability-candidates");
+  await page.route("**/api/catalog**", (route) =>
+    route.fulfill({ json: extended }),
+  );
+  await page.route("**/api/resources", (route) => {
+    saved = route.request().postDataJSON();
+    return route.fulfill({
+      status: 201,
+      json: { resourceId: saved?.id, revision: 0 },
+    });
+  });
+
+  await page.goto("/");
+  await switchWorkspace(page, "個体・パーティ管理");
+  const view = page.getByRole("region", {
+    name: "個体・ボックス・パーティ管理",
+    exact: true,
+  });
+  await view.getByRole("button", { name: "新規作成", exact: true }).click();
+  const species = view.getByRole("combobox", {
+    name: "種族・フォルム",
+    exact: true,
+  });
+  const abilityChoice = view.getByRole("combobox", {
+    name: "特性",
+    exact: true,
+  });
+  await expect(
+    view.getByText("特性候補はありません。", { exact: true }),
+  ).toBeVisible();
+
+  await species.selectOption("alpha");
+  await expect(abilityChoice.locator("option")).toHaveText([
+    "未選択",
+    "試験特性",
+    "試験粗皮",
+  ]);
+  await abilityChoice.selectOption("pressure");
+  await species.selectOption("beta");
+  await expect(abilityChoice).toHaveValue("pressure");
+  await expect(abilityChoice.locator("option")).toHaveText([
+    "未選択",
+    "試験特性",
+  ]);
+  await species.selectOption("alphaform");
+  await expect(abilityChoice).toHaveValue("");
+  await expect(abilityChoice.locator("option")).toHaveText([
+    "未選択",
+    "試験粗皮",
+  ]);
+  await species.selectOption("");
+  await expect(
+    view.getByText("特性候補はありません。", { exact: true }),
+  ).toBeVisible();
+  await species.selectOption("alpha");
+  await abilityChoice.selectOption("roughskin");
+
+  await view
+    .getByRole("button", { name: "端末に保存して同期", exact: true })
+    .click();
+  await expect(view).toContainText("端末に保存しました");
+  await expect
+    .poll(() => saved?.build)
+    .toMatchObject({
+      speciesId: "alpha",
+      abilityId: "roughskin",
+    });
+});
+
+test("読込中は種族と特性を固定し、取得後も未保存のメモを保持する", async ({
+  page,
+}) => {
+  let releaseCatalog = () => {};
+  const held = new Promise<void>((resolve) => {
+    releaseCatalog = resolve;
+  });
+  let first = true;
+  const view = await openSavedIndividual(page, async (route) => {
+    if (first) {
+      first = false;
+      await held;
+    }
+    await route.fulfill({ json: abilityCatalog(["roughskin"]) });
+  });
+  const species = view.getByLabel("種族・フォルム", { exact: true });
+  await expect(species).toHaveValue("alpha");
+  await expect(species).not.toBeEditable();
+  await expect(view.getByLabel("特性", { exact: true })).not.toBeEditable();
+  await view
+    .getByRole("textbox", { name: "メモ", exact: true })
+    .fill("未保存の変更");
+  await expect(view.getByLabel("特性", { exact: true })).toHaveValue(
+    "pressure",
+  );
+  releaseCatalog();
+  await expect(
+    view.getByLabel("種族・フォルムを検索", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    view.getByRole("textbox", { name: "メモ", exact: true }),
+  ).toHaveValue("未保存の変更");
+  await expect(
+    view.getByRole("combobox", { name: "種族・フォルム", exact: true }),
+  ).toHaveValue("alpha");
+  await expect(
+    view.getByRole("combobox", { name: "特性", exact: true }),
+  ).toHaveValue("pressure");
+});
+
+test("カタログ取得失敗では入力を変更せず、再試行成功時に有効な特性を保持する", async ({
+  page,
+}) => {
+  let available = false;
+  const extended = abilityCatalog(["pressure"]);
+  const view = await openSavedIndividual(page, (route) =>
+    available
+      ? route.fulfill({ json: extended })
+      : route.fulfill({ status: 503, json: {} }),
+  );
+  const species = view.getByLabel("種族・フォルム", { exact: true });
+  const ability = view.getByLabel("特性", { exact: true });
+  await expect(
+    view.getByRole("button", { name: "カタログ取得を再試行", exact: true }),
+  ).toBeVisible();
+  await expect(species).not.toBeEditable();
+  await expect(view.getByLabel("特性", { exact: true })).not.toBeEditable();
+  await view
+    .getByRole("textbox", { name: "メモ", exact: true })
+    .fill("未保存の変更");
+  await expect(ability).toHaveValue("pressure");
+  available = true;
+  await view
+    .getByRole("button", { name: "カタログ取得を再試行", exact: true })
+    .click();
+  await expect(
+    view.getByLabel("種族・フォルムを検索", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    view.getByRole("textbox", { name: "メモ", exact: true }),
+  ).toHaveValue("未保存の変更");
+  await expect(
+    view.getByRole("combobox", { name: "特性", exact: true }),
+  ).toHaveValue("pressure");
+});
+
+test("同じ種族を検索から再選択しても候補外の既存特性を保持し、別の種族への変更で解除する", async ({
+  page,
+}) => {
+  const view = await openSavedIndividual(
+    page,
+    (route) => route.fulfill({ json: abilityCatalog() }),
+    savedIndividualDraft("futureability"),
+  );
+  await expect(
+    view.getByLabel("種族・フォルムを検索", { exact: true }),
+  ).toBeVisible();
+  await view.getByLabel("種族・フォルムを検索", { exact: true }).fill("試験甲");
+  await view.getByLabel("種族・フォルムを検索", { exact: true }).press("Enter");
+  await view.getByLabel("種族・フォルムを検索", { exact: true }).fill("");
+  await expect(
+    view.getByRole("combobox", { name: "特性", exact: true }),
+  ).toHaveValue("futureability");
+  await view
+    .getByRole("combobox", { name: "種族・フォルム", exact: true })
+    .selectOption("beta");
+  await expect(
+    view.getByRole("combobox", { name: "特性", exact: true }),
+  ).toHaveValue("");
 });
