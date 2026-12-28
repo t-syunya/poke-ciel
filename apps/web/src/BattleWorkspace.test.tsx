@@ -2199,7 +2199,11 @@ it("相手検索は上下Enterで候補を登録し、IME変換中と結果な�
   expect(onChange).toHaveBeenCalledTimes(calls);
 });
 
-it("認証セッションの構築一覧をページ送りし、選択を保持して重複IDを更新する", async () => {
+it.each([
+  ["通常", false],
+  ["再取得", true],
+  ["再取得失敗", true],
+] as const)("認証セッションの構築一覧をページ送りし、%sページの結果を反映する", async (scenario, restarted) => {
   const party = partySchema.parse({
     schemaVersion: 1,
     revision: 0,
@@ -2211,15 +2215,26 @@ it("認証セッションの構築一覧をページ送りし、選択を保持�
     engineVersion: "m02-v2",
     slots: [null, null, null, null, null, null],
   });
+  const fresh = { ...party, id: id(51), name: "次の構築" };
   const listCollection = vi
     .fn()
     .mockResolvedValueOnce({ items: [{ payload: party }], nextCursor: "next" })
-    .mockResolvedValueOnce({
-      items: [
-        { payload: { ...party, name: "更新された構築" } },
-        { payload: { ...party, id: id(51), name: "次の構築" } },
-      ],
-      nextCursor: null,
+    .mockImplementationOnce(async (_kind, _cursor, _signal, restart) => {
+      if (restarted) restart();
+      if (scenario === "再取得失敗") throw new Error("offline");
+      return restarted
+        ? {
+            items: [{ payload: fresh }],
+            nextCursor: null,
+            restarted: true,
+          }
+        : {
+            items: [
+              { payload: { ...party, name: "更新された構築" } },
+              { payload: fresh },
+            ],
+            nextCursor: null,
+          };
     });
   const render = () => {
     hooks.cursor = 0;
@@ -2254,14 +2269,28 @@ it("認証セッションの構築一覧をページ送りし、選択を保持�
       elements(render()).find((e) => e.type === "fieldset")?.props.disabled,
     ).toBe(false),
   );
-  expect(listCollection).toHaveBeenLastCalledWith("party", "next");
+  expect(listCollection).toHaveBeenLastCalledWith(
+    "party",
+    "next",
+    undefined,
+    expect.any(Function),
+  );
+  if (scenario === "再取得失敗") {
+    expect(
+      elements(render()).some(
+        (e) =>
+          e.props.children === "次の構築を表示" || e.props.value === party.id,
+      ),
+    ).toBe(false);
+    return;
+  }
   const selector = field(render(), "保存済み構築");
-  expect(selector.props.value).toBe(party.id);
+  expect(selector.props.value).toBe(restarted ? "" : party.id);
   expect(
-    elements(selector).filter(
-      (e) => e.type === "option" && e.props.value === party.id,
-    ),
-  ).toHaveLength(1);
+    elements(selector)
+      .filter((e) => e.type === "option" && e.props.value)
+      .map((e) => e.props.value),
+  ).toEqual(restarted ? [fresh.id] : [party.id, fresh.id]);
   expect(
     elements(render()).some((e) => e.props.children === "次の構築を表示"),
   ).toBe(false);

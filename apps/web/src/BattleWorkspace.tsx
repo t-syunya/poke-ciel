@@ -1506,16 +1506,32 @@ export function BattleWorkspace({
             type="button"
             onClick={() =>
               void perform(async (active) => {
-                const page = await session.listCollection("party", partyCursor);
+                const page = await session.listCollection(
+                  "party",
+                  partyCursor,
+                  undefined,
+                  () => {
+                    if (active()) {
+                      if (parties.some((party) => party.id === partyId))
+                        setPartyId("");
+                      setParties([]);
+                      setPartyCursor(null);
+                    }
+                  },
+                );
                 const rows = page.items.map((row) =>
                   partySchema.parse(row.payload),
                 );
                 if (!active()) return;
-                const merged = new Map(
-                  parties.map((party) => [party.id, party]),
-                );
-                for (const party of rows) merged.set(party.id, party);
-                setParties([...merged.values()]);
+                if (page.restarted) {
+                  setParties(rows);
+                } else {
+                  const merged = new Map(
+                    parties.map((party) => [party.id, party]),
+                  );
+                  for (const party of rows) merged.set(party.id, party);
+                  setParties([...merged.values()]);
+                }
                 setPartyCursor(page.nextCursor);
               })
             }
