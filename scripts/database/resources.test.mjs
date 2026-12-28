@@ -28,8 +28,11 @@ import { syncTemporary } from "../../packages/database/src/temporary-sync.mjs";
 import {
   finishBattle,
   prepareBattle,
+  setOpponent,
   setSelection,
 } from "../../packages/domain/src/battle.ts";
+import { exportHistoryJson } from "../../packages/history/src/export-json.ts";
+import { HISTORY_JSON_MAX_BYTES } from "../../packages/history/src/import-json.ts";
 import {
   sweepTemporary,
   TEMPORARY_MS,
@@ -1800,6 +1803,347 @@ test("history searches all approved battle pages or rejects the entire read", as
   await assert.rejects(session.searchHistory(), /collection unavailable/);
   assert.equal(authenticated, "other");
   assert.equal(session.owner, null);
+});
+
+function historyImportBattle(
+  id,
+  startedAt,
+  memo,
+  { partyId, memberId, buildId, opponentId },
+) {
+  const versions = {
+    rulesetId: "test",
+    dataVersion: "test",
+    engineVersion: "m02-v2",
+  };
+  const individual = {
+    schemaVersion: 1,
+    revision: 0,
+    kind: "individual",
+    id: buildId,
+    build: { ...build, id: buildId },
+    boxId: null,
+    memo: "",
+  };
+  const party = {
+    schemaVersion: 1,
+    revision: 0,
+    kind: "party",
+    id: partyId,
+    name: "取込元",
+    ...versions,
+    slots: [buildId, null, null, null, null, null],
+  };
+  const base = setOpponent(
+    prepareBattle(
+      party,
+      [individual],
+      versions,
+      () => ({ status: "legal", reasons: [] }),
+      { id, startedAt, nextPokemonId: () => memberId },
+    ),
+    0,
+    "pikachu",
+    opponentId,
+  );
+  return finishBattle(
+    { ...base, revision: 3, partyRevision: 2 },
+    {
+      outcome: "win",
+      reason: "取込試験",
+      tags: ["取込"],
+      memo,
+      finishedAt: "2026-12-06T01:00:00.000Z",
+    },
+  );
+}
+
+function historyImportRequest(f) {
+  const app = createApi(
+    f.db,
+    { origin: "https://example.test" },
+    {
+      api: {
+        getSession: async ({ headers }) =>
+          headers.get("cookie")
+            ? { user: { id: headers.get("cookie") } }
+            : null,
+      },
+    },
+  );
+  return (body, cookie = "owner") =>
+    app.request("https://example.test/api/history/import", {
+      method: "POST",
+      headers: {
+        origin: "https://example.test",
+        ...(cookie ? { cookie } : {}),
+        "content-type": "application/json",
+      },
+      body,
+    });
+}
+
+test("history import remaps IDs and leaves source rows, input and other owners unchanged", async (t) => {
+  const f = fixture();
+  t.after(() => f.sqlite.close());
+  const shared = {
+    partyId: crypto.randomUUID(),
+    memberId: crypto.randomUUID(),
+    buildId: crypto.randomUUID(),
+    opponentId: crypto.randomUUID(),
+  };
+  const source = [
+    historyImportBattle(
+      "00000000-0000-4000-8000-000000000121",
+      "2026-12-06T00:00:00.000Z",
+      "一件目",
+      shared,
+    ),
+    historyImportBattle(
+      "00000000-0000-4000-8000-000000000122",
+      "2026-12-05T23:00:00.000Z",
+      "二件目",
+      shared,
+    ),
+  ];
+  await f.resources.create("owner", {
+    schemaVersion: 1,
+    revision: 0,
+    kind: "box",
+    id: source[0].id,
+    name: "原本",
+  });
+  await f.resources.create("other", {
+    schemaVersion: 1,
+    revision: 0,
+    kind: "box",
+    id: crypto.randomUUID(),
+    name: "別所有者",
+  });
+  const originalRow = f.sqlite
+    .prepare("SELECT * FROM resources WHERE id=?")
+    .get(source[0].id);
+  const count = (table) =>
+    f.sqlite.prepare(`SELECT count(*) AS n FROM ${table}`).get().n;
+  const mutationsBefore = count("resource_mutations");
+  const sourceBefore = structuredClone(source);
+  const raw = exportHistoryJson(source);
+  const body =
+    raw + " ".repeat(HISTORY_JSON_MAX_BYTES - Buffer.byteLength(raw));
+  assert.equal(Buffer.byteLength(body), HISTORY_JSON_MAX_BYTES);
+  const response = await historyImportRequest(f)(body);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  const result = await response.json();
+  assert.deepEqual(Object.keys(result).sort(), ["imported", "resourceIds"]);
+  assert.equal(result.imported, source.length);
+  assert.equal(new Set(result.resourceIds).size, source.length);
+  assert.deepEqual(source, sourceBefore);
+  assert.deepEqual(JSON.parse(raw).battles, sourceBefore);
+
+  const importedRows = result.resourceIds.map((id) =>
+    f.sqlite.prepare("SELECT * FROM resources WHERE id=?").get(id),
+  );
+  assert.ok(importedRows.every((row) => row?.owner_id === "owner"));
+  assert.ok(importedRows.every((row) => row.revision === 0));
+  assert.ok(importedRows.every((row) => row.deleted_at === null));
+  assert.ok(importedRows.every((row) => row.last_mutation === null));
+  const payloads = importedRows.map((row) => JSON.parse(row.payload));
+  assert.ok(payloads.every((payload) => payload.revision === 0));
+  assert.deepEqual(
+    payloads.map((payload) => payload.id),
+    importedRows.map((row) => row.id),
+  );
+  for (const payload of payloads) {
+    assert.notEqual(payload.partyId, shared.partyId);
+    assert.notEqual(payload.own[0].id, shared.memberId);
+    assert.equal(payload.own[0].revealed.pokemonId, payload.own[0].id);
+    assert.notEqual(payload.own[0].startBuild.id, shared.buildId);
+    assert.notEqual(payload.opponent[0].id, shared.opponentId);
+    assert.equal(
+      payload.opponent[0].revealed.pokemonId,
+      payload.opponent[0].id,
+    );
+  }
+  for (const get of [
+    (payload) => payload.partyId,
+    (payload) => payload.own[0].id,
+    (payload) => payload.own[0].startBuild.id,
+    (payload) => payload.opponent[0].id,
+  ])
+    assert.equal(get(payloads[0]), get(payloads[1]));
+  assert.ok(
+    result.resourceIds.every((id) => !source.some((row) => row.id === id)),
+  );
+  assert.deepEqual(
+    f.sqlite.prepare("SELECT * FROM resources WHERE id=?").get(source[0].id),
+    originalRow,
+  );
+  assert.equal(
+    f.sqlite
+      .prepare("SELECT count(*) AS n FROM resources WHERE owner_id='other'")
+      .get().n,
+    1,
+  );
+  assert.equal(count("resource_mutations"), mutationsBefore);
+});
+
+test("history import at revision limits preserves trash and restore", async (t) => {
+  const f = fixture();
+  t.after(() => f.sqlite.close());
+  const shared = {
+    partyId: crypto.randomUUID(),
+    memberId: crypto.randomUUID(),
+    buildId: crypto.randomUUID(),
+    opponentId: crypto.randomUUID(),
+  };
+  const source = [Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER - 1].map(
+    (revision, index) => ({
+      ...historyImportBattle(
+        crypto.randomUUID(),
+        `2026-12-0${index + 5}T00:00:00.000Z`,
+        `上限${index + 1}`,
+        shared,
+      ),
+      revision,
+    }),
+  );
+  const sourceBefore = structuredClone(source);
+  const response = await historyImportRequest(f)(exportHistoryJson(source));
+  assert.equal(response.status, 200);
+  const { resourceIds } = await response.json();
+  assert.deepEqual(source, sourceBefore);
+  for (const id of resourceIds) {
+    const lease = await f.resources.lease("owner", id);
+    await f.resources.lifecycle("owner", id, "trash", {
+      baseRevision: 0,
+      leaseToken: lease.token,
+      mutationId: crypto.randomUUID(),
+    });
+    await f.resources.lifecycle("owner", id, "restore", {
+      baseRevision: 1,
+      leaseToken: lease.token,
+      mutationId: crypto.randomUUID(),
+    });
+    const payload = JSON.parse((await f.resources.read("owner", id)).payload);
+    assert.equal(payload.revision, 2);
+  }
+});
+
+test("history import rejects invalid input and rolls back on authorization loss or second-row failure", async (t) => {
+  const f = fixture();
+  t.after(() => f.sqlite.close());
+  const request = historyImportRequest(f);
+  const shared = {
+    partyId: crypto.randomUUID(),
+    memberId: crypto.randomUUID(),
+    buildId: crypto.randomUUID(),
+    opponentId: crypto.randomUUID(),
+  };
+  const source = [
+    historyImportBattle(
+      crypto.randomUUID(),
+      "2026-12-06T00:00:00.000Z",
+      "先",
+      shared,
+    ),
+    historyImportBattle(
+      crypto.randomUUID(),
+      "2026-12-05T00:00:00.000Z",
+      "後",
+      shared,
+    ),
+  ];
+  const raw = exportHistoryJson(source);
+  const cases = [
+    [raw, "", 401],
+    [new Uint8Array([0xff]), "owner", 400],
+    [
+      raw.replace(
+        '"kind":"history-export"',
+        '"kind":"history-export","kind":"history-export"',
+      ),
+      "owner",
+      400,
+    ],
+    [
+      raw + " ".repeat(HISTORY_JSON_MAX_BYTES - Buffer.byteLength(raw) + 1),
+      "owner",
+      400,
+    ],
+    [
+      JSON.stringify({
+        schemaVersion: 1,
+        kind: "history-export",
+        battles: [battleResource()],
+      }),
+      "owner",
+      400,
+    ],
+  ];
+  for (const [body, cookie, status] of cases) {
+    assert.equal((await request(body, cookie)).status, status);
+    assert.equal(
+      f.sqlite.prepare("SELECT count(*) AS n FROM resources").get().n,
+      0,
+    );
+  }
+  const empty = await request(exportHistoryJson([]));
+  assert.equal(empty.status, 200);
+  assert.deepEqual(await empty.json(), { imported: 0, resourceIds: [] });
+  await assert.rejects(f.resources.importHistory("owner", [battleResource()]));
+
+  const batch = f.db.batch;
+  f.db.batch = async (statements) => {
+    f.sqlite
+      .prepare(
+        "UPDATE resource_access SET status='suspended' WHERE user_id='owner'",
+      )
+      .run();
+    return batch(statements);
+  };
+  try {
+    assert.equal((await request(exportHistoryJson(source))).status, 403);
+  } finally {
+    f.db.batch = batch;
+    f.sqlite
+      .prepare(
+        "UPDATE resource_access SET status='approved' WHERE user_id='owner'",
+      )
+      .run();
+  }
+  assert.equal(
+    f.sqlite.prepare("SELECT count(*) AS n FROM resources").get().n,
+    0,
+  );
+
+  f.sqlite.exec(`CREATE TRIGGER fail_second_history_import
+    BEFORE INSERT ON resources WHEN NEW.id='${source[1].id}'
+    BEGIN SELECT RAISE(ABORT, 'injected second import failure'); END`);
+  await assert.rejects(
+    f.resources.importHistory("owner", source),
+    /injected second import failure/,
+  );
+  assert.equal(
+    f.sqlite.prepare("SELECT count(*) AS n FROM resources").get().n,
+    0,
+  );
+  f.sqlite.exec("DROP TRIGGER fail_second_history_import");
+  await f.resources.create("owner", {
+    schemaVersion: 1,
+    revision: 0,
+    kind: "box",
+    id: source[0].id,
+    name: "existing",
+  });
+  await assert.rejects(
+    f.resources.importHistory("owner", [source[1], source[0]]),
+    /UNIQUE/,
+  );
+  assert.equal(
+    f.sqlite.prepare("SELECT count(*) AS n FROM resources").get().n,
+    1,
+  );
 });
 
 test("battle discovery binds every page to the visible owner across delayed account switches", async (context) => {

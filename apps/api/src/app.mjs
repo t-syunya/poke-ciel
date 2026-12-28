@@ -12,6 +12,11 @@ import {
   uuidSchema,
 } from "../../../packages/domain/src/index.ts";
 import { TEMPORARY_BYTES } from "../../../packages/domain/src/temporary-limits.ts";
+import {
+  HISTORY_JSON_MAX_BYTES,
+  parseHistoryJson,
+  remapHistoryIds,
+} from "../../../packages/history/src/import-json.ts";
 import { productionMeta, speciesId } from "../../../packages/meta/src/index.ts";
 import {
   CatalogError,
@@ -91,7 +96,7 @@ export function createApi(
     c.set("owner", session.user.id);
     await next();
   });
-  async function body(c, flatMeta = false) {
+  async function bodyText(c, maxBytes) {
     // Bound the stream before JSON parsing; do not trust Content-Length.
     const reader = c.req.raw.body?.getReader();
     if (!reader) throw new TypeError();
@@ -101,12 +106,7 @@ export function createApi(
       const { done, value } = await reader.read();
       if (done) break;
       length += value.byteLength;
-      if (
-        length >
-        (c.req.path.startsWith("/api/temporary/")
-          ? TEMPORARY_BYTES
-          : PAYLOAD_BYTES)
-      ) {
+      if (length > maxBytes) {
         await reader.cancel();
         throw new TypeError();
       }
@@ -119,6 +119,15 @@ export function createApi(
       offset += chunk.byteLength;
     }
     const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return text;
+  }
+  async function body(c, flatMeta = false) {
+    const text = await bodyText(
+      c,
+      c.req.path.startsWith("/api/temporary/")
+        ? TEMPORARY_BYTES
+        : PAYLOAD_BYTES,
+    );
     // The meta contract is a flat two-field object. Count property tokens
     // before JSON.parse discards duplicate keys; nested structures are invalid.
     if (flatMeta) {
@@ -434,6 +443,13 @@ export function createApi(
       .first();
     if (access?.role !== "admin") return error(c, 403, "forbidden");
     await next();
+  });
+  app.post("/api/history/import", async (c) => {
+    const input = parseHistoryJson(await bodyText(c, HISTORY_JSON_MAX_BYTES));
+    const remapped = remapHistoryIds(input);
+    return c.json(
+      await resources.importHistory(c.get("owner"), remapped.battles),
+    );
   });
   app.post("/api/admin/invitations", async (c) => {
     const input = await body(c);
