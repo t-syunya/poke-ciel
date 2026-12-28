@@ -6,7 +6,7 @@ import {
   collectionResourceSchema,
 } from "../../../packages/domain/src/index";
 import build from "../../../tests/fixtures/domain/build-v1.json";
-import { CatalogChoice } from "./CatalogChoice";
+import { CatalogChoice, catalogChoices } from "./CatalogChoice";
 import {
   assertOwnStatPoints,
   type CollectionCatalog,
@@ -61,10 +61,82 @@ const moveCatalog: CollectionCatalog = {
   ],
 };
 
+const itemCatalog: CollectionCatalog = {
+  species: [
+    {
+      id: "alpha",
+      nameJa: "試験種族",
+      requiredItems: ["requiredb", "requireda"],
+    },
+    { id: "beta", nameJa: "試験第二", requiredItems: [] },
+    {
+      id: "namelessform",
+      nameJa: "名称欠損必須フォルム",
+      requiredItems: ["nameless", "requireda"],
+    },
+  ],
+  abilities: [],
+  items: [
+    { id: "requireda", nameJa: "道具甲" },
+    { id: "optionalb", nameJa: "道具乙" },
+    { id: "requiredb", nameJa: "道具丙" },
+    { id: "optionala", nameJa: "道具丁" },
+    { id: "nameless" },
+  ],
+  moves: [],
+  rulesets: [
+    {
+      id: "mixed",
+      nameJa: "混合ルール",
+      species: ["alpha", "beta"],
+      items: ["optionala", "requiredb", "optionalb", "requireda"],
+    },
+    {
+      id: "optional-only",
+      nameJa: "任意持ち物ルール",
+      species: ["beta", "alpha"],
+      items: ["optionala", "optionalb"],
+    },
+    {
+      id: "required-only",
+      nameJa: "必須持ち物ルール",
+      species: ["alpha", "namelessform"],
+      items: ["requireda"],
+    },
+    {
+      id: "nameless-only",
+      nameJa: "名称欠損必須ルール",
+      species: ["namelessform"],
+      items: ["nameless"],
+    },
+    { id: "missing-items", nameJa: "持ち物欠損ルール", species: ["alpha"] },
+    {
+      id: "empty-items",
+      nameJa: "候補空ルール",
+      species: ["beta"],
+      items: [],
+    },
+    {
+      id: "unknown-items",
+      nameJa: "カタログ外ルール",
+      species: ["beta"],
+      items: ["futureitem"],
+    },
+    {
+      id: "beta-only",
+      nameJa: "第二限定ルール",
+      species: ["beta"],
+      items: ["optionala"],
+    },
+  ],
+};
+
 type FieldElement = ReactElement<{
   children?: unknown;
   label?: string;
   entries?: { id: string; nameJa?: string }[];
+  keepOrder?: boolean;
+  value?: string;
   onChange?: (value: string) => void;
 }>;
 
@@ -110,11 +182,13 @@ function fieldsView({
   catalog,
   rulesetId,
   speciesId = "alpha",
+  itemId,
   moves = [],
 }: {
   catalog: CollectionCatalog;
   rulesetId?: string | undefined;
   speciesId?: string;
+  itemId?: string | null;
   moves?: string[];
 }) {
   const value = collectionResourceSchema.parse({
@@ -122,7 +196,12 @@ function fieldsView({
     revision: 0,
     id: build.id,
     kind: "individual",
-    build: { ...build, speciesId, moves },
+    build: {
+      ...build,
+      speciesId,
+      moves,
+      ...(itemId === undefined ? {} : { itemId }),
+    },
     memo: "",
     boxId: null,
   });
@@ -147,7 +226,23 @@ function fieldsView({
     if (!choice) throw new Error(`技${slot} choice not rendered`);
     return choice.props.entries?.map(({ id }) => id);
   };
-  return { html, value, moveEntries };
+  const itemChoice = () => {
+    const choice = descendants(tree).find(
+      (element) =>
+        element.type === CatalogChoice && element.props.label === "持ち物",
+    );
+    if (!choice) throw new Error("持ち物 choice not rendered");
+    return choice;
+  };
+  return {
+    html,
+    value,
+    moveEntries,
+    itemEntries: () => itemChoice().props.entries?.map(({ id }) => id),
+    itemOptions: () => itemChoice().props.entries,
+    itemValue: () => itemChoice().props.value,
+    itemKeepOrder: () => itemChoice().props.keepOrder,
+  };
 }
 
 it("パーティの選択枠だけを独立した個体へ差し替え、端末保存完了前には参照を変更しない", async () => {
@@ -635,6 +730,231 @@ it("種族の特性を先頭に並べ、特性・持ち物・技の全候補を�
     }),
   );
   expect(emptyAbilities).toContain("特性候補はありません。");
+});
+
+it("未指定ルールではフォーム必須持ち物を注記せず持ち物全件をカタログ順で候補にする", () => {
+  for (const rulesetId of [undefined, "", "未選択"]) {
+    const view = fieldsView({
+      catalog: itemCatalog,
+      rulesetId,
+      speciesId: "alpha",
+      itemId: "requireda",
+    });
+    expect(view.itemEntries()).toEqual([
+      "requireda",
+      "optionalb",
+      "requiredb",
+      "optionala",
+      "nameless",
+    ]);
+    expect(view.itemValue()).toBe("requireda");
+    expect(view.html).toContain(
+      '<option value="requireda" selected="">道具甲</option>',
+    );
+    expect(view.html).not.toContain("道具甲（必須）");
+  }
+});
+
+it("指定ルールでは対象フォルムの必須持ち物とルール許可の交差をカタログ順に絞り必須を付ける", () => {
+  const required = fieldsView({
+    catalog: itemCatalog,
+    rulesetId: "mixed",
+    speciesId: "alpha",
+    itemId: "requiredb",
+  });
+  expect(required.itemEntries()).toEqual(["requireda", "requiredb"]);
+  expect(required.itemOptions()).toEqual([
+    { id: "requireda", nameJa: "道具甲（必須）" },
+    { id: "requiredb", nameJa: "道具丙（必須）" },
+  ]);
+  expect(required.itemKeepOrder()).toBe(true);
+  expect(
+    catalogChoices(
+      required.itemOptions() ?? [],
+      "道具",
+      required.itemKeepOrder(),
+    ).map(({ id }) => id),
+  ).toEqual(["requireda", "requiredb"]);
+  expect(required.itemValue()).toBe("requiredb");
+  expect(required.html).toContain(
+    '<option value="requiredb" selected="">道具丙（必須）</option>',
+  );
+
+  const optional = fieldsView({
+    catalog: itemCatalog,
+    rulesetId: "optional-only",
+    speciesId: "beta",
+  });
+  expect(optional.itemEntries()).toEqual(["optionalb", "optionala"]);
+  expect(optional.itemOptions()).toEqual([
+    { id: "optionalb", nameJa: "道具乙" },
+    { id: "optionala", nameJa: "道具丁" },
+  ]);
+
+  const namelessRequired = fieldsView({
+    catalog: itemCatalog,
+    rulesetId: "nameless-only",
+    speciesId: "namelessform",
+    itemId: "nameless",
+  });
+  expect(namelessRequired.itemEntries()).toEqual(["nameless"]);
+  expect(namelessRequired.itemOptions()).toEqual([
+    { id: "nameless", nameJa: "名称不明" },
+  ]);
+  expect(namelessRequired.html).toContain(
+    '<option value="nameless" selected="">名称不明</option>',
+  );
+  expect(namelessRequired.html).not.toContain("名称不明（必須）");
+});
+
+it("候補外の選択済み持ち物は既知名と必須状態を保ち名称欠損と未知IDだけ名称不明にする", () => {
+  const knownOptional = fieldsView({
+    catalog: itemCatalog,
+    rulesetId: "required-only",
+    speciesId: "alpha",
+    itemId: "optionalb",
+  });
+  expect(knownOptional.itemEntries()).toEqual(["requireda"]);
+  expect(knownOptional.html).toContain(
+    '<option value="optionalb" selected="">道具乙（選択対象外）</option>',
+  );
+
+  const knownRequired = fieldsView({
+    catalog: itemCatalog,
+    rulesetId: "required-only",
+    speciesId: "alpha",
+    itemId: "requiredb",
+  });
+  expect(knownRequired.itemEntries()).toEqual(["requireda"]);
+  expect(knownRequired.html).toContain(
+    '<option value="requiredb" selected="">道具丙（必須・選択対象外）</option>',
+  );
+
+  const namelessRequired = fieldsView({
+    catalog: itemCatalog,
+    rulesetId: "required-only",
+    speciesId: "namelessform",
+    itemId: "nameless",
+  });
+  expect(namelessRequired.itemEntries()).toEqual(["requireda"]);
+  expect(namelessRequired.html).toContain(
+    '<option value="nameless" selected="">名称不明</option>',
+  );
+  expect(namelessRequired.html).not.toContain("名称不明（");
+
+  const unknown = fieldsView({
+    catalog: itemCatalog,
+    rulesetId: "required-only",
+    speciesId: "alpha",
+    itemId: "futureitem",
+  });
+  expect(unknown.itemEntries()).toEqual(["requireda"]);
+  expect(unknown.html).toContain(
+    '<option value="futureitem" selected="">名称不明</option>',
+  );
+  expect(unknown.html).not.toContain("名称不明（");
+});
+
+it("指定ルールが不明または対象外でも既知の必須持ち物を「必須・選択対象外」と表示する", () => {
+  for (const rulesetId of ["unknown", "beta-only"]) {
+    const view = fieldsView({
+      catalog: itemCatalog,
+      rulesetId,
+      speciesId: "alpha",
+      itemId: "requiredb",
+    });
+    expect(view.itemEntries(), rulesetId).toEqual([]);
+    expect(view.itemValue(), rulesetId).toBe("requiredb");
+    expect(view.html, rulesetId).toContain(
+      '<option value="requiredb" selected="">道具丙（必須・選択対象外）</option>',
+    );
+  }
+});
+
+it("指定ルールで持ち物候補を作れない場合は全件に戻さず理由を示し選択済みIDを保持する", () => {
+  const cases = [
+    [
+      "指定ルールのデータなし",
+      "alpha",
+      "unknown",
+      /指定ルールのデータがありません/,
+    ],
+    ["対象外フォルム", "alpha", "beta-only", /対象外/],
+    ["rule.items欠損", "alpha", "missing-items", /持ち物データがありません/],
+    [
+      "候補0件（空）",
+      "beta",
+      "empty-items",
+      /絞り込んだ持ち物候補がありません/,
+    ],
+    [
+      "候補0件（カタログ外）",
+      "beta",
+      "unknown-items",
+      /絞り込んだ持ち物候補がありません/,
+    ],
+    ["必須交差0件", "alpha", "optional-only", /必須持ち物がありません/],
+  ] as const;
+  for (const [name, speciesId, rulesetId, reason] of cases) {
+    const view = fieldsView({
+      catalog: itemCatalog,
+      rulesetId,
+      speciesId,
+      itemId: "optionala",
+    });
+    expect(view.itemEntries(), name).toEqual([]);
+    expect(view.itemValue(), name).toBe("optionala");
+    expect(view.html, name).toContain(
+      '<option value="optionala" selected="">道具丁（選択対象外）</option>',
+    );
+    expect(view.html, name).toMatch(reason);
+  }
+});
+
+it("種族・フォルムまたは検査ルールを変更すると持ち物候補を更新し選択済みIDを自動置換しない", () => {
+  const alpha = fieldsView({
+    catalog: itemCatalog,
+    rulesetId: "mixed",
+    speciesId: "alpha",
+    itemId: "requiredb",
+  });
+  expect(alpha.itemEntries()).toEqual(["requireda", "requiredb"]);
+  expect(alpha.itemValue()).toBe("requiredb");
+
+  const switched = changeSpecies(alpha.value, "beta");
+  expect(switched.build).toMatchObject({
+    speciesId: "beta",
+    itemId: "requiredb",
+  });
+  const beta = fieldsView({
+    catalog: itemCatalog,
+    rulesetId: "mixed",
+    speciesId: switched.build.speciesId,
+    itemId: switched.build.itemId,
+  });
+  expect(beta.itemEntries()).toEqual([
+    "requireda",
+    "optionalb",
+    "requiredb",
+    "optionala",
+  ]);
+  expect(beta.itemValue()).toBe("requiredb");
+  expect(beta.html).toContain(
+    '<option value="requiredb" selected="">道具丙</option>',
+  );
+
+  const ruleChanged = fieldsView({
+    catalog: itemCatalog,
+    rulesetId: "optional-only",
+    speciesId: beta.value.build.speciesId,
+    itemId: beta.value.build.itemId,
+  });
+  expect(ruleChanged.itemEntries()).toEqual(["optionalb", "optionala"]);
+  expect(ruleChanged.itemValue()).toBe("requiredb");
+  expect(ruleChanged.value.build.itemId).toBe("requiredb");
+  expect(ruleChanged.html).toContain(
+    '<option value="requiredb" selected="">道具丙（選択対象外）</option>',
+  );
 });
 
 it("未指定ルールでは技候補を全件表示し、指定ルールでは習得技をカタログ順に絞る", () => {

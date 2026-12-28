@@ -62,6 +62,7 @@ function savedIndividualDraft(abilityId = "pressure") {
       revision: 0,
       speciesId: "alpha",
       abilityId,
+      itemId: build.itemId as string | null,
       statPoints: { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
     },
     memo: "原本",
@@ -1841,7 +1842,7 @@ test("同期済みボックスをオフライン編集して再読込し、保�
 });
 
 for (const rule of ["", "synthetic"]) {
-  test(`種族変更後も特性を保持し、${rule ? "指定ルールの習得技候補と選択済み技を保持できる" : "ルール未指定の全技候補と選択済み技を保持できる"}`, async ({
+  test(`種族変更後も特性を保持し、${rule ? "指定ルールの技・持ち物候補と選択済みの値を保持できる" : "ルール未指定の全技・持ち物候補と選択済みの値を保持できる"}`, async ({
     page,
   }) => saveCatalogSelection(page, rule));
 }
@@ -1978,9 +1979,17 @@ async function saveCatalogSelection(page: Page, rule: string) {
       "試験技二",
       "試験技一",
     ]);
+    await expect(itemChoice.locator("option")).toHaveText([
+      "未選択",
+      "試験外道具（選択対象外）",
+      "試験道具",
+    ]);
     await expect(moveChoice).toHaveValue("outsidemove");
     await expect(moveChoice.locator("option:checked")).toHaveText(
       "試験外技（選択対象外）",
+    );
+    await expect(itemChoice.locator("option:checked")).toHaveText(
+      "試験外道具（選択対象外）",
     );
     await inspect.click();
     await expect(review).toContainText("合法性: illegal");
@@ -1997,7 +2006,13 @@ async function saveCatalogSelection(page: Page, rule: string) {
       "試験外技",
       "試験技一",
     ]);
+    await expect(itemChoice.locator("option")).toHaveText([
+      "未選択",
+      "試験道具",
+      "試験外道具",
+    ]);
     await expect(moveChoice.locator("option:checked")).toHaveText("試験外技");
+    await expect(itemChoice.locator("option:checked")).toHaveText("試験外道具");
   }
   await expect(abilityChoice).toHaveValue("roughskin");
   await expect(itemChoice).toHaveValue("outsideitem");
@@ -2018,6 +2033,96 @@ async function saveCatalogSelection(page: Page, rule: string) {
       moves: ["outsidemove"],
     });
 }
+
+test("保存済み個体編集で検査ルールとフォルム変更に応じて持ち物候補を更新し、選択値を保持する", async ({
+  page,
+}) => {
+  const extended = abilityCatalog(["pressure"], true);
+  const baseItem = extended.master.items[0];
+  const alpha = extended.master.species.find((entry) => entry.id === "alpha") as
+    | { requiredItems: string[] }
+    | undefined;
+  const form = extended.master.species.find(
+    (entry) => entry.id === "alphaform",
+  ) as { requiredItems: string[] } | undefined;
+  const rule = extended.master.rulesets.find(
+    (entry) => entry.id === "synthetic",
+  );
+  if (!baseItem || !alpha || !form || !rule)
+    throw new Error("fixture entries missing");
+  extended.master.items.push(
+    {
+      ...baseItem,
+      id: "outsideitem",
+      nameJa: "試験外道具",
+    },
+    {
+      ...baseItem,
+      id: "ruleitem",
+      nameJa: "試験規則道具",
+    },
+  );
+  extended.master.items.sort((a, b) =>
+    a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
+  );
+  alpha.requiredItems = ["choiceband"];
+  form.requiredItems = ["ruleitem", "outsideitem"];
+  rule.items = ["choiceband", "ruleitem"];
+  rule.species = ["alpha", "alphaform"];
+  extended.sha256 = createHash("sha256")
+    .update(encode(extended.master))
+    .digest("hex");
+
+  const draft = savedIndividualDraft();
+  draft.payload.build.speciesId = "alpha";
+  draft.payload.build.itemId = "outsideitem";
+  const view = await openSavedIndividual(
+    page,
+    (route) => route.fulfill({ json: extended }),
+    draft,
+  );
+  const ruleset = view.getByLabel("検査ルールID", { exact: true });
+  const item = view.getByRole("combobox", { name: "持ち物", exact: true });
+  await expect(item.locator("option")).toHaveText([
+    "未選択",
+    "試験道具",
+    "試験外道具",
+    "試験規則道具",
+  ]);
+  await expect(item.locator("option:checked")).toHaveText("試験外道具");
+
+  await ruleset.fill("synthetic");
+  await expect(item.locator("option")).toHaveText([
+    "未選択",
+    "試験外道具（選択対象外）",
+    "試験道具（必須）",
+  ]);
+  await expect(item).toHaveValue("outsideitem");
+  await expect(item.locator("option:checked")).toHaveText(
+    "試験外道具（選択対象外）",
+  );
+
+  await choose(page, "種族・フォルム", "試験甲・形態");
+  await expect(item.locator("option")).toHaveText([
+    "未選択",
+    "試験外道具（必須・選択対象外）",
+    "試験規則道具（必須）",
+  ]);
+  await expect(item).toHaveValue("outsideitem");
+  await expect(item.locator("option:checked")).toHaveText(
+    "試験外道具（必須・選択対象外）",
+  );
+
+  await ruleset.fill("");
+  await expect(item.locator("option")).toHaveText([
+    "未選択",
+    "試験道具",
+    "試験外道具",
+    "試験規則道具",
+  ]);
+  await expect(item).toHaveValue("outsideitem");
+  await expect(item.locator("option:checked")).toHaveText("試験外道具");
+});
 
 test("保存済み個体編集で検査ルールとフォルム変更に応じて技候補を更新し、選択値とメモを保持する", async ({
   page,
