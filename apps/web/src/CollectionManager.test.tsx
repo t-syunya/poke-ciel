@@ -216,7 +216,12 @@ it("個体の全計算項目と4技枠を原本を変更せず表示する", () 
     "特性",
     "持ち物",
     "レベル",
-    "hp 配分",
+    "HP 配分",
+    "攻撃 配分",
+    "防御 配分",
+    "特攻 配分",
+    "特防 配分",
+    "素早さ 配分",
     "技1",
     "技4",
     "メモ",
@@ -327,7 +332,7 @@ it("登録編集に日本語の種族・特性・道具・4技検索を表示し
   });
   const original = structuredClone(value);
   const catalog = {
-    species: [{ id: "alpha", nameJa: "試験種族" }],
+    species: [{ id: "synthetic" }, { id: "alpha", nameJa: "試験種族" }],
     abilities: [{ id: "pressure", nameJa: "試験特性" }],
     items: [{ id: "choiceband", nameJa: "試験道具" }],
     moves: [{ id: "tackle", nameJa: "試験技" }],
@@ -350,9 +355,10 @@ it("登録編集に日本語の種族・特性・道具・4技検索を表示し
     "技4を検索",
     "試験種族",
     "試験技",
-    "不明・選択対象外",
+    "名称不明",
   ])
     expect(html).toContain(label);
+  expect(html).not.toContain("不明・選択対象外");
   expect(value).toEqual(original);
 });
 

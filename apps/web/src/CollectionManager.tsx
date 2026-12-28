@@ -13,6 +13,7 @@ import type {
 } from "../../../packages/sync/src/session.mjs";
 import { CatalogChoice, type NamedEntry } from "./CatalogChoice";
 import { CollectionReview } from "./CollectionReview";
+import { catalogDisplayName, statLabels } from "./freeCalculationPresentation";
 import { NatureChoice } from "./NatureChoice";
 import { assertOwnStatPoints } from "./ownStatPoints";
 
@@ -176,7 +177,10 @@ export function CollectionFields({
     return (
       <>
         <p>
-          カタログのIDで入力してください。形式検査は合法性の保証ではありません。
+          {catalog
+            ? "日本語の候補から選択してください。"
+            : "カタログを取得できない項目は保存済みIDを保持します。"}
+          形式検査は合法性の保証ではありません。
         </p>
         {(["speciesId", "natureId", "abilityId", "itemId"] as const).map(
           (key) =>
@@ -184,6 +188,8 @@ export function CollectionFields({
               <NatureChoice
                 key={key}
                 value={value.build.natureId}
+                missingNameLabel="名称不明"
+                unknownValueLabel="名称不明"
                 onChange={(natureId) =>
                   change({
                     ...value,
@@ -217,6 +223,15 @@ export function CollectionFields({
                   }
                   value={value.build[key] ?? ""}
                   empty="未選択"
+                  missingNameLabel="名称不明"
+                  unknownValueLabel={
+                    key === "abilityId"
+                      ? catalogDisplayName(
+                          catalog.abilities,
+                          value.build.abilityId,
+                        )
+                      : "名称不明"
+                  }
                   onChange={(selected) => {
                     if (key === "speciesId") {
                       change(changeSpecies(value, selected, catalog));
@@ -309,7 +324,7 @@ export function CollectionFields({
         {value.build.statPoints &&
           (["hp", "atk", "def", "spa", "spd", "spe"] as const).map((key) => (
             <label key={key}>
-              {key} 配分
+              {statLabels[key]} 配分
               <input
                 type="number"
                 min={0}
@@ -344,6 +359,8 @@ export function CollectionFields({
               entries={catalog.moves}
               value={value.build.moves[slot] ?? ""}
               empty="空枠"
+              missingNameLabel="名称不明"
+              unknownValueLabel="名称不明"
               onChange={(selected) => {
                 const moves = [...value.build.moves];
                 moves[slot] = selected as (typeof moves)[number];
@@ -533,6 +550,7 @@ export function CollectionManager({
 
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
   const generation = useRef(0);
   useEffect(
     () => () => {
@@ -547,11 +565,12 @@ export function CollectionManager({
     const active = () => token === generation.current;
     setBusy(true);
     setMessage("");
+    setError("");
     try {
       await action(active);
     } catch (error) {
       if (active())
-        setMessage(
+        setError(
           error instanceof RangeError
             ? error.message
             : "操作できませんでした。編集中の内容は保持しています。接続・入力・編集権限を確認してください。",
@@ -577,6 +596,7 @@ export function CollectionManager({
             setDraft({ resourceId: payload.id, revision: 0, payload });
             setValue(payload);
             setCreating(true);
+            setError("");
             onEditing(true);
           }}
         >
@@ -593,6 +613,7 @@ export function CollectionManager({
               setLocalItems([]);
               setCursor(null);
               setMessage("");
+              setError("");
             }}
           >
             <option value="individual">個体</option>
@@ -832,6 +853,7 @@ export function CollectionManager({
                 setDraft(null);
                 setValue(null);
                 setCreating(false);
+                setError("");
                 onEditing(false);
                 setMessage(
                   "編集画面を閉じました。未保存の変更は登録されていません。",
@@ -893,6 +915,12 @@ export function CollectionManager({
           </>
         )}
       </fieldset>
+      {error &&
+        (kind === "individual" ? (
+          <p role="alert">{error}</p>
+        ) : (
+          <output>{error}</output>
+        ))}
       {message && <output>{message}</output>}
     </section>
   );
@@ -963,7 +991,13 @@ export function CollectionCatalogEditor({
   }, [session, selectedVersion, retry, value.kind]);
   return (
     <>
-      {value.kind !== "box" && message && <output>{message}</output>}
+      {value.kind !== "box" &&
+        message &&
+        (failed && value.kind === "individual" ? (
+          <p role="alert">{message}</p>
+        ) : (
+          <output>{message}</output>
+        ))}
       {failed && (
         <button type="button" onClick={() => setRetry(retry + 1)}>
           カタログ取得を再試行
