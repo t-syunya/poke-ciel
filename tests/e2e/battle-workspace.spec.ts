@@ -547,6 +547,49 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
   await page.setViewportSize({ width: 1440, height: 1000 });
   await ownSelection.selectOption("selected");
   await ownOrder.selectOption("1");
+  const selectionSummary = workspace.locator(".selection-calculations");
+  const selectionCenter = workspace.locator(".battle-center");
+  await selectionSummary.locator("summary").click();
+  await expect(selectionCenter).toBeVisible();
+  await expect(editor).toHaveAttribute("data-phase", "preparing");
+  const selectionTargets = workspace.getByRole("region", {
+    name: "計算対象",
+    exact: true,
+  });
+  const ownSelectionTarget = selectionTargets.getByRole("button", {
+    name: "1: 試験甲（先発）",
+    exact: true,
+  });
+  const opponentSelectionTarget = selectionTargets.getByRole("button", {
+    name: "1: 試験乙",
+    exact: true,
+  });
+  await ownSelectionTarget.click();
+  await opponentSelectionTarget.click();
+  await expect(ownSelectionTarget).toHaveAttribute("aria-pressed", "true");
+  await expect(opponentSelectionTarget).toHaveAttribute("aria-pressed", "true");
+  await expect(
+    workspace.getByRole("heading", { name: "対戦中", exact: true }),
+  ).toHaveCount(0);
+  await selectionSummary.locator("summary").click();
+  await expect(selectionCenter).toBeHidden();
+  await expect(editor).toHaveAttribute("data-phase", "preparing");
+  await expect(phaseSummary).toHaveText(/^対戦ID: .+ \/ 選出中$/);
+  await expect(preparation).toHaveAttribute("data-step", "selection");
+  await expect(
+    opponent.getByRole("combobox", { name: "相手枠1", exact: true }).first(),
+  ).toHaveValue("beta");
+  await expect(ownSelection).toHaveValue("selected");
+  await expect(ownOrder).toHaveValue("1");
+  await selectionSummary.locator("summary").click();
+  await expect(selectionCenter).toBeVisible();
+  await expect(ownSelectionTarget).toHaveAttribute("aria-pressed", "true");
+  await expect(opponentSelectionTarget).toHaveAttribute("aria-pressed", "true");
+  await expect(editor).toHaveAttribute("data-phase", "preparing");
+  await expect(ownSelection).toHaveValue("selected");
+  await expect(ownOrder).toHaveValue("1");
+  await selectionSummary.locator("summary").click();
+  await expect(selectionCenter).toBeHidden();
   await page.screenshot({
     path: test.info().outputPath("task-29-selection.png"),
     fullPage: true,
@@ -591,16 +634,98 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
   ).toHaveValue("beta");
   await expect(ownSelection).toHaveValue("selected");
   await expect(ownOrder).toHaveValue("1");
+  await expect(
+    workspace.getByText("先発: 試験甲 / 選出順: 1. 試験甲", {
+      exact: true,
+    }),
+  ).toBeVisible();
   const start = workspace.getByRole("button", {
     name: "対戦開始",
     exact: true,
   });
   await expect(start).toBeEnabled();
+  await page.evaluate(() => {
+    const originalPut = IDBObjectStore.prototype.put;
+    const counter = window as typeof window & {
+      editorWrites: number;
+      saveNotifications: number;
+      saveNotificationObserver?: MutationObserver;
+    };
+    counter.editorWrites = 0;
+    counter.saveNotifications = 0;
+    IDBObjectStore.prototype.put = function (
+      this: IDBObjectStore,
+      value: unknown,
+      key?: IDBValidKey,
+    ) {
+      if (this.name === "editors") counter.editorWrites++;
+      return key === undefined
+        ? originalPut.call(this, value)
+        : originalPut.call(this, value, key);
+    };
+  });
+  const editorWrites = () =>
+    page.evaluate(
+      () => (window as typeof window & { editorWrites: number }).editorWrites,
+    );
+  const trackSaveNotifications = () =>
+    workspace
+      .locator(":scope > output")
+      .last()
+      .evaluate((element) => {
+        const state = window as typeof window & {
+          saveNotifications: number;
+          saveNotificationObserver?: MutationObserver;
+        };
+        state.saveNotifications = 0;
+        state.saveNotificationObserver?.disconnect();
+        state.saveNotificationObserver = new MutationObserver((records) => {
+          for (const record of records) {
+            for (const node of Array.from(record.addedNodes)) {
+              if (
+                node instanceof HTMLElement &&
+                node.textContent === "端末に保存しました。"
+              )
+                state.saveNotifications++;
+            }
+          }
+        });
+        state.saveNotificationObserver.observe(element, {
+          childList: true,
+        });
+      });
+  const saveNotifications = () =>
+    page.evaluate(
+      () =>
+        (window as typeof window & { saveNotifications: number })
+          .saveNotifications,
+    );
+  const writesBeforeStart = await editorWrites();
+  await trackSaveNotifications();
   await start.focus();
   await page.keyboard.press("Enter");
   await expect(
     workspace.getByRole("heading", { name: "対戦中", exact: true }),
   ).toBeVisible();
+  await expect(editor).toHaveAttribute("data-phase", "active");
+  await expect(
+    opponent.getByRole("combobox", { name: "相手枠1", exact: true }).first(),
+  ).toHaveValue("beta");
+  await expect(ownSelection).toHaveValue("selected");
+  await expect(ownOrder).toHaveValue("1");
+  await expect(
+    workspace.getByText("先発: 試験甲 / 選出順: 1. 試験甲", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(
+    workspace.getByText("端末に保存しました。", { exact: true }),
+  ).toHaveCount(1);
+  await expect.poll(saveNotifications).toBe(1);
+  await expect(
+    workspace.getByRole("button", { name: "開く", exact: true }),
+  ).toBeEnabled();
+  expect(await editorWrites()).toBe(writesBeforeStart + 1);
   await workspace.getByRole("button", { name: "Undo", exact: true }).click();
   await expect(preparation).toHaveAttribute("data-step", "selection");
   await expect(
@@ -611,6 +736,12 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
   ).toHaveValue("beta");
   await expect(ownSelection).toHaveValue("selected");
   await expect(ownOrder).toHaveValue("1");
+  await expect(
+    workspace.getByRole("button", { name: "開く", exact: true }),
+  ).toBeEnabled();
+  expect(await editorWrites()).toBe(writesBeforeStart + 2);
+  const writesBeforeSecondStart = await editorWrites();
+  await trackSaveNotifications();
   await workspace
     .getByRole("button", { name: "対戦開始", exact: true })
     .click();
@@ -619,6 +750,21 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
   ).toBeVisible();
   await expect(editor).toHaveAttribute("data-phase", "active");
   await expect(phaseSummary).toHaveText(/^対戦ID: .+ \/ 対戦中$/);
+  await expect(
+    opponent.getByRole("combobox", { name: "相手枠1", exact: true }).first(),
+  ).toHaveValue("beta");
+  await expect(ownSelection).toHaveValue("selected");
+  await expect(ownOrder).toHaveValue("1");
+  await expect(
+    workspace.getByText("先発: 試験甲 / 選出順: 1. 試験甲", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(
+    workspace.getByRole("button", { name: "開く", exact: true }),
+  ).toBeEnabled();
+  await expect.poll(saveNotifications).toBe(1);
+  expect(await editorWrites()).toBe(writesBeforeSecondStart + 1);
   const reason = workspace.getByLabel("理由", { exact: true });
   const memo = workspace.getByRole("textbox", { name: "メモ", exact: true });
   await reason.fill("未保存の終了理由");
@@ -669,7 +815,9 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
     name: "計算対象",
     exact: true,
   });
-  await targets.getByRole("button", { name: "1: 試験甲", exact: true }).click();
+  await targets
+    .getByRole("button", { name: "1: 試験甲（先発）", exact: true })
+    .click();
   await targets.getByRole("button", { name: "1: 試験乙", exact: true }).click();
   await targets
     .getByLabel("相手の全習得技を展開（未対応技も表示）", { exact: true })
@@ -754,6 +902,13 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
   await expect(
     opponent.getByRole("combobox", { name: "相手枠1", exact: true }).first(),
   ).toHaveValue("beta");
+  await expect(ownSelection).toHaveValue("selected");
+  await expect(ownOrder).toHaveValue("1");
+  await expect(
+    workspace.getByText("先発: 試験甲 / 選出順: 1. 試験甲", {
+      exact: true,
+    }),
+  ).toBeVisible();
   await expect(
     opponent.getByRole("combobox", { name: "選出", exact: true }).first(),
   ).toHaveValue("unknown");
@@ -1334,7 +1489,7 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
     name: "実際の場",
     exact: true,
   });
-  await expect(field).toContainText(speciesId);
+  await expect(field).toContainText("名称不明");
   const measureColumns = async () => {
     const box = async (selector: string) => {
       const value = await workspace.locator(selector).boundingBox();
@@ -1352,7 +1507,7 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
   const frame = workspace.locator(".battle-own .pokemon-frame").first();
   await frame.scrollIntoViewIfNeeded();
   await expect(frame).toContainText("画像を表示できません");
-  await expect(frame).toContainText(speciesId);
+  await expect(frame).toContainText("名称不明");
   await expect(frame.locator(".pokemon-placeholder")).toBeVisible();
   type ColumnBoxes = Awaited<ReturnType<typeof measureColumns>>;
   const verifyNameControlSeparation = async () => {
@@ -1426,7 +1581,7 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
       ".battle-side-own .pokemon-frame > span:not(.pokemon-placeholder)",
     );
     await expect(fieldName).toBeVisible();
-    await expect(fieldName).toContainText(speciesId);
+    await expect(fieldName).toContainText("名称不明");
     await verifyNameControlSeparation();
   };
   const verifySingleColumn = (layout: ColumnBoxes) => {

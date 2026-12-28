@@ -1,5 +1,11 @@
 import { createHash } from "node:crypto";
-import { expect, type Page, type Route, test } from "@playwright/test";
+import {
+  expect,
+  type Locator,
+  type Page,
+  type Route,
+  test,
+} from "@playwright/test";
 import { encode } from "../../packages/master/src/catalog.mjs";
 import build from "../fixtures/domain/build-v1.json";
 import catalog from "../fixtures/m04-catalog.json";
@@ -92,11 +98,55 @@ async function openSavedIndividual(
 
 type Saved = ReturnType<typeof savedIndividualDraft>["payload"];
 
-function enabledField(page: Page, label: string) {
-  return page
+type UiScope = Page | Locator;
+
+function detailDialog(view: Locator) {
+  return view.getByRole("dialog", {
+    name: "個体の詳細入力",
+    exact: true,
+  });
+}
+
+async function localIndividualStates(page: Page, owner: string) {
+  return page.evaluate(async (owner) => {
+    const name = `poke-ciel-v1:${owner}`;
+    if (
+      !(await indexedDB.databases()).some((database) => database.name === name)
+    )
+      return [];
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open(name);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      return await new Promise<
+        Array<{
+          resourceId: string;
+          status: string;
+          payload: { id: string; kind: string; memo?: string };
+        }>
+      >((resolve, reject) => {
+        const transaction = db.transaction("state", "readonly");
+        const request = transaction.objectStore("state").getAll();
+        transaction.oncomplete = () =>
+          resolve(
+            request.result.filter((row) => row?.payload?.kind === "individual"),
+          );
+        transaction.onerror = transaction.onabort = () =>
+          reject(transaction.error);
+      });
+    } finally {
+      db.close();
+    }
+  }, owner);
+}
+
+function enabledField(scope: UiScope, label: string) {
+  return scope
     .getByLabel(label, { exact: true })
     .and(
-      page.locator(
+      scope.locator(
         "input:enabled:visible, select:enabled:visible, textarea:enabled:visible",
       ),
     );
@@ -115,9 +165,135 @@ async function choose(
     .click();
 }
 
-async function expectInputValues(page: Page, values: Record<string, string>) {
+async function expectInputValues(
+  scope: UiScope,
+  values: Record<string, string>,
+) {
   for (const [label, value] of Object.entries(values))
-    await expect(enabledField(page, label)).toHaveValue(value);
+    await expect(enabledField(scope, label)).toHaveValue(value);
+}
+
+async function expectFits(page: Page, view: Locator, width: number) {
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(width);
+  expect(
+    await view.evaluate((element) => element.scrollWidth - element.clientWidth),
+  ).toBeLessThanOrEqual(0);
+}
+
+async function installLocalWriteFailure(page: Page) {
+  await page.evaluate(() => {
+    const originalTransaction = IDBDatabase.prototype.transaction;
+    IDBDatabase.prototype.transaction = function (
+      this: IDBDatabase,
+      storeNames: string | string[],
+      mode?: IDBTransactionMode,
+      options?: IDBTransactionOptions,
+    ) {
+      if (
+        mode === "readwrite" &&
+        sessionStorage.getItem("task65-fail-local-writes")
+      )
+        throw new DOMException("Quota exceeded", "QuotaExceededError");
+      const transaction = originalTransaction.call(
+        this,
+        storeNames,
+        mode,
+        options,
+      );
+      if (
+        mode !== "readwrite" ||
+        sessionStorage.getItem("task65-hold-local-write") !== "1"
+      )
+        return transaction;
+      const control = window as Window & {
+        task65RejectLocalWrite?: (() => void) | null;
+      };
+      control.task65RejectLocalWrite = null;
+      let rejectWrite: ((event: Event) => void) | undefined;
+      return new Proxy(transaction, {
+        get(target, property) {
+          if (property === "objectStore")
+            return (name: string) => {
+              const store = target.objectStore(name);
+              return new Proxy(store, {
+                get(storeTarget, storeProperty) {
+                  if (storeProperty === "add" || storeProperty === "put")
+                    return (value: unknown) => {
+                      const row = value as {
+                        payload?: { id?: string; kind?: string };
+                      };
+                      if (
+                        name === "state" &&
+                        row.payload?.kind === "individual"
+                      )
+                        sessionStorage.setItem(
+                          "task65-failed-draft-id",
+                          row.payload.id ?? "",
+                        );
+                      return {} as IDBRequest;
+                    };
+                  const value = Reflect.get(
+                    storeTarget,
+                    storeProperty,
+                    storeTarget,
+                  );
+                  return typeof value === "function"
+                    ? value.bind(storeTarget)
+                    : value;
+                },
+              });
+            };
+          const value = Reflect.get(target, property, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+        set(target, property, value) {
+          if (property === "oncomplete") return true;
+          if (property === "onerror" || property === "onabort") {
+            rejectWrite = value as (event: Event) => void;
+            control.task65RejectLocalWrite = () => {
+              control.task65RejectLocalWrite = null;
+              rejectWrite?.(new Event("error"));
+            };
+            return true;
+          }
+          return Reflect.set(target, property, value, target);
+        },
+      }) as IDBTransaction;
+    } as typeof IDBDatabase.prototype.transaction;
+    const originalPut = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (
+      this: IDBObjectStore,
+      value: unknown,
+      key?: IDBValidKey,
+    ) {
+      const row = value as {
+        payload?: { id?: string; kind?: string };
+      };
+      const request = originalPut.call(this, value, key);
+      if (
+        this.name === "state" &&
+        row.payload?.kind === "individual" &&
+        sessionStorage.getItem("task65-fail-local-writes")
+      ) {
+        sessionStorage.setItem("task65-failed-draft-id", row.payload.id ?? "");
+        this.transaction.abort();
+      }
+      return request;
+    } as typeof IDBObjectStore.prototype.put;
+  });
+  return {
+    setFailure: (failed: boolean) =>
+      page.evaluate((failed) => {
+        sessionStorage.setItem("task65-fail-local-writes", failed ? "1" : "");
+        if (failed) sessionStorage.removeItem("task65-failed-draft-id");
+      }, failed),
+    setHold: (held: boolean) =>
+      page.evaluate((held) => {
+        sessionStorage.setItem("task65-hold-local-write", held ? "1" : "");
+      }, held),
+  };
 }
 
 test("新規ボックスを作成しゴミ箱状態を再読込後も保持して復元する", async ({
@@ -263,6 +439,7 @@ test("新規登録をオフラインで端末保存し、再読込・応答消�
     name: "個体・ボックス・パーティ管理",
     exact: true,
   });
+  const dialog = detailDialog(view);
   await view.getByRole("button", { name: "新規作成", exact: true }).click();
   await expect(
     view.getByRole("textbox", { name: "メモ", exact: true }),
@@ -275,19 +452,28 @@ test("新規登録をオフラインで端末保存し、再読込・応答消�
   });
   await speciesSearch.fill("試験甲");
   await speciesSearch.press("Enter");
-  await expect(
-    view.getByRole("combobox", { name: "種族・フォルム", exact: true }),
-  ).toHaveValue("alpha");
-  await expect(
-    view
-      .getByRole("combobox", { name: "種族・フォルム", exact: true })
-      .locator("option:checked"),
-  ).toHaveText("試験甲");
-  await view.getByLabel("メモ", { exact: true }).fill("オフラインの新規個体");
+  await expect(dialog).toBeVisible();
+  const species = dialog.getByRole("combobox", {
+    name: "種族・フォルム",
+    exact: true,
+  });
+  await expect(species).toHaveValue("alpha");
+  await expect(species.locator("option:checked")).toHaveText("試験甲");
+  await dialog.getByLabel("メモ", { exact: true }).fill("オフラインの新規個体");
   connected = false;
-  await view.getByRole("button", { name: "端末に保存して同期" }).click();
+  await dialog
+    .getByRole("button", { name: "端末に保存して同期", exact: true })
+    .click();
   await expect(view).toContainText("端末に保存しました");
+  await expect(dialog).toBeHidden();
+  await expect(speciesSearch).toBeFocused();
   expect(posts).toHaveLength(0);
+  await view
+    .getByRole("button", {
+      name: "未保存の変更を破棄して閉じる",
+      exact: true,
+    })
+    .click();
   await view
     .getByRole("button", { name: "端末の保存内容を表示（オフライン可）" })
     .click();
@@ -333,19 +519,25 @@ test("新規個体は種族・フォルムの確定前に詳細入力を表示�
     name: "個体・ボックス・パーティ管理",
     exact: true,
   });
+  const dialog = detailDialog(view);
   await view.getByRole("button", { name: "新規作成", exact: true }).click();
 
   const speciesSearch = view.getByLabel("種族・フォルムを検索", {
     exact: true,
   });
-  const species = view.getByRole("combobox", {
+  const species = dialog.getByRole("combobox", {
     name: "種族・フォルム",
     exact: true,
   });
-  const memo = view.getByRole("textbox", { name: "メモ", exact: true });
+  const memo = dialog.getByRole("textbox", { name: "メモ", exact: true });
   await expect(speciesSearch).toBeVisible();
+  await expect(dialog).toBeHidden();
   for (const field of [
     species,
+    view.getByRole("combobox", {
+      name: "種族・フォルム",
+      exact: true,
+    }),
     memo,
     view.getByRole("region", { name: "保存前の合法性検査", exact: true }),
     view.getByRole("button", { name: "端末に保存して同期", exact: true }),
@@ -362,13 +554,48 @@ test("新規個体は種族・フォルムの確定前に詳細入力を表示�
     .getByRole("option", { name: "試験甲", exact: true });
   await expect(candidate).toBeVisible();
   await speciesSearch.press("Enter");
+  await expect(dialog).toBeVisible();
   await expect(species).toBeVisible();
   await expect(species).toHaveValue("alpha");
   await expect(species.locator("option:checked")).toHaveText("試験甲");
   await expect(memo).toBeVisible();
+  for (const detail of [
+    view.getByLabel("レベル", { exact: true }),
+    view.getByRole("region", {
+      name: "保存前の合法性検査",
+      exact: true,
+    }),
+    view.getByRole("button", {
+      name: "端末に保存して同期",
+      exact: true,
+    }),
+    view.getByRole("button", { name: "取消", exact: true }),
+  ]) {
+    await expect(detail).toHaveCount(1);
+  }
+  await expect(dialog.getByLabel("レベル", { exact: true })).toBeVisible();
+  await expect(
+    dialog.getByRole("region", {
+      name: "保存前の合法性検査",
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(
+    dialog.getByRole("button", {
+      name: "端末に保存して同期",
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(
+    dialog.getByRole("button", { name: "取消", exact: true }),
+  ).toBeVisible();
 
   await memo.fill("再確定後も保持するメモ");
+  await dialog
+    .getByLabel("検査ルールID", { exact: true })
+    .fill("再確定でも保持するルール");
   await species.selectOption("");
+  await expect(dialog).toBeHidden();
   await expect(speciesSearch).toBeVisible();
   await expect(species).toBeHidden();
   await expect(memo).toBeHidden();
@@ -381,8 +608,235 @@ test("新規個体は種族・フォルムの確定前に詳細入力を表示�
     })
     .getByRole("option", { name: "試験甲", exact: true })
     .click();
+  await expect(dialog).toBeVisible();
   await expect(species).toHaveValue("alpha");
   await expect(memo).toHaveValue("再確定後も保持するメモ");
+  await expect(dialog.getByLabel("検査ルールID", { exact: true })).toHaveValue(
+    "再確定でも保持するルール",
+  );
+});
+
+test("新規個体の詳細ダイアログは取消とEscapeで下書きを保持し、保存成功後に次の空の下書きで検索欄へフォーカスを戻す", async ({
+  page,
+}) => {
+  const posts: Saved[] = [];
+  const owner = "m04-detail-dialog";
+  await mockOwner(page, owner);
+  await page.route("**/api/catalog**", (route) =>
+    route.fulfill({ json: abilityCatalog() }),
+  );
+  await page.route("**/api/resources", (route) => {
+    const payload = route.request().postDataJSON() as Saved;
+    posts.push(payload);
+    return route.fulfill({
+      status: 201,
+      json: { resourceId: payload.id, revision: 0 },
+    });
+  });
+  await page.goto("/");
+  await switchWorkspace(page, "個体・パーティ管理");
+  const view = page.getByRole("region", {
+    name: "個体・ボックス・パーティ管理",
+    exact: true,
+  });
+  const create = view.getByRole("button", {
+    name: "新規作成",
+    exact: true,
+  });
+  await create.click();
+  const dialog = detailDialog(view);
+  const speciesSearch = view.getByLabel("種族・フォルムを検索", {
+    exact: true,
+  });
+  await expect(speciesSearch).toBeVisible();
+  await expect(dialog).toBeHidden();
+  for (const inlineOnly of [
+    view.getByRole("combobox", {
+      name: "種族・フォルム",
+      exact: true,
+    }),
+    view.getByLabel("レベル", { exact: true }),
+    view.getByLabel("メモ", { exact: true }),
+    view.getByRole("region", {
+      name: "保存前の合法性検査",
+      exact: true,
+    }),
+    view.getByRole("button", {
+      name: "端末に保存して同期",
+      exact: true,
+    }),
+    view.getByRole("button", { name: "取消", exact: true }),
+  ]) {
+    await expect(inlineOnly).toHaveCount(0);
+  }
+
+  await choose(page, "種族・フォルム", "試験甲");
+  await expect(dialog).toBeVisible();
+  for (const detail of [
+    dialog.getByLabel("レベル", { exact: true }),
+    dialog.getByRole("region", {
+      name: "保存前の合法性検査",
+      exact: true,
+    }),
+    dialog.getByRole("button", {
+      name: "端末に保存して同期",
+      exact: true,
+    }),
+    dialog.getByRole("button", { name: "取消", exact: true }),
+  ]) {
+    await expect(detail).toBeVisible();
+  }
+  for (const locator of [
+    view.getByLabel("レベル", { exact: true }),
+    view.getByRole("region", {
+      name: "保存前の合法性検査",
+      exact: true,
+    }),
+    view.getByRole("button", {
+      name: "端末に保存して同期",
+      exact: true,
+    }),
+    view.getByRole("button", { name: "取消", exact: true }),
+  ]) {
+    await expect(locator).toHaveCount(1);
+  }
+
+  const memo = dialog.getByRole("textbox", { name: "メモ", exact: true });
+  const hp = enabledField(dialog, "HP 配分");
+  const ruleset = dialog.getByLabel("検査ルールID", { exact: true });
+  await dialog
+    .getByRole("combobox", { name: "特性", exact: true })
+    .selectOption("roughskin");
+  await hp.fill("4");
+  await memo.fill("取消とEscapeで保持する下書き");
+  await ruleset.fill("保持する検査ルール");
+
+  await dialog.getByRole("button", { name: "取消", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect(speciesSearch).toBeFocused();
+  expect(posts).toHaveLength(0);
+  expect(await localIndividualStates(page, owner)).toHaveLength(0);
+
+  await choose(page, "種族・フォルム", "試験甲");
+  await expect(dialog).toBeVisible();
+  await expect(memo).toHaveValue("取消とEscapeで保持する下書き");
+  await expect(hp).toHaveValue("4");
+  await expect(
+    dialog.getByRole("combobox", { name: "特性", exact: true }),
+  ).toHaveValue("roughskin");
+  await expect(ruleset).toHaveValue("保持する検査ルール");
+  await memo.focus();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(speciesSearch).toBeFocused();
+  expect(posts).toHaveLength(0);
+  expect(await localIndividualStates(page, owner)).toHaveLength(0);
+
+  await choose(page, "種族・フォルム", "試験甲");
+  await expect(dialog).toBeVisible();
+  await expect(memo).toHaveValue("取消とEscapeで保持する下書き");
+  await expect(hp).toHaveValue("4");
+  await expect(ruleset).toHaveValue("保持する検査ルール");
+  await dialog
+    .getByRole("button", {
+      name: "端末に保存して同期",
+      exact: true,
+    })
+    .click();
+  await expect(dialog).toBeHidden();
+  await expect(speciesSearch).toBeVisible();
+  await expect(speciesSearch).toBeFocused();
+  await expect(speciesSearch).toHaveValue("");
+  await expect(view).toContainText("端末に保存しました");
+  await expect.poll(() => posts.length).toBe(1);
+  expect(posts[0]).toMatchObject({
+    kind: "individual",
+    memo: "取消とEscapeで保持する下書き",
+    build: { speciesId: "alpha", abilityId: "roughskin" },
+  });
+  const firstStates = await localIndividualStates(page, owner);
+  expect(firstStates).toHaveLength(1);
+  expect(firstStates[0]?.payload).toMatchObject({
+    id: posts[0]?.id,
+    memo: "取消とEscapeで保持する下書き",
+  });
+
+  await choose(page, "種族・フォルム", "試験乙");
+  await expect(dialog).toBeVisible();
+  await expect(view).not.toContainText("端末に保存しました");
+  await expect(dialog.getByLabel("検査ルールID", { exact: true })).toHaveValue(
+    "",
+  );
+  await expect(
+    dialog.getByRole("textbox", { name: "メモ", exact: true }),
+  ).toHaveValue("");
+  await expect(enabledField(dialog, "HP 配分")).toHaveValue("0");
+  await expect(
+    dialog.getByRole("combobox", { name: "特性", exact: true }),
+  ).toHaveValue("");
+  expect(posts).toHaveLength(1);
+  expect(await localIndividualStates(page, owner)).toHaveLength(1);
+
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(speciesSearch).toBeFocused();
+  await expect(view).not.toContainText("端末に保存しました");
+  expect(posts).toHaveLength(1);
+  expect(await localIndividualStates(page, owner)).toHaveLength(1);
+
+  await choose(page, "種族・フォルム", "試験乙");
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "取消", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect(speciesSearch).toBeFocused();
+  await expect(view).not.toContainText("端末に保存しました");
+  expect(posts).toHaveLength(1);
+  expect(await localIndividualStates(page, owner)).toHaveLength(1);
+
+  await choose(page, "種族・フォルム", "試験乙");
+  await expect(dialog).toBeVisible();
+  await dialog
+    .getByRole("textbox", { name: "メモ", exact: true })
+    .fill("2件目の新規個体");
+  await dialog
+    .getByRole("button", {
+      name: "端末に保存して同期",
+      exact: true,
+    })
+    .click();
+  await expect(dialog).toBeHidden();
+  await expect(speciesSearch).toBeFocused();
+  await expect(speciesSearch).toHaveValue("");
+  await expect.poll(() => posts.length).toBe(2);
+  expect(posts[1]?.id).not.toBe(posts[0]?.id);
+  expect(posts[1]).toMatchObject({
+    kind: "individual",
+    memo: "2件目の新規個体",
+    build: { speciesId: "beta" },
+  });
+  const allStates = await localIndividualStates(page, owner);
+  expect(allStates.map(({ payload }) => payload.id).sort()).toEqual(
+    [posts[0]?.id, posts[1]?.id].sort(),
+  );
+
+  await choose(page, "種族・フォルム", "試験甲");
+  await expect(dialog).toBeVisible();
+  const nextRuleset = dialog.getByLabel("検査ルールID", { exact: true });
+  await expect(nextRuleset).toHaveValue("");
+  await nextRuleset.fill("破棄する検査ルール");
+  await dialog.getByRole("button", { name: "取消", exact: true }).click();
+  await view
+    .getByRole("button", {
+      name: "未保存の変更を破棄して閉じる",
+      exact: true,
+    })
+    .click();
+  await create.click();
+  await choose(page, "種族・フォルム", "試験甲");
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByLabel("検査ルールID", { exact: true })).toHaveValue(
+    "",
+  );
 });
 
 test("新規個体は検索用カタログ取得に失敗しても詳細を表示せず、再試行後に種族を確定できる", async ({
@@ -401,6 +855,7 @@ test("新規個体は検索用カタログ取得に失敗しても詳細を表�
     name: "個体・ボックス・パーティ管理",
     exact: true,
   });
+  const dialog = detailDialog(view);
   await view.getByRole("button", { name: "新規作成", exact: true }).click();
 
   const retry = view.getByRole("button", {
@@ -410,12 +865,12 @@ test("新規個体は検索用カタログ取得に失敗しても詳細を表�
   const speciesSearch = view.getByLabel("種族・フォルムを検索", {
     exact: true,
   });
-  const species = view.getByRole("combobox", {
+  const species = dialog.getByRole("combobox", {
     name: "種族・フォルム",
     exact: true,
   });
-  const memo = view.getByRole("textbox", { name: "メモ", exact: true });
-  const save = view.getByRole("button", {
+  const memo = dialog.getByRole("textbox", { name: "メモ", exact: true });
+  const save = dialog.getByRole("button", {
     name: "端末に保存して同期",
     exact: true,
   });
@@ -427,16 +882,19 @@ test("新規個体は検索用カタログ取得に失敗しても詳細を表�
     "新規登録で種族を選ぶにはカタログの取得が必要です。",
   );
   await expect(view).not.toContainText("持ち物と技はIDで手入力できます");
+  await expect(dialog).toBeHidden();
   for (const field of [speciesSearch, species, memo, save])
     await expect(field).toBeHidden();
 
   available = true;
   await retry.click();
   await expect(speciesSearch).toBeVisible();
+  await expect(dialog).toBeHidden();
   for (const field of [species, memo, save]) await expect(field).toBeHidden();
 
   await speciesSearch.fill("試験甲");
   await speciesSearch.press("Enter");
+  await expect(dialog).toBeVisible();
   await expect(species).toBeVisible();
   await expect(species).toHaveValue("alpha");
   await expect(memo).toBeVisible();
@@ -662,7 +1120,7 @@ test("配分不明の個体は一覧から所属を変更せず端末保存も�
   });
 });
 
-test("個体一覧の失敗はalertで通知し、新規作成で消してボックスとパーティはoutputを維持する", async ({
+test("個体・パーティの一覧取得失敗はalertで通知し、ボックスはoutputを維持する", async ({
   page,
 }) => {
   await mockOwner(page, "m04-kind-error-role");
@@ -679,6 +1137,7 @@ test("個体一覧の失敗はalertで通知し、新規作成で消してボッ
     exact: true,
   });
   const list = view.getByRole("button", { name: "一覧を取得", exact: true });
+  const kind = view.getByRole("combobox", { name: "種類", exact: true });
   await list.click();
   await expect(view.getByRole("alert")).toContainText(
     "操作できませんでした。編集中の内容は保持しています。",
@@ -686,18 +1145,278 @@ test("個体一覧の失敗はalertで通知し、新規作成で消してボッ
   await view.getByRole("button", { name: "新規作成", exact: true }).click();
   await expect(view.getByRole("alert")).toHaveCount(0);
   await view
-    .getByRole("button", { name: "未保存の変更を破棄して閉じる", exact: true })
+    .getByRole("button", {
+      name: "未保存の変更を破棄して閉じる",
+      exact: true,
+    })
     .click();
-  const kind = view.getByRole("combobox", { name: "種類", exact: true });
-  for (const next of ["box", "party"]) {
+  await kind.selectOption("box");
+  await list.click();
+  await expect(view.getByRole("alert")).toHaveCount(0);
+  await expect(
+    view.locator("output").filter({ hasText: "操作できませんでした。" }),
+  ).toBeVisible();
+  for (const next of ["individual", "party"]) {
     await kind.selectOption(next);
     await list.click();
-    await expect(view.getByRole("alert")).toHaveCount(0);
+    await expect(view.getByRole("alert")).toContainText(
+      "操作できませんでした。編集中の内容は保持しています。",
+    );
     await expect(
       view.locator("output").filter({ hasText: "操作できませんでした。" }),
-    ).toBeVisible();
+    ).toHaveCount(0);
   }
 });
+
+for (const [label, width, height] of [
+  ["広幅", 1440, 1000],
+  ["狭幅", 390, 844],
+] as const) {
+  test(`パーティの登録・編集は${label}で保存失敗後も入力を保持し、再試行できる`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height });
+    const partyId = "10000000-0000-4000-8000-000000000081";
+    const existingMemberId = "10000000-0000-4000-8000-000000000082";
+    const newMemberId = "10000000-0000-4000-8000-000000000083";
+    const secondMemberId = "10000000-0000-4000-8000-000000000084";
+    const editedMemberId = "10000000-0000-4000-8000-000000000085";
+    const longPrefix = "長いパーティ名".repeat(14);
+    const existingName = `${longPrefix}甲`;
+    const newName = `${longPrefix}新`;
+    const editedName = `${longPrefix}編`;
+    const keptName = `${longPrefix}保持`;
+    const existingParty = {
+      schemaVersion: 1,
+      revision: 0,
+      id: partyId,
+      kind: "party",
+      name: existingName,
+      rulesetId: "unknownexistingrule",
+      dataVersion: "m04-synthetic",
+      engineVersion: "m02-v2",
+      slots: [existingMemberId, null, null, null, null, null],
+    };
+    let item = { resourceId: partyId, revision: 0, payload: existingParty };
+    const created: Record<string, unknown>[] = [];
+    const edits: {
+      baseRevision: number;
+      payload: typeof existingParty;
+    }[] = [];
+    await mockOwner(page, `m04-party-save-${width}`);
+    await page.route("**/api/catalog**", (route) =>
+      route.fulfill({ json: abilityCatalog() }),
+    );
+    await page.route("**/api/resources?*", (route) => {
+      const url = new URL(route.request().url());
+      expect(url.searchParams.get("kind")).toBe("party");
+      return route.fulfill({ json: { items: [item], nextCursor: null } });
+    });
+    await page.route(`**/api/resources/${partyId}`, (route) =>
+      route.fulfill({ json: item }),
+    );
+    await page.route("**/api/resources", (route) => {
+      const payload = route.request().postDataJSON() as Record<string, unknown>;
+      created.push(payload);
+      return route.fulfill({
+        status: 201,
+        json: { resourceId: payload.id, revision: 0 },
+      });
+    });
+    await page.route("**/api/resources/*/lease", (route) =>
+      route.fulfill({
+        json: { token: "10000000-0000-4000-8000-000000000086" },
+      }),
+    );
+    await page.route("**/api/sync", (route) => {
+      const edit = route.request().postDataJSON() as (typeof edits)[number];
+      edits.push(edit);
+      expect(edit.baseRevision).toBe(item.revision);
+      const revision = item.revision + 1;
+      item = {
+        resourceId: partyId,
+        revision,
+        payload: { ...edit.payload, revision },
+      };
+      return route.fulfill({ json: { resourceId: partyId, revision } });
+    });
+    await page.goto("/");
+    await switchWorkspace(page, "個体・パーティ管理");
+    const view = page.getByRole("region", {
+      name: "個体・ボックス・パーティ管理",
+      exact: true,
+    });
+    await view
+      .getByRole("combobox", { name: "種類", exact: true })
+      .selectOption("party");
+    const list = view.getByRole("button", {
+      name: "一覧を取得",
+      exact: true,
+    });
+    const save = view.getByRole("button", {
+      name: "端末に保存して同期",
+      exact: true,
+    });
+
+    await view.getByRole("button", { name: "新規作成", exact: true }).click();
+    const { setFailure } = await installLocalWriteFailure(page);
+    await choose(page, "ルール", "synthetic", "名称不明");
+    const rule = view.getByRole("combobox", { name: "ルール", exact: true });
+    await expect(rule).toHaveValue("synthetic");
+    await enabledField(page, "名前").fill(newName);
+    await enabledField(page, "枠1 個体ID（空欄で空枠）").fill(newMemberId);
+    await enabledField(page, "枠2 個体ID（空欄で空枠）").fill(secondMemberId);
+    await enabledField(page, "枠1 個体ID（空欄で空枠）").fill("not-a-uuid");
+    await save.click();
+    await expect(view.getByRole("alert")).toContainText(
+      "編集中の内容は保持しています",
+    );
+    expect(created).toHaveLength(0);
+    await expectInputValues(page, {
+      名前: newName,
+      ルール: "synthetic",
+      "枠1 個体ID（空欄で空枠）": "not-a-uuid",
+      "枠2 個体ID（空欄で空枠）": secondMemberId,
+    });
+    await enabledField(page, "枠1 個体ID（空欄で空枠）").fill(newMemberId);
+    await expectFits(page, view, width);
+
+    await setFailure(true);
+    await save.click();
+    await expect(view.getByRole("alert")).toContainText(
+      "編集中の内容は保持しています",
+    );
+    expect(created).toHaveLength(0);
+    await expectInputValues(page, {
+      名前: newName,
+      ルール: "synthetic",
+      "枠1 個体ID（空欄で空枠）": newMemberId,
+      "枠2 個体ID（空欄で空枠）": secondMemberId,
+    });
+    await expectFits(page, view, width);
+
+    await setFailure(false);
+    await save.click();
+    await expect.poll(() => created.length).toBe(1);
+    expect(created[0]).toMatchObject({
+      kind: "party",
+      name: newName,
+      rulesetId: "synthetic",
+      slots: [newMemberId, secondMemberId, null, null, null, null],
+    });
+    await expect(view.getByRole("alert")).toHaveCount(0);
+    await expect(
+      view.locator("output").filter({ hasText: "端末に保存しました" }),
+    ).toBeVisible();
+
+    await list.click();
+    const listedName = view.getByText(existingName);
+    await expect(listedName).toBeVisible();
+    await expect(listedName).toHaveCSS("overflow-wrap", "anywhere");
+    await expectFits(page, view, width);
+    await view.getByRole("button", { name: "編集", exact: true }).click();
+    await expect(rule).toHaveValue("unknownexistingrule");
+    await expect(rule.locator("option:checked")).toHaveText(
+      "名称不明（選択対象外）",
+    );
+    await expect(
+      view.locator("p").filter({ hasText: "ルール:" }),
+    ).toContainText("ルール: 名称不明（選択対象外）");
+    await enabledField(page, "名前").fill("   ");
+    await save.click();
+    await expect(view.getByRole("alert")).toContainText(
+      "編集中の内容は保持しています",
+    );
+    expect(edits).toHaveLength(0);
+    await expectInputValues(page, {
+      名前: "   ",
+      ルール: "unknownexistingrule",
+      "枠1 個体ID（空欄で空枠）": existingMemberId,
+    });
+    await enabledField(page, "名前").fill(keptName);
+    await save.click();
+    await expect.poll(() => edits.length).toBe(1);
+    expect(edits[0]).toMatchObject({
+      baseRevision: 0,
+      payload: {
+        id: partyId,
+        name: keptName,
+        rulesetId: "unknownexistingrule",
+        slots: [existingMemberId, null, null, null, null, null],
+      },
+    });
+    await expect(view.getByRole("alert")).toHaveCount(0);
+    await expect(
+      view.locator("output").filter({ hasText: "端末に保存しました" }),
+    ).toBeVisible();
+
+    await list.click();
+    await expect(view.getByText(keptName)).toBeVisible();
+    await view.getByRole("button", { name: "編集", exact: true }).click();
+    await expectInputValues(page, {
+      名前: keptName,
+      ルール: "unknownexistingrule",
+      "枠1 個体ID（空欄で空枠）": existingMemberId,
+    });
+    await choose(page, "ルール", "synthetic", "名称不明");
+    await expect(rule).toHaveValue("synthetic");
+    await expect(rule.locator("option:checked")).toHaveText("名称不明");
+    await expect(
+      view.locator("p").filter({ hasText: "ルール:" }),
+    ).toContainText("ルール: 名称不明 / データ版:");
+    await enabledField(page, "名前").fill(editedName);
+    await enabledField(page, "枠1 個体ID（空欄で空枠）").fill(editedMemberId);
+    await enabledField(page, "枠2 個体ID（空欄で空枠）").fill(secondMemberId);
+    await expectFits(page, view, width);
+
+    await setFailure(true);
+    await save.click();
+    await expect(view.getByRole("alert")).toContainText(
+      "編集中の内容は保持しています",
+    );
+    expect(edits).toHaveLength(1);
+    await page.screenshot({
+      path: test
+        .info()
+        .outputPath(`task-71-${label === "広幅" ? "wide" : "narrow"}.png`),
+      fullPage: true,
+    });
+    await expectInputValues(page, {
+      名前: editedName,
+      ルール: "synthetic",
+      "枠1 個体ID（空欄で空枠）": editedMemberId,
+      "枠2 個体ID（空欄で空枠）": secondMemberId,
+    });
+    await expectFits(page, view, width);
+
+    await setFailure(false);
+    await save.click();
+    await expect.poll(() => edits.length).toBe(2);
+    expect(edits[1]).toMatchObject({
+      baseRevision: 1,
+      payload: {
+        id: partyId,
+        name: editedName,
+        rulesetId: "synthetic",
+        slots: [editedMemberId, secondMemberId, null, null, null, null],
+      },
+    });
+    await expect(view.getByRole("alert")).toHaveCount(0);
+    await expect(
+      view.locator("output").filter({ hasText: "端末に保存しました" }),
+    ).toBeVisible();
+
+    await list.click();
+    await expect(view.getByText(editedName)).toBeVisible();
+    await view.getByRole("button", { name: "編集", exact: true }).click();
+    await expectInputValues(page, {
+      名前: editedName,
+      ルール: "synthetic",
+      "枠1 個体ID（空欄で空枠）": editedMemberId,
+      "枠2 個体ID（空欄で空枠）": secondMemberId,
+    });
+  });
+}
 
 test("一覧取得後に更新された個体は保存せず、再取得後だけ所属を変更する", async ({
   page,
@@ -776,7 +1495,7 @@ test("一覧取得後に更新された個体は保存せず、再取得後だ�
     });
 });
 
-test("パーティの合法性と開始時コピーを確認し、編集・参照失敗では古いコピーを隠す", async ({
+test("パーティのカタログ取得失敗では入力を保持し、再試行後に合法性と開始時コピーを確認する", async ({
   page,
 }) => {
   const individual = {
@@ -802,13 +1521,16 @@ test("パーティの合法性と開始時コピーを確認し、編集・参�
     name: "構築",
     id: "10000000-0000-4000-8000-000000000003",
     dataVersion: catalog.dataVersion,
-    rulesetId: "synthetic",
+    rulesetId: "unknownexistingrule",
     engineVersion: "m02-v2",
     slots: [individual.id, null, null, null, null, null],
   };
   await mockOwner(page, "m04-review-ui");
+  let catalogAvailable = false;
   await page.route("**/api/catalog**", (route) =>
-    route.fulfill({ json: catalog }),
+    catalogAvailable
+      ? route.fulfill({ json: catalog })
+      : route.fulfill({ status: 503, json: {} }),
   );
   await page.route("**/api/resources?*", (route) =>
     route.fulfill({
@@ -839,6 +1561,19 @@ test("パーティの合法性と開始時コピーを確認し、編集・参�
     .selectOption("party");
   await view.getByRole("button", { name: "一覧を取得" }).click();
   await view.getByRole("button", { name: "編集", exact: true }).click();
+  await expect(view.getByRole("alert")).toContainText("保持しています");
+  await expect(enabledField(page, "ルール")).toHaveValue("unknownexistingrule");
+  catalogAvailable = true;
+  await view
+    .getByRole("button", { name: "カタログ取得を再試行", exact: true })
+    .click();
+  const rule = view.getByRole("combobox", { name: "ルール", exact: true });
+  await expect(rule).toHaveValue("unknownexistingrule");
+  await expect(rule.locator("option:checked")).toHaveText(
+    "名称不明（選択対象外）",
+  );
+  await expect(view).not.toContainText("unknownexistingrule");
+  await rule.selectOption("synthetic");
   await expect(view.getByLabel("ルールを検索", { exact: true })).toBeVisible();
   await view
     .getByLabel("ルールを検索", { exact: true })
@@ -926,7 +1661,7 @@ test("パーティの合法性と開始時コピーを確認し、編集・参�
   const local = view.locator("details");
   await expect(local).toContainText("ルール: 未選択");
   await local.locator("summary").click();
-  await expect(local.getByLabel("rulesetId", { exact: true })).toHaveValue("");
+  await expect(local.getByLabel("ルール", { exact: true })).toHaveValue("");
 });
 
 test("保存済みボックスの編集を端末保存し、リース競合の比較・再送・ログアウトを扱う", async ({
@@ -1129,20 +1864,22 @@ test("種族・フォルムを変更すると特性候補を限定し、有効�
     name: "個体・ボックス・パーティ管理",
     exact: true,
   });
+  const dialog = detailDialog(view);
   await view.getByRole("button", { name: "新規作成", exact: true }).click();
   const speciesSearch = view.getByLabel("種族・フォルムを検索", {
     exact: true,
   });
-  const species = view.getByRole("combobox", {
+  const species = dialog.getByRole("combobox", {
     name: "種族・フォルム",
     exact: true,
   });
-  const abilityChoice = view.getByRole("combobox", {
+  const abilityChoice = dialog.getByRole("combobox", {
     name: "特性",
     exact: true,
   });
   await speciesSearch.fill("試験甲");
   await speciesSearch.press("Enter");
+  await expect(dialog).toBeVisible();
 
   await expect(abilityChoice.locator("option")).toHaveText([
     "未選択",
@@ -1163,16 +1900,19 @@ test("種族・フォルムを変更すると特性候補を限定し、有効�
     "試験粗皮",
   ]);
   await species.selectOption("");
+  await expect(dialog).toBeHidden();
   await expect(speciesSearch).toBeVisible();
   await expect(abilityChoice).toBeHidden();
   await speciesSearch.fill("試験甲");
   await speciesSearch.press("Enter");
+  await expect(dialog).toBeVisible();
   await abilityChoice.selectOption("roughskin");
 
-  await view
+  await dialog
     .getByRole("button", { name: "端末に保存して同期", exact: true })
     .click();
   await expect(view).toContainText("端末に保存しました");
+  await expect(dialog).toBeHidden();
   await expect
     .poll(() => saved?.build)
     .toMatchObject({
@@ -1313,7 +2053,10 @@ test("同じ種族を検索から再選択しても候補外の既存特性を�
 
 const longMemo = `長文メモ${"あ".repeat(800)}${"A".repeat(80)}`;
 
-async function openIndividual(page: Page, state: { saved: Saved | undefined }) {
+async function openIndividual(
+  page: Page,
+  state: { saved: Saved | undefined; posts?: Saved[] },
+) {
   await mockOwner(page, "m04-task65");
   await page.route("**/api/catalog**", (route) =>
     route.fulfill({ json: abilityCatalog() }),
@@ -1321,6 +2064,7 @@ async function openIndividual(page: Page, state: { saved: Saved | undefined }) {
   await page.route("**/api/resources", (route) => {
     const payload = route.request().postDataJSON() as Saved;
     state.saved = payload;
+    state.posts?.push(payload);
     return route.fulfill({
       status: 201,
       json: { resourceId: payload.id, revision: 0 },
@@ -1351,31 +2095,22 @@ for (const [label, width, height] of [
   test(`日本語候補の登録・編集は${label}で横へ溢れず、保存失敗時も入力を保持する`, async ({
     page,
   }) => {
-    const state: { saved: Saved | undefined } = { saved: undefined };
+    const state: { saved: Saved | undefined; posts: Saved[] } = {
+      saved: undefined,
+      posts: [],
+    };
     await page.setViewportSize({ width, height });
     const view = await openIndividual(page, state);
     await view.getByRole("button", { name: "新規作成", exact: true }).click();
-    await page.evaluate(() => {
-      const original = IDBDatabase.prototype.transaction;
-      IDBDatabase.prototype.transaction = function (
-        this: IDBDatabase,
-        storeNames: string | string[],
-        mode?: IDBTransactionMode,
-      ) {
-        if (
-          mode === "readwrite" &&
-          sessionStorage.getItem("task65-fail-local-writes")
-        )
-          throw new DOMException("Quota exceeded", "QuotaExceededError");
-        return original.call(this, storeNames, mode);
-      } as typeof IDBDatabase.prototype.transaction;
-    });
-    const setFailure = (failed: boolean) =>
-      page.evaluate((failed) => {
-        sessionStorage.setItem("task65-fail-local-writes", failed ? "1" : "");
-      }, failed);
+    const { setFailure, setHold } = await installLocalWriteFailure(page);
+    const dialog = detailDialog(view);
     await choose(page, "種族・フォルム", "試験甲");
-    await choose(page, "特性", "粗皮", "試験粗皮");
+    await expect(dialog).toBeVisible();
+    await dialog.getByLabel("特性を検索", { exact: true }).fill("粗皮");
+    await dialog
+      .getByRole("listbox", { name: "特性の候補", exact: true })
+      .getByRole("option", { name: "試験粗皮", exact: true })
+      .click();
     const hp = enabledField(page, "HP 配分");
     const memo = enabledField(page, "メモ");
     const save = view.getByRole("button", {
@@ -1384,36 +2119,60 @@ for (const [label, width, height] of [
     });
     await hp.fill("4");
     await memo.fill(longMemo);
-    const expectFits = async () => {
-      expect(
-        await page.evaluate(() => document.documentElement.scrollWidth),
-      ).toBeLessThanOrEqual(width);
-      expect(
-        await view.evaluate(
-          (element) => element.scrollWidth - element.clientWidth,
-        ),
-      ).toBeLessThanOrEqual(0);
-    };
-    await expectFits();
+    await expectFits(page, view, width);
     await page.screenshot({
       path: test
         .info()
         .outputPath(`task-65-${label === "広幅" ? "wide" : "narrow"}.png`),
       fullPage: true,
     });
-    await setFailure(true);
+    await setHold(true);
     await save.click();
-    await expect(view.getByRole("alert")).toContainText(
-      "編集中の内容は保持しています",
-    );
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            typeof (window as Window & { task65RejectLocalWrite?: () => void })
+              .task65RejectLocalWrite,
+        ),
+      )
+      .toBe("function");
+    const cancel = dialog.getByRole("button", { name: "取消", exact: true });
+    await expect(save).toBeDisabled();
+    await expect(cancel).toBeDisabled();
+    await expect(dialog).toHaveAttribute("closedby", "none");
+    for (let attempt = 0; attempt < 3; attempt++)
+      await page.keyboard.press("Escape");
+    await expect(dialog).toBeVisible();
+    await expect(save).toBeDisabled();
+    await expect(cancel).toBeDisabled();
+    await setHold(false);
+    await page.evaluate(() => {
+      const control = window as Window & {
+        task65RejectLocalWrite?: (() => void) | null;
+      };
+      const reject = control.task65RejectLocalWrite;
+      control.task65RejectLocalWrite = null;
+      reject?.();
+    });
+    const alert = dialog.getByRole("alert");
+    await expect(alert).toContainText("編集中の内容は保持しています");
+    await expect(alert).toBeFocused();
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toHaveAttribute("closedby", "closerequest");
     expect(state.saved).toBeUndefined();
+    expect(state.posts).toHaveLength(0);
+    const failedDraftId = await page.evaluate(() =>
+      sessionStorage.getItem("task65-failed-draft-id"),
+    );
+    expect(failedDraftId).toBeTruthy();
     await expectInputValues(page, {
       "種族・フォルム": "alpha",
       特性: "roughskin",
       "HP 配分": "4",
       メモ: longMemo,
     });
-    await expectFits();
+    await expectFits(page, view, width);
     await page.screenshot({
       path: test
         .info()
@@ -1424,13 +2183,25 @@ for (const [label, width, height] of [
     });
     await setFailure(false);
     await save.click();
+    await expect(dialog).toBeHidden();
+    await expect(enabledField(page, "種族・フォルムを検索")).toBeFocused();
+    await expect.poll(() => state.posts.length).toBe(1);
+    expect(state.posts[0]?.id).toBe(failedDraftId);
+    expect(state.posts[0]?.build.speciesId).toBe("alpha");
     await expect.poll(() => state.saved?.build.speciesId).toBe("alpha");
     await expect.poll(() => state.saved?.build.abilityId).toBe("roughskin");
     await expect.poll(() => state.saved?.build.statPoints.hp).toBe(4);
     await expect.poll(() => state.saved?.memo).toBe(longMemo);
     const createdId = state.saved?.id;
+    await view
+      .getByRole("button", {
+        name: "未保存の変更を破棄して閉じる",
+        exact: true,
+      })
+      .click();
     await switchWorkspace(page, "データ管理");
     await expect(page.getByText("未同期 0 件", { exact: true })).toBeVisible();
+    expect(state.posts).toHaveLength(1);
     await switchWorkspace(page, "個体・パーティ管理");
     await view.getByRole("button", { name: /端末の保存内容/ }).click();
     await view.locator("details summary").click();
@@ -1460,7 +2231,7 @@ for (const [label, width, height] of [
       "HP 配分": "7",
       メモ: `${longMemo}A`,
     });
-    await expectFits();
+    await expectFits(page, view, width);
     await page.screenshot({
       path: test
         .info()

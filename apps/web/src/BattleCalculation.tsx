@@ -9,6 +9,7 @@ import type {
 } from "../../../packages/domain/src/index";
 import {
   battleCalculations,
+  battleSelectionEntries,
   type CalculationTargets,
   createBattleCalculationRunner,
   opponentBaseline,
@@ -354,19 +355,29 @@ export function BattleCalculation({
           <legend>
             {side === "own" ? "自分の計算対象" : "相手の計算対象"}
           </legend>
-          {editor.battle[side].map(
-            (member, index) =>
-              member && (
+          {battleSelectionEntries(editor.battle[side]).map(
+            ({ member, slot, order, lead }) => {
+              const name = catalogDisplayName(master.species, member.speciesId);
+              const marker =
+                member.selection.status === "selected"
+                  ? lead
+                    ? "先発"
+                    : order === null
+                      ? ""
+                      : `選出順${order}`
+                  : "";
+              return (
                 <button
                   key={member.id}
                   type="button"
+                  aria-label={`${slot}: ${name}${marker ? `（${marker}）` : ""}`}
                   aria-pressed={targets[side] === member.id}
                   onClick={() => setSelected({ ...targets, [side]: member.id })}
                 >
-                  {index + 1}:{" "}
-                  {catalogDisplayName(master.species, member.speciesId)}
+                  {`${slot}: ${name}${marker ? `（${marker}）` : ""}`}
                 </button>
-              ),
+              );
+            },
           )}
         </fieldset>
       ))}
