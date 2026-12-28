@@ -355,6 +355,60 @@ test("新規個体は種族・フォルムの確定前に詳細入力を表示�
   await expect(memo).toHaveValue("再確定後も保持するメモ");
 });
 
+test("新規個体は検索用カタログ取得に失敗しても詳細を表示せず、再試行後に種族を確定できる", async ({
+  page,
+}) => {
+  let available = false;
+  await mockOwner(page, "m04-create-catalog-retry");
+  await page.route("**/api/catalog**", (route) =>
+    available
+      ? route.fulfill({ json: abilityCatalog() })
+      : route.fulfill({ status: 503, json: {} }),
+  );
+  await page.goto("/");
+  await switchWorkspace(page, "個体・パーティ管理");
+  const view = page.getByRole("region", {
+    name: "個体・ボックス・パーティ管理",
+    exact: true,
+  });
+  await view.getByRole("button", { name: "新規作成", exact: true }).click();
+
+  const retry = view.getByRole("button", {
+    name: "カタログ取得を再試行",
+    exact: true,
+  });
+  const speciesSearch = view.getByLabel("種族・フォルムを検索", {
+    exact: true,
+  });
+  const species = view.getByRole("combobox", {
+    name: "種族・フォルム",
+    exact: true,
+  });
+  const memo = view.getByRole("textbox", { name: "メモ", exact: true });
+  const save = view.getByRole("button", {
+    name: "端末に保存して同期",
+    exact: true,
+  });
+  await expect(retry).toBeVisible();
+  await expect(view).toContainText(
+    "指定カタログを取得・検証できません。入力内容は保持しています。接続・ログインを確認して再試行してください。",
+  );
+  for (const field of [speciesSearch, species, memo, save])
+    await expect(field).toBeHidden();
+
+  available = true;
+  await retry.click();
+  await expect(speciesSearch).toBeVisible();
+  for (const field of [species, memo, save]) await expect(field).toBeHidden();
+
+  await speciesSearch.fill("試験甲");
+  await speciesSearch.press("Enter");
+  await expect(species).toBeVisible();
+  await expect(species).toHaveValue("alpha");
+  await expect(memo).toBeVisible();
+  await expect(save).toBeVisible();
+});
+
 test("個体の性格を日本語で検索し、不明への変更を保存する", async ({ page }) => {
   const boxId = "10000000-0000-4000-8000-000000000004";
   const resource = {
@@ -951,23 +1005,10 @@ test("同期済みボックスをオフライン編集して再読込し、保�
   expect(new Set(sends).size).toBe(1);
 });
 
-test("種族・フォルムを変更すると特性候補を限定し、有効な特性の保持・無効な特性の解除・0件表示を保存する", async ({
+test("種族・フォルムを変更すると特性候補を限定し、有効な特性の保持と無効な特性の解除を保存する", async ({
   page,
 }) => {
   const extended = abilityCatalog(["pressure"], true);
-  const emptySpecies = structuredClone(
-    extended.master.species.find((entry) => entry.id === "alpha"),
-  );
-  if (!emptySpecies) throw new Error("fixture species missing");
-  Object.assign(emptySpecies, {
-    id: "empty",
-    nameJa: "試験候補なし",
-    abilities: [],
-  });
-  extended.master.species.push(emptySpecies);
-  extended.sha256 = createHash("sha256")
-    .update(encode(extended.master))
-    .digest("hex");
 
   let saved: { id: string; build: Record<string, unknown> } | undefined;
   await mockOwner(page, "m04-ability-candidates");
@@ -1021,17 +1062,9 @@ test("種族・フォルムを変更すると特性候補を限定し、有効�
     "未選択",
     "試験粗皮",
   ]);
-  await species.selectOption("empty");
-  await expect(abilityChoice.locator("option")).toHaveText(["未選択"]);
-  await expect(
-    view.getByText("特性候補はありません。", { exact: true }),
-  ).toBeVisible();
   await species.selectOption("");
   await expect(speciesSearch).toBeVisible();
   await expect(abilityChoice).toBeHidden();
-  await expect(
-    view.getByText("特性候補はありません。", { exact: true }),
-  ).toBeHidden();
   await speciesSearch.fill("試験甲");
   await speciesSearch.press("Enter");
   await abilityChoice.selectOption("roughskin");

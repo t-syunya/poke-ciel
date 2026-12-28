@@ -432,6 +432,23 @@ it("選択した種族のabilitiesだけをカタログ順で特性候補とし�
   ).toEqual(["roughskin", "sandveil"]);
   for (const id of ["empty", "missing", "unknown", ""])
     expect(abilityChoicesForSpecies(id, catalog)).toEqual([]);
+  const initial = newCollection("individual", crypto.randomUUID());
+  if (initial.kind !== "individual") throw new Error("individual required");
+  const value = changeSpecies(initial, "empty", catalog);
+  const html = renderToStaticMarkup(
+    createElement(CollectionFields, {
+      value,
+      catalog: {
+        species: [{ id: "empty", nameJa: "候補なし", abilities: [] }],
+        abilities: [],
+        items: [],
+        moves: [],
+        rulesets: [],
+      },
+      change: () => {},
+    }),
+  );
+  expect(html).toContain("特性候補はありません。");
 });
 
 it("異なる種族へ変更したときだけ有効な特性を保持し、無効または未知の特性を解除する", () => {
