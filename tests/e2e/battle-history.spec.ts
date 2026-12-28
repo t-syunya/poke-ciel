@@ -154,6 +154,14 @@ test("本人一覧を開始日時の両端と全条件で検索し詳細・空�
   page,
 }) => {
   let requests = 0;
+  const writes: string[] = [];
+  page.on("request", (request) => {
+    if (
+      !["GET", "HEAD"].includes(request.method()) &&
+      new URL(request.url()).pathname.startsWith("/api/")
+    )
+      writes.push(`${request.method()} ${request.url()}`);
+  });
   await page.route("**/api/resources?kind=battle", (route) => {
     expect(route.request().headers()["x-expected-owner"]).toBe(owner);
     requests++;
@@ -180,6 +188,18 @@ test("本人一覧を開始日時の両端と全条件で検索し詳細・空�
   const download = await downloadPromise;
   expect(download.suggestedFilename()).toBe("battle-history.csv");
   expect(await download.failure()).toBeNull();
+  const jsonDownloadPromise = page.waitForEvent("download");
+  await view.getByRole("button", { name: "JSONをダウンロード" }).click();
+  const jsonDownload = await jsonDownloadPromise;
+  expect(jsonDownload.suggestedFilename()).toBe("battle-history.json");
+  expect(await jsonDownload.failure()).toBeNull();
+  const jsonPath = await jsonDownload.path();
+  if (jsonPath === null) throw new Error("JSON download path is unavailable");
+  await view.getByLabel("履歴JSONファイル").setInputFiles(jsonPath);
+  await expect(view.getByText("取込候補: 1件", { exact: true })).toBeVisible();
+  await view.getByRole("button", { name: "取消" }).click();
+  await expect(view.getByText("取込候補: 1件", { exact: true })).toHaveCount(0);
+  expect(writes).toEqual([]);
   await view.getByLabel("下限").clear();
   await view.getByLabel("上限").clear();
   const mismatches = [
