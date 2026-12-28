@@ -271,6 +271,15 @@ function initial(speciesId = build.speciesId) {
     ),
   );
 }
+function activeSavedBattle(version: string, battleId: number) {
+  const prepared = initial();
+  const editor = createBattleEditor({
+    ...activateBattle(prepared.battle),
+    id: id(battleId),
+    versions: { ...prepared.battle.versions, dataVersion: version },
+  });
+  return { id: editor.battle.id, sequence: 3, editor };
+}
 function twoOwnMembers() {
   const versions = {
     rulesetId: "r",
@@ -854,6 +863,57 @@ it("保存した対戦中editorを開き直すと保存状態を表示し、Undo
   expect(
     fieldsByLabelAll(preparingView, "選出順").map((field) => field.props.value),
   ).toEqual([1, 2]);
+});
+
+it("別版の保存対戦を開くと記録版を取得し、失敗時は旧版の情報を残さず段階と枠を保持する", async () => {
+  const current = activeSavedBattle("v", 90);
+  const opening = activeSavedBattle("v2", 91);
+  const oldSpecies = [{ id: build.speciesId, nameJa: "旧版種族" }];
+  const oldMaster = {
+    ...loadedMaster(current.editor),
+    species: oldSpecies,
+  } as BattleCatalog;
+  const load = vi.fn().mockResolvedValue(opening);
+  const loadCatalog = vi.fn().mockRejectedValue(new Error("Offline"));
+  const session = {
+    owner: "owner",
+    generation: 1,
+    loadCatalog,
+  } as unknown as SyncSession;
+  const render = () => {
+    hooks.cursor = 0;
+    return BattleWorkspace({
+      session,
+      owner: "owner",
+      onEditing: vi.fn(),
+      onBattleState: vi.fn(),
+    });
+  };
+  render();
+  hooks.values[0] = { load, save: vi.fn() };
+  hooks.values[1] = current;
+  hooks.values[7] = oldSpecies;
+  hooks.values[8] = oldMaster;
+  hooks.values[9] = { moves: [], abilities: [], items: [] };
+  field(render(), "保存対戦ID").props.onChange?.({
+    target: { value: opening.id },
+  });
+  button(render(), "開く").props.onClick?.();
+  await vi.waitFor(() => expect(loadCatalog).toHaveBeenCalledWith("v2"));
+  await vi.waitFor(() =>
+    expect(text(render())).toContain(
+      "記録された版のカタログを取得・検証できません",
+    ),
+  );
+  expect(load).toHaveBeenCalledWith(opening.id);
+  expect(hooks.values[1]).toBe(opening);
+  expect(hooks.values[7]).toEqual([]);
+  expect(hooks.values[8]).toBeUndefined();
+  expect(hooks.values[9]).toBeUndefined();
+  const reopened = render();
+  const view = renderedEditor(reopened);
+  expect(view.props["data-phase"]).toBe("active");
+  expect(slotLabels(view)).toHaveLength(12);
 });
 
 it("同じ対戦を開き直すと終了欄を保ち、選出中計算の開閉と対象だけを初期化する", () => {
