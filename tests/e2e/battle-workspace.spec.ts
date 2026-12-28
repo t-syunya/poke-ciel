@@ -512,9 +512,43 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
   await expect(editor).toHaveAttribute("data-phase", "preparing");
   await expect(phaseSummary).toHaveText(/^対戦ID: .+ \/ 選出中$/);
   await expect(workspace.locator(".battle-center")).toBeHidden();
+  const preparingVirtual = workspace.locator(".battle-virtual");
+  await expect(workspace.locator(".battle-mock")).toBeHidden();
+  await expect(preparingVirtual).toBeHidden();
   await workspace.getByText("選出中の計算を表示", { exact: true }).click();
   await expect(workspace.locator(".battle-center")).toBeVisible();
+  await expect(preparingVirtual).toBeVisible();
+  const preparingActualWeather = workspace
+    .locator(".battle-center")
+    .getByRole("combobox", { name: "天候", exact: true })
+    .first();
+  const preparingVirtualWeather = preparingVirtual
+    .getByRole("combobox", { name: "天候", exact: true })
+    .first();
+  const actualWeatherBefore = await preparingActualWeather.inputValue();
+  const preparingVirtualWeatherValue =
+    actualWeatherBefore === "rain" ? "sun" : "rain";
+  await expect(
+    preparingVirtual.getByRole("button", { name: "仮想を閉じる", exact: true }),
+  ).toBeDisabled();
+  await preparingVirtual
+    .getByRole("button", { name: "実際から仮想を作成", exact: true })
+    .click();
+  await preparingVirtualWeather.selectOption(preparingVirtualWeatherValue);
+  await expect(preparingVirtualWeather).toHaveValue(
+    preparingVirtualWeatherValue,
+  );
+  await expect(preparingActualWeather).toHaveValue(actualWeatherBefore);
+  await preparingVirtual
+    .getByRole("button", { name: "仮想を閉じる", exact: true })
+    .click();
+  await expect(
+    preparingVirtual.getByRole("button", { name: "仮想を閉じる", exact: true }),
+  ).toBeDisabled();
+  await expect(preparingActualWeather).toHaveValue(actualWeatherBefore);
   await workspace.getByText("選出中の計算を表示", { exact: true }).click();
+  await expect(workspace.locator(".battle-center")).toBeHidden();
+  await expect(preparingVirtual).toBeHidden();
   type Box = { x: number; y: number; width: number; height: number };
   const noOverlap = (first: Box, second: Box) => {
     const horizontal =
@@ -528,6 +562,7 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
   const verifySelectionLayout = async (width: number) => {
     await page.setViewportSize({ width, height: 1000 });
     const center = workspace.locator(".battle-center");
+    const virtualCard = workspace.locator(".battle-virtual");
     const selection = workspace.locator(".selection-calculations");
     const boxes = async () => {
       const [own, known] = await Promise.all([
@@ -550,35 +585,53 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
     };
 
     await expect(center).toBeHidden();
+    await expect(virtualCard).toBeHidden();
     const closed = await boxes();
     verifyPartyColumns(closed.own, closed.known);
 
     await selection.locator("summary").click();
     await expect(center).toBeVisible();
+    await expect(virtualCard).toBeVisible();
     const open = await boxes();
     const centerBox = await center.boundingBox();
-    if (!centerBox)
+    const virtualBox = await virtualCard.boundingBox();
+    if (!centerBox || !virtualBox)
       throw new Error(`選出中の計算欄が見つかりません: ${width}px`);
     verifyPartyColumns(open.own, open.known);
     noOverlap(open.own, centerBox);
     noOverlap(open.known, centerBox);
+    noOverlap(open.own, virtualBox);
+    noOverlap(open.known, virtualBox);
+    noOverlap(centerBox, virtualBox);
     const firstRowBottom = Math.max(
       open.own.y + open.own.height,
       open.known.y + open.known.height,
     );
     expect(centerBox.y).toBeGreaterThanOrEqual(firstRowBottom - 1);
+    expect(virtualBox.y).toBeGreaterThanOrEqual(
+      centerBox.y + centerBox.height - 1,
+    );
     if (width > 650) {
       expect(centerBox.x).toBeLessThanOrEqual(open.own.x + 1);
       expect(centerBox.x + centerBox.width).toBeGreaterThanOrEqual(
         open.known.x + open.known.width - 1,
       );
+      expect(virtualBox.x).toBeLessThanOrEqual(open.own.x + 1);
+      expect(virtualBox.x + virtualBox.width).toBeGreaterThanOrEqual(
+        open.known.x + open.known.width - 1,
+      );
     } else {
       expect(Math.abs(centerBox.x - open.own.x)).toBeLessThanOrEqual(1);
       expect(Math.abs(centerBox.width - open.own.width)).toBeLessThanOrEqual(1);
+      expect(Math.abs(virtualBox.x - open.own.x)).toBeLessThanOrEqual(1);
+      expect(Math.abs(virtualBox.width - open.own.width)).toBeLessThanOrEqual(
+        1,
+      );
     }
 
     await selection.locator("summary").click();
     await expect(center).toBeHidden();
+    await expect(virtualCard).toBeHidden();
   };
   for (const width of [1440, 1050, 650, 390])
     await verifySelectionLayout(width);
@@ -710,11 +763,6 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
       exact: true,
     }),
   ).toBeVisible();
-  const start = workspace.getByRole("button", {
-    name: "対戦開始",
-    exact: true,
-  });
-  await expect(start).toBeEnabled();
   await page.evaluate(() => {
     const originalPut = IDBObjectStore.prototype.put;
     const counter = window as typeof window & {
@@ -771,7 +819,32 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
         (window as typeof window & { saveNotifications: number })
           .saveNotifications,
     );
+  await workspace.getByText("選出中の計算を表示", { exact: true }).click();
+  const undoVirtual = workspace.locator(".battle-virtual");
+  await expect(undoVirtual).toBeVisible();
+  const undoActualWeather = workspace
+    .locator(".battle-center")
+    .getByRole("combobox", { name: "天候", exact: true })
+    .first();
+  const undoVirtualWeather = undoVirtual
+    .getByRole("combobox", { name: "天候", exact: true })
+    .first();
+  const undoActualWeatherBefore = await undoActualWeather.inputValue();
+  const undoVirtualWeatherValue =
+    undoActualWeatherBefore === "sun" ? "rain" : "sun";
+  await undoVirtual
+    .getByRole("button", { name: "実際から仮想を作成", exact: true })
+    .click();
+  await undoVirtualWeather.selectOption(undoVirtualWeatherValue);
+  await expect(undoVirtualWeather).toHaveValue(undoVirtualWeatherValue);
+  await expect(undoActualWeather).toHaveValue(undoActualWeatherBefore);
+  await expect.poll(editorWrites).toBe(2);
   const writesBeforeStart = await editorWrites();
+  const start = workspace.getByRole("button", {
+    name: "対戦開始",
+    exact: true,
+  });
+  await expect(start).toBeEnabled();
   await trackSaveNotifications();
   await start.focus();
   await page.keyboard.press("Enter");
@@ -811,6 +884,23 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
     workspace.getByRole("button", { name: "開く", exact: true }),
   ).toBeEnabled();
   expect(await editorWrites()).toBe(writesBeforeStart + 2);
+  await expect(selectionCenter).toBeVisible();
+  await expect(undoVirtual).toBeVisible();
+  await expect(undoVirtualWeather).toHaveValue(undoVirtualWeatherValue);
+  await expect(undoActualWeather).toHaveValue(undoActualWeatherBefore);
+  const writesBeforeUndoVirtual = await editorWrites();
+  const undoVirtualWeatherAfterUndo =
+    undoVirtualWeatherValue === "rain" ? "sun" : "rain";
+  await undoVirtualWeather.selectOption(undoVirtualWeatherAfterUndo);
+  await expect(undoVirtualWeather).toHaveValue(undoVirtualWeatherAfterUndo);
+  await expect(undoActualWeather).toHaveValue(undoActualWeatherBefore);
+  await undoVirtual
+    .getByRole("button", { name: "仮想を閉じる", exact: true })
+    .click();
+  await expect(
+    undoVirtual.getByRole("button", { name: "仮想を閉じる", exact: true }),
+  ).toBeDisabled();
+  await expect.poll(editorWrites).toBe(writesBeforeUndoVirtual + 2);
   const writesBeforeSecondStart = await editorWrites();
   await trackSaveNotifications();
   await workspace
@@ -920,15 +1010,13 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
       exact: true,
     }),
   ).toBeChecked();
-  const states = workspace.getByRole("region", {
-    name: "実際と仮想の手動状態",
-    exact: true,
-  });
-  await states
+  const actualStates = workspace.locator(".battle-center");
+  const virtualStates = workspace.locator(".battle-virtual");
+  await actualStates
     .getByRole("combobox", { name: "現在の特性", exact: true })
     .first()
     .selectOption("pressure");
-  await states
+  await actualStates
     .getByRole("combobox", { name: "現在の持ち物", exact: true })
     .first()
     .selectOption("choiceband");
@@ -942,19 +1030,23 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
   await expect(
     virtual.locator("tbody tr").first().locator("td").last(),
   ).toHaveText(/\d+–\d+/);
-  await states
+  await virtualStates
     .getByRole("combobox", { name: "現在の特性", exact: true })
-    .nth(2)
+    .first()
     .selectOption("");
-  await states
+  await virtualStates
     .getByRole("button", { name: "現在の持ち物をなしにする", exact: true })
-    .nth(2)
+    .first()
     .click();
   await expect(
-    states.getByRole("combobox", { name: "現在の持ち物", exact: true }).first(),
+    actualStates
+      .getByRole("combobox", { name: "現在の持ち物", exact: true })
+      .first(),
   ).toHaveValue("choiceband");
   await expect(
-    states.getByRole("combobox", { name: "現在の持ち物", exact: true }).nth(2),
+    virtualStates
+      .getByRole("combobox", { name: "現在の持ち物", exact: true })
+      .first(),
   ).toHaveValue("");
   await page.reload();
   await workspace
@@ -987,18 +1079,24 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
     workspace.getByRole("button", { name: "仮想を閉じる", exact: true }),
   ).toBeEnabled();
   await expect(
-    states.getByRole("combobox", { name: "現在の特性", exact: true }).first(),
+    actualStates
+      .getByRole("combobox", { name: "現在の特性", exact: true })
+      .first(),
   ).toHaveValue("pressure");
   await expect(
-    states.getByRole("combobox", { name: "現在の特性", exact: true }).nth(2),
+    virtualStates
+      .getByRole("combobox", { name: "現在の特性", exact: true })
+      .first(),
   ).toHaveValue("");
   await expect(
-    states.getByRole("combobox", { name: "現在の持ち物", exact: true }).first(),
+    actualStates
+      .getByRole("combobox", { name: "現在の持ち物", exact: true })
+      .first(),
   ).toHaveValue("choiceband");
   await expect(
-    states
+    virtualStates
       .getByRole("combobox", { name: "現在の持ち物", exact: true })
-      .nth(2)
+      .first()
       .locator("option:checked"),
   ).toHaveText("なし");
   await expect(
@@ -1048,10 +1146,7 @@ test("競合後の最新編集を明示再送し、端末のUndoを保持する"
   });
   await workspace.getByLabel("保存対戦ID", { exact: true }).fill(battle.id);
   await workspace.getByRole("button", { name: "開く", exact: true }).click();
-  const states = workspace.getByRole("region", {
-    name: "実際と仮想の手動状態",
-    exact: true,
-  });
+  const states = workspace.locator(".battle-center");
   await states.getByLabel("最大HP", { exact: true }).fill("100");
   await states.getByLabel("最大HP", { exact: true }).blur();
   await expect.poll(() => mutations.length).toBeGreaterThan(0);
@@ -1819,6 +1914,7 @@ test("計算対象を切り替えると中央列の場と双方の技が追従�
 test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・終了する", async ({
   page,
 }) => {
+  const owner = "m05-editor-e2e";
   const speciesId = "tatsugiristretchymega";
   const { battle, individual } = fixture(speciesId);
   await page.route(
@@ -1829,9 +1925,7 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
   let connected = true;
   const sent: (typeof battle)[] = [];
   await page.route("**/api/me", (route) =>
-    connected
-      ? route.fulfill({ json: { id: "m05-editor-e2e" } })
-      : route.abort(),
+    connected ? route.fulfill({ json: { id: owner } }) : route.abort(),
   );
   await page.route("**/api/catalog**", (route) =>
     route.fulfill({ status: 503, json: {} }),
@@ -1886,19 +1980,19 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
     exact: true,
   });
   await expect(field).toContainText("名称不明");
+  const box = async (selector: string) => {
+    const value = await workspace.locator(selector).boundingBox();
+    if (!value) throw new Error(`Missing battle column: ${selector}`);
+    return value;
+  };
   const measureColumns = async () => {
-    const box = async (selector: string) => {
-      const value = await workspace.locator(selector).boundingBox();
-      if (!value) throw new Error(`Missing battle column: ${selector}`);
-      return value;
-    };
-    const [own, center, mock, known] = await Promise.all([
+    const [own, center, side, known] = await Promise.all([
       box(".battle-own"),
       box(".battle-center"),
-      box(".battle-mock"),
+      box(".battle-side-column"),
       box(".battle-known"),
     ]);
-    return { own, center, mock, known };
+    return { own, center, side, known };
   };
   const frame = workspace.locator(".battle-own .pokemon-frame").first();
   await frame.scrollIntoViewIfNeeded();
@@ -1908,7 +2002,7 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
   type ColumnBoxes = Awaited<ReturnType<typeof measureColumns>>;
   const verifyNameControlSeparation = async () => {
     const overlaps = await workspace
-      .locator(".battle-columns > section")
+      .locator(".battle-columns > section, .battle-side-column > section")
       .evaluateAll((sections) =>
         sections.flatMap((section) => {
           const names = Array.from(
@@ -1963,13 +2057,19 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
     }
     expect(
       await workspace
-        .locator(".battle-columns > section")
+        .locator(".battle-columns > section, .battle-side-column > section")
         .evaluateAll((sections) =>
           sections.every(
             (section) => section.scrollWidth <= section.clientWidth + 1,
           ),
         ),
     ).toBe(true);
+    const [mockBox, virtualBox] = await Promise.all([
+      box(".battle-mock"),
+      box(".battle-virtual"),
+    ]);
+    expect(virtualBox.y).toBeGreaterThanOrEqual(mockBox.y + mockBox.height - 1);
+    expect(Math.abs(virtualBox.x - mockBox.x)).toBeLessThanOrEqual(1);
     expect(
       await page.evaluate(() => document.documentElement.scrollWidth),
     ).toBeLessThanOrEqual(width);
@@ -1982,8 +2082,8 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
   };
   const verifySingleColumn = (layout: ColumnBoxes) => {
     expect(layout.own.y).toBeLessThan(layout.center.y);
-    expect(layout.center.y).toBeLessThan(layout.mock.y);
-    expect(layout.mock.y).toBeLessThan(layout.known.y);
+    expect(layout.center.y).toBeLessThan(layout.side.y);
+    expect(layout.side.y).toBeLessThan(layout.known.y);
     for (const box of Object.values(layout)) {
       expect(Math.abs(box.x - layout.own.x)).toBeLessThanOrEqual(1);
       expect(Math.abs(box.width - layout.own.width)).toBeLessThanOrEqual(1);
@@ -1991,8 +2091,8 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
   };
   const verifyThreeColumns = (layout: ColumnBoxes) => {
     expect(layout.own.x).toBeLessThan(layout.center.x);
-    expect(layout.center.x).toBeLessThan(layout.mock.x);
-    const firstRow = [layout.own, layout.center, layout.mock];
+    expect(layout.center.x).toBeLessThan(layout.side.x);
+    const firstRow = [layout.own, layout.center, layout.side];
     expect(
       Math.max(...firstRow.map((box) => box.y)) -
         Math.min(...firstRow.map((box) => box.y)),
@@ -2007,19 +2107,58 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
       Math.abs(layout.known.x + layout.known.width - end),
     ).toBeLessThanOrEqual(1);
   };
+  const verifyTwoColumns = (layout: ColumnBoxes) => {
+    expect(layout.own.x).toBeLessThan(layout.center.x);
+    expect(Math.abs(layout.own.y - layout.center.y)).toBeLessThanOrEqual(24);
+    const firstRowBottom = Math.max(
+      layout.own.y + layout.own.height,
+      layout.center.y + layout.center.height,
+    );
+    const start = layout.own.x;
+    const end = layout.center.x + layout.center.width;
+    expect(layout.side.y).toBeGreaterThanOrEqual(firstRowBottom);
+    expect(Math.abs(layout.side.x - start)).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs(layout.side.x + layout.side.width - end),
+    ).toBeLessThanOrEqual(1);
+    expect(layout.known.y).toBeGreaterThanOrEqual(
+      layout.side.y + layout.side.height,
+    );
+    expect(Math.abs(layout.known.x - start)).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs(layout.known.x + layout.known.width - end),
+    ).toBeLessThanOrEqual(1);
+  };
   await page.setViewportSize({ width: 1440, height: 1000 });
   const columns = workspace.locator(".battle-columns");
   expect(
     await columns
-      .locator(":scope > section")
+      .locator(":scope > *")
       .evaluateAll((sections) =>
         sections.map((section) =>
-          ["battle-own", "battle-center", "battle-mock", "battle-known"].find(
-            (name) => section.classList.contains(name),
-          ),
+          [
+            "battle-own",
+            "battle-center",
+            "battle-side-column",
+            "battle-known",
+          ].find((name) => section.classList.contains(name)),
         ),
       ),
-  ).toEqual(["battle-own", "battle-center", "battle-mock", "battle-known"]);
+  ).toEqual([
+    "battle-own",
+    "battle-center",
+    "battle-side-column",
+    "battle-known",
+  ]);
+  await expect(
+    workspace.locator(".battle-side-column > .battle-mock"),
+  ).toHaveCount(1);
+  await expect(
+    workspace.locator(".battle-side-column > .battle-virtual"),
+  ).toHaveCount(1);
+  await expect(workspace.locator(".battle-center .battle-virtual")).toHaveCount(
+    0,
+  );
   const desktop = await measureColumns();
   verifyThreeColumns(desktop);
   const navigation = workspace.getByRole("navigation", {
@@ -2091,10 +2230,8 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
     path: test.info().outputPath("task-63-1440.png"),
     fullPage: true,
   });
-  const states = workspace.getByRole("region", {
-    name: "実際と仮想の手動状態",
-    exact: true,
-  });
+  const states = workspace.locator(".battle-center");
+  const virtualStates = workspace.locator(".battle-virtual");
   const retainedHp = states.getByLabel("最大HP", { exact: true });
   await retainedHp.fill("123");
   await expect(retainedHp).toBeFocused();
@@ -2109,26 +2246,7 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
 
   await page.setViewportSize({ width: 1050, height: 1000 });
   const medium = await measureColumns();
-  expect(medium.own.x).toBeLessThan(medium.center.x);
-  expect(Math.abs(medium.own.y - medium.center.y)).toBeLessThanOrEqual(24);
-  const mediumFirstRowBottom = Math.max(
-    medium.own.y + medium.own.height,
-    medium.center.y + medium.center.height,
-  );
-  const mediumStart = medium.own.x;
-  const mediumEnd = medium.center.x + medium.center.width;
-  expect(medium.mock.y).toBeGreaterThanOrEqual(mediumFirstRowBottom);
-  expect(Math.abs(medium.mock.x - mediumStart)).toBeLessThanOrEqual(1);
-  expect(
-    Math.abs(medium.mock.x + medium.mock.width - mediumEnd),
-  ).toBeLessThanOrEqual(1);
-  expect(medium.known.y).toBeGreaterThanOrEqual(
-    medium.mock.y + medium.mock.height,
-  );
-  expect(Math.abs(medium.known.x - mediumStart)).toBeLessThanOrEqual(1);
-  expect(
-    Math.abs(medium.known.x + medium.known.width - mediumEnd),
-  ).toBeLessThanOrEqual(1);
+  verifyTwoColumns(medium);
   await verifyNavigationOrder();
   await verifyColumnsFit(1050, medium);
   await expect(retainedHp).toBeFocused();
@@ -2157,6 +2275,10 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
   await expect(workspace.locator(".battle-mock")).toContainText(
     "未保存、期限切れ、または取得できませんでした。",
   );
+  await expect(workspace.locator(".battle-virtual")).toHaveAttribute(
+    "aria-label",
+    "仮想条件",
+  );
   await verifyColumnsFit(390, await measureColumns());
   await verifyNavigation();
   await page.screenshot({
@@ -2179,38 +2301,79 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
   await expect
     .poll(() => cloud.latest?.pokemon[0]?.state.currentHp)
     .toMatchObject({ kind: "exact", value: 75 });
+  const knownBefore = await workspace.locator(".battle-mock").innerText();
   connected = false;
-  await workspace
+  await virtualStates
     .getByRole("button", { name: "実際から仮想を作成", exact: true })
     .click();
-  await expect(states.getByLabel("正確HP", { exact: true })).toHaveCount(2);
-  await states.getByLabel("正確HP", { exact: true }).nth(1).fill("0");
-  await states.getByLabel("正確HP", { exact: true }).nth(1).blur();
-  await expect(
-    states.getByLabel("正確HP", { exact: true }).first(),
-  ).toHaveValue("75");
+  const virtualHp = virtualStates.getByLabel("正確HP", { exact: true });
+  await expect(virtualHp).toHaveValue("75");
+  await virtualHp.fill("0");
+  await virtualHp.blur();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        async ({ owner, battleId }) => {
+          const db = await new Promise<IDBDatabase>((resolve, reject) => {
+            const opening = indexedDB.open(
+              `poke-ciel-battle-editor-v1:${owner}`,
+              1,
+            );
+            opening.onsuccess = () => resolve(opening.result);
+            opening.onerror = () => reject(opening.error);
+          });
+          try {
+            const row = await new Promise<unknown>((resolve, reject) => {
+              const tx = db.transaction("editors", "readonly");
+              const request = tx.objectStore("editors").get(battleId);
+              request.onsuccess = () => resolve(request.result);
+              request.onerror = () => reject(request.error);
+            });
+            return (
+              (
+                row as
+                  | {
+                      editor?: {
+                        virtual?: {
+                          pokemon?: { state?: { currentHp?: unknown } }[];
+                        };
+                      };
+                    }
+                  | undefined
+              )?.editor?.virtual?.pokemon?.[0]?.state?.currentHp ?? null
+            );
+          } finally {
+            db.close();
+          }
+        },
+        { owner, battleId: battle.id },
+      ),
+    )
+    .toMatchObject({ kind: "exact", value: 0 });
+  await expect(states.getByLabel("正確HP", { exact: true })).toHaveValue("75");
+  expect(await workspace.locator(".battle-mock").innerText()).toBe(knownBefore);
   await page.reload();
   connected = true;
   await page.evaluate(() => window.dispatchEvent(new Event("online")));
   await open();
-  await expect(
-    states.getByLabel("正確HP", { exact: true }).first(),
-  ).toHaveValue("75");
-  await expect(states.getByLabel("正確HP", { exact: true }).nth(1)).toHaveValue(
+  await expect(states.getByLabel("正確HP", { exact: true })).toHaveValue("75");
+  await expect(virtualStates.getByLabel("正確HP", { exact: true })).toHaveValue(
     "0",
   );
   await workspace.getByRole("button", { name: "Undo", exact: true }).click();
-  await expect(
-    states.getByLabel("正確HP", { exact: true }).first(),
-  ).toHaveValue("");
+  await expect(states.getByLabel("正確HP", { exact: true })).toHaveValue("");
   await expect(frame).toContainText("HP: 不明");
   await expect(field.locator(".battle-side-own")).toContainText("HP: 不明");
+  await expect(virtualStates.getByLabel("正確HP", { exact: true })).toHaveValue(
+    "0",
+  );
   await workspace.getByRole("button", { name: "Redo", exact: true }).click();
-  await expect(
-    states.getByLabel("正確HP", { exact: true }).first(),
-  ).toHaveValue("75");
+  await expect(states.getByLabel("正確HP", { exact: true })).toHaveValue("75");
   await expect(frame).toContainText("HP: 75 / 100");
   await expect(field.locator(".battle-side-own")).toContainText("HP: 75 / 100");
+  await expect(virtualStates.getByLabel("正確HP", { exact: true })).toHaveValue(
+    "0",
+  );
   await workspace
     .getByRole("combobox", { name: "勝敗", exact: true })
     .selectOption("win");
@@ -2220,6 +2383,7 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
     .getByRole("button", { name: "結果を保存して終了", exact: true })
     .click();
   await expect.poll(() => cloud.status, { timeout: 20000 }).toBe("finished");
+  await expect(workspace.locator(".battle-virtual")).toHaveCount(0);
   expect(cloud.latest).toBeNull();
   expect(cloud.result).toMatchObject({ outcome: "win", reason: "手動で終了" });
   expect(
@@ -2281,10 +2445,7 @@ test("保存対戦の旧版取得失敗で最新版を要求せず、入力を�
   });
   await expect(preparation).toHaveCount(0);
   await workspace.getByText("選出中の計算を表示", { exact: true }).click();
-  const states = workspace.getByRole("region", {
-    name: "実際と仮想の手動状態",
-    exact: true,
-  });
+  const states = workspace.locator(".battle-center");
   await states.getByLabel("最大HP", { exact: true }).fill("100");
   await states.getByLabel("最大HP", { exact: true }).blur();
   await states.getByLabel("正確HP", { exact: true }).fill("75");
@@ -2476,12 +2637,10 @@ test("右列で推定候補と判明済みの情報を区別し、欠損を補�
   const envelope = inferenceEnvelope(f, owner, result);
   let currentEnvelope = envelope;
   await page.setViewportSize({ width: 1440, height: 1000 });
-  const { right, temporaryRequests, open } = await setupInferenceBattle(
-    page,
-    owner,
-    f,
-    () => ({ body: currentEnvelope }),
-  );
+  const { workspace, right, temporaryRequests, open } =
+    await setupInferenceBattle(page, owner, f, () => ({
+      body: currentEnvelope,
+    }));
   await open();
   await expect(right).toHaveAttribute(
     "aria-label",
@@ -2516,19 +2675,48 @@ test("右列で推定候補と判明済みの情報を区別し、欠損を補�
   expect(text).not.toMatch(/(?:^|\D)42(?:\.0+)?%|(?:^|\D)0\.42(?:0+)?(?!\d)/);
   expect(text).not.toMatch(/(?:^|\D)0(?:\.0+)?%/);
   expect(text).not.toMatch(/(?:^|\D)100(?:\.0+)?%/);
+  const center = workspace.locator(".battle-center");
+  const sideColumn = workspace.locator(".battle-side-column");
+  const virtualCard = workspace.locator(".battle-virtual");
+  await expect(sideColumn.locator(":scope > .battle-mock")).toHaveCount(1);
+  await expect(sideColumn.locator(":scope > .battle-virtual")).toHaveCount(1);
+  await expect(center.locator(".battle-mock, .battle-virtual")).toHaveCount(0);
+  await expect(
+    center.getByRole("button", { name: "実際から仮想を作成", exact: true }),
+  ).toHaveCount(0);
+  await virtualCard
+    .getByRole("button", { name: "実際から仮想を作成", exact: true })
+    .click();
+  const virtualMaxHp = virtualCard
+    .getByLabel("最大HP", { exact: true })
+    .first();
+  await virtualMaxHp.fill("100");
+  await virtualMaxHp.blur();
+  await expect(virtualMaxHp).toHaveValue("100");
+  const virtualHp = virtualCard.getByLabel("正確HP", { exact: true }).first();
+  await virtualHp.fill("25");
+  await virtualHp.blur();
+  await expect(
+    center.getByLabel("最大HP", { exact: true }).first(),
+  ).toHaveValue("");
+  await expect(
+    center.getByLabel("正確HP", { exact: true }).first(),
+  ).toHaveValue("");
+  await expect.poll(() => right.innerText()).toBe(text);
+  await expect(virtualHp).toHaveValue("25");
   expect(temporaryRequests.length).toBeGreaterThan(0);
   expect(
     temporaryRequests.every((path) => path === `/api/temporary/${f.battle.id}`),
   ).toBe(true);
 
   const verifyFit = async (width: number) => {
-    await expect
-      .poll(() =>
-        right.evaluate(
-          (element) => element.scrollWidth <= element.clientWidth + 1,
-        ),
-      )
-      .toBe(true);
+    for (const element of [right, sideColumn, virtualCard]) {
+      await expect
+        .poll(() =>
+          element.evaluate((node) => node.scrollWidth <= node.clientWidth + 1),
+        )
+        .toBe(true);
+    }
     expect(
       await page.evaluate(() => document.documentElement.scrollWidth),
     ).toBeLessThanOrEqual(width);
@@ -2541,6 +2729,7 @@ test("右列で推定候補と判明済みの情報を区別し、欠損を補�
   await page.setViewportSize({ width: 390, height: 844 });
   await verifyFit(390);
   await expect(right).toBeVisible();
+  await expect(virtualCard).toBeVisible();
   await page.screenshot({
     path: test.info().outputPath("task-83-inference-390.png"),
     fullPage: true,

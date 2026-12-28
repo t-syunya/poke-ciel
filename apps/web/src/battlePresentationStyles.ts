@@ -5,12 +5,13 @@ export const workspaceStyles = `
 .battle-layout-controls p { margin: 4px 0 8px; }
 .battle-layout-controls label { display: inline-flex; flex-wrap: wrap; gap: 8px; margin: 4px 12px 4px 0; }
 .battle-columns { color: #172b40; align-items: start; }
-.battle-columns > section { min-width: 0; background: #f5f8fc; border: 1px solid #bdcddd; border-radius: 12px; padding: 12px; scroll-margin-top: 16px; overflow-wrap: anywhere; }
+.battle-columns > section, .battle-side-column > section { min-width: 0; background: #f5f8fc; border: 1px solid #bdcddd; border-radius: 12px; padding: 12px; scroll-margin-top: 16px; overflow-wrap: anywhere; }
+.battle-side-column { display: grid; gap: 1rem; min-width: 0; }
+.battle-side-column { grid-column: 3; grid-row: 1; }
 .battle-columns h3 { margin: 0 0 12px; font-size: 1.1rem; }
 .battle-section-hint { margin: 0 0 12px; color: #405870; font-size: .9rem; line-height: 1.6; }
 .battle-own { grid-column: 1; grid-row: 1; }
 .battle-center { grid-column: 2; grid-row: 1; }
-.battle-mock { grid-column: 3; grid-row: 1; }
 .battle-known { grid-column: 1 / 3; grid-row: 2; display: flex; flex-wrap: wrap; gap: 12px; }
 .battle-known h3, .battle-known > .battle-section-hint { flex-basis: 100%; margin-bottom: 0; }
 .battle-known > fieldset { flex: 1 1 220px; }
@@ -36,7 +37,7 @@ export const workspaceStyles = `
 .pokemon-frame progress { width: 100%; accent-color: #168454; }
 .battle-center > section[aria-label="対戦計算の比較"] { margin: 16px 0; border-top: 2px solid #a2bdd5; padding-top: 12px; }
 .battle-comparisons > section { min-width: 0; border: 1px solid #bdcddd; border-radius: 8px; background: #fff; padding: 8px; }
-.battle-columns .battle-state-heading, .battle-columns .battle-virtual-heading { margin: 20px 0 12px; border-top: 2px solid #a2bdd5; padding-top: 12px; }
+.battle-columns .battle-state-heading { margin: 20px 0 12px; border-top: 2px solid #a2bdd5; padding-top: 12px; }
 .battle-mock p, .battle-mock li { line-height: 1.6; }
 .battle-mock h3:not(:first-child) { border-top: 1px solid #bdcddd; padding-top: 16px; margin-top: 20px; }
 .battle-mock h4 { margin: 8px 0; font-size: 1rem; }
@@ -53,14 +54,14 @@ export const workspaceStyles = `
 .battle-unknown-status { border-color: #909ca8; background: #f1f3f5; color: #405870; }
 @media (max-width: 1050px) {
 .battle-columns { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
-.battle-mock { grid-column: 1 / 3; grid-row: 2; }
+.battle-side-column { grid-column: 1 / 3; grid-row: 2; }
 .battle-known { grid-column: 1 / 3; grid-row: 3; }
 }
 @media (max-width: 650px) {
 .battle-columns { grid-template-columns: minmax(0, 1fr) !important; }
 .battle-own { grid-column: 1; grid-row: 1; }
 .battle-center { grid-column: 1; grid-row: 2; }
-.battle-mock { grid-column: 1; grid-row: 3; }
+.battle-side-column { grid-column: 1; grid-row: 3; }
 .battle-known { grid-column: 1; grid-row: 4; }
 }
 @media (max-width: 540px) { .battle-comparisons, .battle-field { grid-template-columns: minmax(0, 1fr); } }
