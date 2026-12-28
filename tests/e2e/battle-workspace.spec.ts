@@ -3,6 +3,7 @@ import { expect, test } from "@playwright/test";
 import {
   activateBattle,
   prepareBattle,
+  setOpponent,
 } from "../../packages/domain/src/battle";
 import { individualSchema, partySchema } from "../../packages/domain/src/index";
 import { encode } from "../../packages/master/src/catalog.mjs";
@@ -879,6 +880,165 @@ function fixture(speciesId = raw.speciesId) {
   );
   return { battle: activateBattle(battle), individual };
 }
+
+test("手持ちと対面の画像を使い分け、対象切替と画像404で旧表示を残さない", async ({
+  page,
+}) => {
+  const { battle: prepared } = fixture("rotomwash");
+  const targetSpecies = [
+    { id: "rotomwash", nameJa: "試験甲" },
+    { id: "tatsugiristretchymega", nameJa: "試験乙" },
+    { id: "garchomp", nameJa: "試験丙" },
+  ] as const;
+  let battle = setOpponent(
+    prepared,
+    0,
+    targetSpecies[0].id,
+    crypto.randomUUID(),
+  );
+  battle = setOpponent(battle, 1, targetSpecies[1].id, crypto.randomUUID());
+  battle = setOpponent(battle, 2, targetSpecies[2].id, crypto.randomUUID());
+  const battleCatalog = structuredClone(catalog);
+  const seed = catalog.master.species[0];
+  const ruleset = battleCatalog.master.rulesets[0];
+  if (!seed || !ruleset) throw new Error("Missing catalog seed");
+  battleCatalog.dataVersion = "test";
+  battleCatalog.master.dataVersion = "test";
+  battleCatalog.master.species.push(
+    ...targetSpecies.map(({ id, nameJa }) => ({ ...seed, id, nameJa })),
+  );
+  battleCatalog.master.species.sort((first, second) =>
+    first.id < second.id ? -1 : first.id > second.id ? 1 : 0,
+  );
+  ruleset.species.push(...targetSpecies.map(({ id }) => id));
+  battleCatalog.sha256 = createHash("sha256")
+    .update(encode(battleCatalog.master))
+    .digest("hex");
+  const imageRoot =
+    "https://raw.githubusercontent.com/PokeAPI/sprites/d7b009d97244ac1454f6ef44ed808ad5b9f8edab/sprites/pokemon";
+  const pixel = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    "base64",
+  );
+  const missingImageUrl = `${imageRoot}/other/official-artwork/445.png`;
+  await page.route(
+    "https://raw.githubusercontent.com/PokeAPI/sprites/**",
+    (route) =>
+      route.fulfill(
+        route.request().url() === missingImageUrl
+          ? { status: 404 }
+          : { status: 200, contentType: "image/png", body: pixel },
+      ),
+  );
+  let cloud = structuredClone(battle);
+  await page.route("**/api/me", (route) =>
+    route.fulfill({ json: { id: "m05-images-e2e" } }),
+  );
+  await page.route("**/api/catalog**", (route) =>
+    route.fulfill({ json: battleCatalog }),
+  );
+  await page.route(`**/api/resources/${battle.id}`, (route) =>
+    route.fulfill({
+      json: { resourceId: cloud.id, revision: cloud.revision, payload: cloud },
+    }),
+  );
+  await page.route(`**/api/resources/${battle.id}/lease`, (route) =>
+    route.fulfill({
+      json: { token: "10000000-0000-4000-8000-000000000002" },
+    }),
+  );
+  await page.route("**/api/temporary/**", (route) =>
+    route.fulfill({ status: 404 }),
+  );
+  await page.route("**/api/sync", (route) => {
+    const input = route.request().postDataJSON();
+    cloud = { ...input.payload, revision: cloud.revision + 1 };
+    return route.fulfill({
+      json: { resourceId: cloud.id, revision: cloud.revision },
+    });
+  });
+  await page.goto("/");
+  const workspace = page.getByRole("region", {
+    name: "対戦ワークスペース",
+    exact: true,
+  });
+  await workspace.getByLabel("保存対戦ID", { exact: true }).fill(battle.id);
+  await workspace.getByRole("button", { name: "開く", exact: true }).click();
+  const ownIcon = workspace
+    .getByRole("region", { name: "自分の6枠", exact: true })
+    .locator(".pokemon-frame")
+    .first();
+  await expect(ownIcon.locator("img")).toHaveAttribute(
+    "src",
+    `${imageRoot}/versions/generation-ix/champions/icons/10009.png`,
+  );
+  const opponent = workspace.getByRole("region", {
+    name: "相手の6枠",
+    exact: true,
+  });
+  const field = workspace.getByRole("region", {
+    name: "実際の場",
+    exact: true,
+  });
+  const opponentField = field.locator(".battle-side-opponent");
+  const opponentImageLoaded = () =>
+    opponentField
+      .locator("img")
+      .evaluate(
+        (node) =>
+          node instanceof HTMLImageElement &&
+          node.complete &&
+          node.naturalWidth > 0,
+      );
+  await opponent
+    .getByRole("button", { name: "試験甲を場に出す", exact: true })
+    .click();
+  await opponentField.scrollIntoViewIfNeeded();
+  await expect(opponentField.locator("img")).toHaveAttribute(
+    "src",
+    `${imageRoot}/other/official-artwork/10009.png`,
+  );
+  await expect.poll(opponentImageLoaded).toBe(true);
+  await opponentField.screenshot({
+    path: test.info().outputPath("task-66-opponent-image.png"),
+  });
+  const previousImage = await opponentField.locator("img").elementHandle();
+  await opponent
+    .getByRole("button", { name: "試験乙を場に出す", exact: true })
+    .click();
+  await opponentField.scrollIntoViewIfNeeded();
+  await expect(opponentField.locator("img")).toHaveAttribute(
+    "src",
+    `${imageRoot}/other/official-artwork/10324.png`,
+  );
+  await expect(opponentField.locator('img[src$="/10009.png"]')).toHaveCount(0);
+  await expect(opponentField).not.toContainText("試験甲");
+  await expect(opponentField).toContainText("試験乙");
+  await expect
+    .poll(
+      async () => previousImage?.evaluate((node) => node.isConnected) ?? true,
+    )
+    .toBe(false);
+  await expect.poll(opponentImageLoaded).toBe(true);
+  await opponentField.screenshot({
+    path: test.info().outputPath("task-66-opponent-image-switched.png"),
+  });
+  const missingImageResponse = page.waitForResponse(
+    (response) => response.url() === missingImageUrl,
+  );
+  await opponent
+    .getByRole("button", { name: "試験丙を場に出す", exact: true })
+    .click();
+  await opponentField.scrollIntoViewIfNeeded();
+  expect((await missingImageResponse).status()).toBe(404);
+  await expect(opponentField.locator("img")).toHaveCount(0);
+  await expect(opponentField.locator(".pokemon-placeholder")).toBeVisible();
+  await expect(opponentField).toContainText("試験丙");
+  await expect(opponentField).toContainText("画像を表示できません");
+  await opponentField.screenshot({
+    path: test.info().outputPath("task-66-opponent-image-missing.png"),
+  });
+});
 
 test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・終了する", async ({
   page,
