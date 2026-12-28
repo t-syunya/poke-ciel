@@ -6,6 +6,7 @@ import type { SyncSession } from "../../../packages/sync/src/session.mjs";
 import catalogFixture from "../../../tests/fixtures/m04-catalog.json";
 import { BattleHistory, validPeriod } from "./BattleHistory";
 import { BattleWorkspace } from "./BattleWorkspace";
+import { CollectionCatalogEditor } from "./CollectionManager";
 import { type CatalogMaster, FreeCalculation } from "./FreeCalculation";
 import {
   type CalculationSide,
@@ -1200,6 +1201,45 @@ it("保存停止だけでも比較から修正・取り下げへ進める", asyn
   expect(button).toBeDefined();
   await button?.props.onClick();
   expect(harness.session.collectionOperationConflicts).toHaveBeenCalled();
+  cleanup?.();
+});
+
+it("新規個体の作成競合でも候補を取得できる編集画面に入力を渡す", async () => {
+  vi.stubGlobal("window", {
+    addEventListener() {},
+    removeEventListener() {},
+    setInterval() {},
+    clearInterval() {},
+  });
+  vi.stubGlobal("BroadcastChannel", undefined);
+  harness.slots = [];
+  harness.session.owner = "alice";
+  render();
+  const cleanup = harness.effect?.();
+  harness.notify({ status: "ready", conflicts: 1, blocked: 0, pending: 0 });
+  const local = {
+    kind: "individual",
+    id: "draft",
+    build: { speciesId: "alpha", abilityId: "first" },
+  };
+  harness.session.conflicts.mockResolvedValue([]);
+  harness.session.collectionOperationConflicts.mockResolvedValue([
+    { operation: "create", mutationId: "create", local, httpStatus: 404 },
+  ]);
+  await comparisonButton(render())?.props.onClick();
+  const conflict = descendants(render()).find(
+    (child) =>
+      typeof child.type === "function" && child.type.name === "CreateConflict",
+  );
+  if (!conflict || typeof conflict.type !== "function")
+    throw new Error("作成競合が表示されません");
+  const editor = descendants(
+    (conflict.type as (props: unknown) => ReactElement)(conflict.props),
+  ).find((child) => child.type === CollectionCatalogEditor);
+  expect(editor?.props).toMatchObject({
+    session: harness.session,
+    value: local,
+  });
   cleanup?.();
 });
 

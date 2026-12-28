@@ -13,7 +13,11 @@ import { BattleHistory } from "./BattleHistory";
 import { BattleWorkspace } from "./BattleWorkspace";
 import { openBattleLocal } from "./battleLocal";
 import { recoverSavedBattles } from "./battleSync";
-import { CollectionFields, CollectionManager } from "./CollectionManager";
+import {
+  CollectionCatalogEditor,
+  CollectionFields,
+  CollectionManager,
+} from "./CollectionManager";
 import { DiscardTemporaryPending } from "./DiscardTemporaryPending";
 import { FreeCalculation } from "./FreeCalculation";
 import { MetaStatistics } from "./MetaStatistics";
@@ -35,10 +39,12 @@ function BattleConflictNotice() {
 }
 
 function CreateConflict({
+  session,
   operation,
   disabled,
   resolve,
 }: {
+  session: SyncSession | null;
   operation: ResourceOperationComparison;
   disabled: boolean;
   resolve: (input: unknown) => Promise<void>;
@@ -57,8 +63,16 @@ function CreateConflict({
             ? "同じIDの内容が存在します。保存した入力を修正し、別IDで作成できます。"
             : "作成先を確認できません。所属ボックスや参照先のIDを確認・修正してください。"}
       </p>
-      {value.kind !== "battle" && (
-        <CollectionFields value={value} change={setValue} />
+      {value.kind === "individual" && session ? (
+        <CollectionCatalogEditor
+          session={session}
+          value={value}
+          change={setValue}
+        />
+      ) : (
+        value.kind !== "battle" && (
+          <CollectionFields value={value} change={setValue} />
+        )
       )}
       {value.kind !== "battle" && (
         <button
@@ -573,6 +587,7 @@ export function SyncStatus({
                       <BattleConflictNotice />
                     ) : operation.operation === "create" ? (
                       <CreateConflict
+                        session={current.current}
                         operation={operation}
                         disabled={resolving}
                         resolve={async (input) => {
