@@ -187,7 +187,7 @@ test("推定Workerの結果を観測と保存し再読込でき、期限一致�
     ).toBeVisible();
     await expect(comparison.getByRole("alert")).toHaveCount(0);
   }
-  await page.clock.fastForward(59_000);
+  await page.clock.pauseAt(Date.parse(expiresAt));
   await expect(view).toHaveCount(0);
   await open();
   await expect(page.getByLabel("確認済み一時情報")).toHaveCount(0);
