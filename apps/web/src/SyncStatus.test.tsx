@@ -5,6 +5,7 @@ import {
   buildSchema,
   showdownIdSchema,
 } from "../../../packages/domain/src/index";
+import { exportHistoryCsv } from "../../../packages/history/src/export-csv.ts";
 import type { SyncSession } from "../../../packages/sync/src/session.mjs";
 import { historyAnalysisBattles } from "../../../tests/fixtures/history-analysis.mjs";
 import catalogFixture from "../../../tests/fixtures/m04-catalog.json";
@@ -1122,6 +1123,162 @@ function historyRow(tags: string[] = []) {
   row.result.tags = tags;
   return row;
 }
+
+function csvDownloadHarness() {
+  const url = "blob:battle-history";
+  let blob: Blob | undefined;
+  const createObjectURL = vi.fn((value: Blob | MediaSource) => {
+    blob = value as Blob;
+    return url;
+  });
+  const revokeObjectURL = vi.fn();
+  const link = {
+    href: "",
+    download: "",
+    click: vi.fn(),
+  };
+  const page = Object.assign(new EventTarget(), {
+    hidden: false,
+    createElement: vi.fn(() => link),
+  });
+  class MockURL extends URL {
+    static createObjectURL = createObjectURL;
+    static revokeObjectURL = revokeObjectURL;
+  }
+  vi.stubGlobal("document", page);
+  vi.stubGlobal("URL", MockURL);
+  return { blob: () => blob, link, page, revokeObjectURL, url };
+}
+
+it("履歴CSVは絞り込んだ本人の検索結果をBlobにして一時リンクから保存し、Blob URLを解放する", async () => {
+  harness.slots = [];
+  const download = csvDownloadHarness();
+  const fetchMock = vi.fn();
+  vi.stubGlobal("fetch", fetchMock);
+  const matching = historyRow(["決勝"]);
+  const excluded = historyRow(["別案"]);
+  if (!matching.result || !excluded.result) {
+    throw new Error("missing history result");
+  }
+  excluded.result.memo = "除外メモ";
+  const searchHistory = vi
+    .fn()
+    .mockResolvedValueOnce([excluded, matching])
+    .mockResolvedValueOnce([matching]);
+  const session = { generation: 0, searchHistory } as unknown as SyncSession;
+  const view = () => {
+    harness.cursor = 0;
+    return BattleHistory({ session, visible: true });
+  };
+  view();
+  const cleanupInitial = harness.effect?.() as () => void;
+  await vi.waitFor(() =>
+    expect(buttonByText(view(), "CSVをダウンロード")).toBeDefined(),
+  );
+  const criteria = {
+    from: matching.startedAt,
+    to: matching.startedAt,
+    outcome: matching.result.outcome,
+    partyId: matching.partyId.toUpperCase(),
+    opponent: "bulbasaur",
+    rulesetId: matching.versions.rulesetId,
+    tag: "決勝",
+  };
+  vi.stubGlobal(
+    "FormData",
+    class {
+      [Symbol.iterator]() {
+        return Object.entries(criteria)[Symbol.iterator]();
+      }
+    },
+  );
+  const form = descendants(view()).find(
+    (node) => node.type === "form",
+  ) as ReactElement<{
+    onSubmit: (event: {
+      preventDefault: () => void;
+      currentTarget: object;
+    }) => void;
+  }>;
+  form.props.onSubmit({ preventDefault: vi.fn(), currentTarget: {} });
+  expect(buttonByText(view(), "CSVをダウンロード")).toBeUndefined();
+  const runFilteredEffect = harness.effect as () => () => void;
+  cleanupInitial();
+  const cleanupFiltered = runFilteredEffect();
+  await vi.waitFor(() =>
+    expect(buttonByText(view(), "CSVをダウンロード")).toBeDefined(),
+  );
+  expect(searchHistory).toHaveBeenCalledTimes(2);
+  expect(searchHistory.mock.lastCall?.[0]).toEqual(criteria);
+
+  download.link.click.mockImplementation(() => {
+    expect(download.link.href).toBe(download.url);
+    expect(download.link.download).toBe("battle-history.csv");
+    expect(download.revokeObjectURL).not.toHaveBeenCalled();
+  });
+  buttonByText(view(), "CSVをダウンロード")?.props.onClick?.();
+
+  const blob = download.blob();
+  if (!blob) throw new Error("CSV Blob was not created");
+  expect(blob.type).toBe("text/csv;charset=utf-8");
+  expect(await blob.text()).toBe(exportHistoryCsv([matching], criteria));
+  expect(await blob.text()).not.toContain("除外メモ");
+  expect(download.page.createElement).toHaveBeenCalledWith("a");
+  expect(download.link.click).toHaveBeenCalledTimes(1);
+  expect(download.revokeObjectURL).toHaveBeenCalledWith(download.url);
+  expect(searchHistory).toHaveBeenCalledTimes(2);
+  expect(fetchMock).not.toHaveBeenCalled();
+  cleanupFiltered();
+});
+
+it("履歴CSVは空結果でもヘッダーのみのCSVを保存できる", async () => {
+  harness.slots = [];
+  const download = csvDownloadHarness();
+  const searchHistory = vi.fn().mockResolvedValue([]);
+  const session = { generation: 0, searchHistory } as unknown as SyncSession;
+  const view = () => {
+    harness.cursor = 0;
+    return BattleHistory({ session, visible: true });
+  };
+  view();
+  const cleanup = harness.effect?.() as () => void;
+  await vi.waitFor(() =>
+    expect(buttonByText(view(), "CSVをダウンロード")).toBeDefined(),
+  );
+  buttonByText(view(), "CSVをダウンロード")?.props.onClick?.();
+  const blob = download.blob();
+  if (!blob) throw new Error("CSV Blob was not created");
+  expect(blob.type).toBe("text/csv;charset=utf-8");
+  expect(await blob.text()).toBe(exportHistoryCsv([]));
+  expect(download.link.click).toHaveBeenCalledTimes(1);
+  expect(download.revokeObjectURL).toHaveBeenCalledWith(download.url);
+  cleanup();
+});
+
+it("履歴検索の取得中と失敗時にはCSVダウンロード操作を表示しない", async () => {
+  harness.slots = [];
+  const page = Object.assign(new EventTarget(), { hidden: false });
+  vi.stubGlobal("document", page);
+  const pending = new Promise<ReturnType<typeof historyRow>[]>(() => {});
+  const searchHistory = vi
+    .fn()
+    .mockReturnValueOnce(pending)
+    .mockRejectedValueOnce(new Error("offline"));
+  const session = { generation: 0, searchHistory } as unknown as SyncSession;
+  const view = () => {
+    harness.cursor = 0;
+    return BattleHistory({ session, visible: true });
+  };
+  view();
+  const cleanup = harness.effect?.() as () => void;
+  expect(buttonByText(view(), "CSVをダウンロード")).toBeUndefined();
+  page.dispatchEvent(new Event("visibilitychange"));
+  await vi.waitFor(() =>
+    expect(renderToStaticMarkup(view())).toContain("取得できません"),
+  );
+  expect(buttonByText(view(), "CSVをダウンロード")).toBeUndefined();
+  cleanup();
+});
 
 it("本人の一覧と詳細を表示し、復帰時の空・失敗と離脱後の遅延完了を区別する", async () => {
   harness.slots = [];
