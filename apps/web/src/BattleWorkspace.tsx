@@ -930,6 +930,61 @@ export function BattleEditorView({
   );
 }
 
+export type BattlePreparationStep =
+  | "build-unselected"
+  | "opponent-empty"
+  | "selection";
+
+export function battlePreparationStep(
+  editor: BattleEditor | null | undefined,
+): BattlePreparationStep | null {
+  if (!editor) return "build-unselected";
+  if (editor.battle.status !== "preparing") return null;
+  const opponentEmpty = editor.battle.opponent.every((slot) => slot === null);
+  const ownSelectionUnstarted = editor.battle.own.every(
+    (member) =>
+      member === null ||
+      (member.selection.status === "unknown" &&
+        member.selection.order === null),
+  );
+  if (opponentEmpty && ownSelectionUnstarted) return "opponent-empty";
+  return "selection";
+}
+
+function battleConflictComparisonIsCurrentForSaved(
+  saved: LocalBattle | null,
+  review: { sequence: number; battleId: string } | null,
+) {
+  return (
+    !!saved &&
+    !!review &&
+    review.battleId === saved.id &&
+    review.sequence === saved.sequence
+  );
+}
+
+const battlePreparationCopy: Record<
+  BattlePreparationStep,
+  { heading: string; description: string; next: string }
+> = {
+  "build-unselected": {
+    heading: "構築未選択",
+    description:
+      "対戦を開始する構築がまだ開かれていません。保存済みの対戦を復元することもできます。",
+    next: "構築または保存対戦を選び、「開く」を押します。",
+  },
+  "opponent-empty": {
+    heading: "相手未入力",
+    description: "構築を開きましたが、相手の6枠はまだ入力されていません。",
+    next: "「相手の6枠」に、ゲームで確認できたポケモンを入力します。",
+  },
+  selection: {
+    heading: "選出途中",
+    description: "相手の入力または自分の選出が始まっています。",
+    next: "相手の入力と自分の選出・選出順を確認してから「対戦開始」を押します。",
+  },
+};
+
 /** IndexedDB completion is explicitly separate from cloud synchronization. */
 export function BattleWorkspace({
   session,
@@ -1153,11 +1208,37 @@ export function BattleWorkspace({
     saved && review
       ? battleConflictActions(saved.editor, review.comparison)
       : null;
+  const manualDisabled =
+    (!savingEdits && (busy || candidate !== null)) || !!saved?.recoveredAs;
+  const cloudConflictReview = battleConflictComparisonIsCurrentForSaved(
+    saved,
+    review,
+  );
+  const preparationStep =
+    db &&
+    !manualDisabled &&
+    !localConflict &&
+    !cloudConflictReview &&
+    !(saved && !master)
+      ? battlePreparationStep(candidate ?? saved?.editor)
+      : null;
   return (
     <section aria-label="対戦ワークスペース">
       <h2>対戦ワークスペース</h2>
       <p>手動編集を端末へ保存し、認証後にクラウドへ非同期送信します。</p>
       <p>手動状態の文字・数値入力は、入力欄を離れると保存します。</p>
+      {preparationStep && (
+        <section
+          className="ui-card battle-preparation-guide"
+          data-step={preparationStep}
+          aria-label="対戦準備の状態"
+          aria-live="polite"
+        >
+          <h3>{battlePreparationCopy[preparationStep].heading}</h3>
+          <p>{battlePreparationCopy[preparationStep].description}</p>
+          <p>次の操作: {battlePreparationCopy[preparationStep].next}</p>
+        </section>
+      )}
       <output aria-live="polite">{cloudMessage}</output>
       {saved?.recoveredAs && (
         <output>
@@ -1198,8 +1279,7 @@ export function BattleWorkspace({
             この対戦の最新版と比較
           </button>
           {review &&
-            review.battleId === saved.id &&
-            review.sequence === saved.sequence && (
+            battleConflictComparisonIsCurrentForSaved(saved, review) && (
               <>
                 <p>
                   端末の最新編集とサーバーの内容を確認してください。再送すると端末の実際の状態を採用します。Undo/Redoと仮想状態は端末に保持します。
@@ -1632,12 +1712,7 @@ export function BattleWorkspace({
         </button>
       )}
       {(candidate ?? saved?.editor) && (
-        <fieldset
-          disabled={
-            (!savingEdits && (busy || candidate !== null)) ||
-            !!saved?.recoveredAs
-          }
-        >
+        <fieldset disabled={manualDisabled}>
           <legend>手動操作</legend>
           <BattleEditorView
             key={(candidate ?? saved?.editor)?.battle.id}
