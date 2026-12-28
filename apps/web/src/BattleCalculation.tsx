@@ -14,6 +14,7 @@ import {
   opponentBaseline,
 } from "./battleCalculationModel";
 import { CatalogChoice, type NamedEntry } from "./CatalogChoice";
+import { catalogDisplayName, statLabels } from "./freeCalculationPresentation";
 import { NatureChoice } from "./NatureChoice";
 
 export type BattleCatalog = Omit<DamageMaster, "species" | "moves"> & {
@@ -22,6 +23,21 @@ export type BattleCatalog = Omit<DamageMaster, "species" | "moves"> & {
   abilities: NamedEntry[];
   items: NamedEntry[];
 };
+
+function calculationErrorMessage(error: unknown) {
+  if (!(error instanceof Error)) return "計算入力を確認してください。";
+  if (error.message === "Stale opponent assumption")
+    return "相手の計算用仮定が古くなりました。計算対象を選び直して再試行してください。";
+  if (error.message === "Catalog version mismatch")
+    return "カタログの版が一致しません。カタログを更新して再試行してください。";
+  if (
+    /^(自分|相手)の入力最大HP \d+ と計算用構築の最大HP \d+ が一致しません。最大HPまたは計算用構築を修正してください。$/.test(
+      error.message,
+    )
+  )
+    return error.message;
+  return "計算入力を確認してください。";
+}
 
 function Results({
   master,
@@ -68,13 +84,7 @@ function Results({
   try {
     rows = battleCalculations(master, battle, assumption, expand, targets);
   } catch (error) {
-    return (
-      <p role="alert">
-        {error instanceof Error
-          ? error.message
-          : "計算入力を確認してください。"}
-      </p>
-    );
+    return <p role="alert">{calculationErrorMessage(error)}</p>;
   }
   const current = display?.fingerprint === fingerprint ? display : null;
   return (
@@ -83,7 +93,7 @@ function Results({
       {!rows.length && <p>計算する自分と相手の対象を選んでください。</p>}
       {current?.failed && (
         <p role="alert">
-          計算できませんでした。状態を変更して再試行してください。
+          計算できませんでした。対戦の入力は保持しています。「相手の全習得技を展開」を切り替えるか、状態を変更して再試行してください。
         </p>
       )}
       {rows.length > 0 && !current?.results && !current?.failed && (
@@ -110,10 +120,7 @@ function Results({
             return (
               <tr key={`${row.side}-${row.moveId}-${row.critical}`}>
                 <td>{row.side === "own" ? "与ダメージ" : "被ダメージ"}</td>
-                <td>
-                  {master.moves.find((move) => move.id === row.moveId)
-                    ?.nameJa ?? row.moveId}
-                </td>
+                <td>{catalogDisplayName(master.moves, row.moveId)}</td>
                 <td>{row.critical ? "急所" : "通常"}</td>
                 <td>
                   {!result
@@ -179,6 +186,8 @@ function Comparison({
         </label>
         <NatureChoice
           value={assumption.natureId}
+          missingNameLabel="名称不明"
+          unknownValueLabel="名称不明"
           onChange={(natureId) =>
             setAssumption({
               ...overrides,
@@ -188,7 +197,7 @@ function Comparison({
         />
         {(["hp", "atk", "def", "spa", "spd", "spe"] as const).map((stat) => (
           <label key={stat}>
-            {stat}配分
+            {statLabels[stat]}配分
             <input
               type="number"
               min={0}
@@ -218,6 +227,8 @@ function Comparison({
           entries={master.abilities}
           value={assumption.abilityId ?? ""}
           empty="なし"
+          missingNameLabel="名称不明"
+          unknownValueLabel="名称不明"
           onChange={(value) =>
             setAssumption({
               ...overrides,
@@ -230,6 +241,8 @@ function Comparison({
           entries={master.items}
           value={typeof assumption.itemId === "string" ? assumption.itemId : ""}
           empty="なし"
+          missingNameLabel="名称不明"
+          unknownValueLabel="名称不明"
           onChange={(value) =>
             setAssumption({
               ...overrides,
@@ -345,8 +358,7 @@ export function BattleCalculation({
                   onClick={() => setSelected({ ...targets, [side]: member.id })}
                 >
                   {index + 1}:{" "}
-                  {master.species.find((row) => row.id === member.speciesId)
-                    ?.nameJa ?? member.speciesId}
+                  {catalogDisplayName(master.species, member.speciesId)}
                 </button>
               ),
           )}

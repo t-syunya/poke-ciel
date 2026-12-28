@@ -55,11 +55,27 @@ import {
   synchronizeSavedBattle,
 } from "./battleSync";
 import { CatalogChoice, type NamedEntry } from "./CatalogChoice";
+import {
+  catalogDisplayName,
+  rankLabels,
+  screenLabels,
+  statusLabels,
+  terrainLabel,
+  terrainLabels,
+  weatherLabel,
+  weatherLabels,
+} from "./freeCalculationPresentation";
 
 const battleStatusLabels: Record<Battle["status"], string> = {
   preparing: "選出中",
   active: "対戦中",
   finished: "終了済み",
+};
+const battleOutcomeLabels: Record<BattleResult["outcome"], string> = {
+  unknown: "不明",
+  win: "勝ち",
+  loss: "負け",
+  draw: "引き分け",
 };
 
 function StateInput({
@@ -88,14 +104,34 @@ function StateInput({
   );
 }
 
+function battleStateMemberLabel(
+  battle: Battle,
+  species: NamedEntry[],
+  pokemonId: string,
+) {
+  for (const [side, sideLabel] of [
+    ["own", "自分"],
+    ["opponent", "相手"],
+  ] as const) {
+    const slot = battle[side].findIndex((member) => member?.id === pokemonId);
+    if (slot >= 0)
+      return `${sideLabel}の枠${slot + 1}：${pokemonName(species, battle[side][slot]?.speciesId)}`;
+  }
+  return "対象外の手動状態";
+}
+
 export function BattleStateFields({
   state,
   change,
   facts,
+  battle,
+  species,
 }: {
   state: BattleState;
   change: (state: BattleState) => boolean | undefined;
   facts?: { abilities: NamedEntry[]; items: NamedEntry[] };
+  battle: Battle;
+  species: NamedEntry[];
 }) {
   const inputPrefix = useId();
   const update = (
@@ -112,7 +148,9 @@ export function BattleStateFields({
     <>
       {state.pokemon.map((row, index) => (
         <fieldset key={row.pokemonId}>
-          <legend>{row.pokemonId}</legend>
+          <legend>
+            {battleStateMemberLabel(battle, species, row.pokemonId)}
+          </legend>
           <label htmlFor={`${inputPrefix}-${index}-max`}>
             最大HP
             <StateInput
@@ -134,6 +172,8 @@ export function BattleStateFields({
                 entries={facts.abilities}
                 value={row.state.abilityId ?? ""}
                 empty="不明（計算用値を使用）"
+                missingNameLabel="名称不明"
+                unknownValueLabel="名称不明"
                 onChange={(value) =>
                   update(index, {
                     state: {
@@ -152,6 +192,8 @@ export function BattleStateFields({
                 empty={
                   row.state.itemId === null ? "なし" : "不明（計算用値を使用）"
                 }
+                missingNameLabel="名称不明"
+                unknownValueLabel="名称不明"
                 onChange={(value) =>
                   update(index, {
                     state: {
@@ -292,16 +334,18 @@ export function BattleStateFields({
               }
             >
               <option value="">不明</option>
-              {["healthy", "brn", "par", "psn", "tox", "slp", "frz"].map(
-                (s) => (
-                  <option key={s}>{s}</option>
-                ),
-              )}
+              {(
+                ["healthy", "brn", "par", "psn", "tox", "slp", "frz"] as const
+              ).map((status) => (
+                <option key={status} value={status}>
+                  {statusLabels[status]}
+                </option>
+              ))}
             </select>
           </label>
           {Object.keys(row.state.ranks).map((key) => (
             <label key={key} htmlFor={`${inputPrefix}-${index}-${key}`}>
-              {key}ランク
+              {`${rankLabels[key as keyof typeof rankLabels]}ランク`}
               <StateInput
                 id={`${inputPrefix}-${index}-${key}`}
                 type="number"
@@ -330,13 +374,33 @@ export function BattleStateFields({
       {(["weather", "terrain"] as const).map((key) => (
         <label key={key} htmlFor={`${inputPrefix}-${key}`}>
           {key === "weather" ? "天候" : "フィールド"}
-          <StateInput
+          <select
             id={`${inputPrefix}-${key}`}
             value={state[key] ?? ""}
             onChange={(e) =>
               change({ ...state, [key]: e.target.value || null })
             }
-          />
+          >
+            <option value="">不明</option>
+            {Object.entries(
+              key === "weather" ? weatherLabels : terrainLabels,
+            ).map(([id, label]) => (
+              <option key={id} value={id}>
+                {label}
+              </option>
+            ))}
+            {state[key] !== null &&
+              !Object.hasOwn(
+                key === "weather" ? weatherLabels : terrainLabels,
+                state[key],
+              ) && (
+                <option value={state[key]}>
+                  {key === "weather"
+                    ? weatherLabel(state[key])
+                    : terrainLabel(state[key])}
+                </option>
+              )}
+          </select>
         </label>
       ))}
       {(["own", "opponent"] as const).map((side) => (
@@ -344,7 +408,7 @@ export function BattleStateFields({
           <legend>{side === "own" ? "自分の壁" : "相手の壁"}</legend>
           {(["reflect", "lightScreen", "auroraVeil"] as const).map((key) => (
             <label key={key}>
-              {key}
+              {screenLabels[key]}
               <select
                 value={
                   state.screens[side][key] === null
@@ -389,12 +453,15 @@ export function BattleSummary({
   facts?: { moves: NamedEntry[]; abilities: NamedEntry[]; items: NamedEntry[] };
 }) {
   const name = (entries: NamedEntry[] | undefined, id: string) =>
-    entries?.find((entry) => entry.id === id)?.nameJa ?? id;
+    catalogDisplayName(entries ?? [], id);
   return (
     <section aria-label="保存した対戦結果">
       <p>
-        終了: {battle.result?.outcome} / {battle.result?.reason} /{" "}
-        {battle.result?.memo}
+        終了:{" "}
+        {battle.result
+          ? battleOutcomeLabels[battle.result.outcome]
+          : battleOutcomeLabels.unknown}{" "}
+        / {battle.result?.reason} / {battle.result?.memo}
       </p>
       <p>終了日時: {battle.result?.finishedAt}</p>
       <p>タグ: {battle.result?.tags.join("、") || "なし"}</p>
@@ -427,7 +494,7 @@ export function BattleSummary({
                         開始時の技:{" "}
                         {member.startBuild.moves
                           .map((id) => name(facts?.moves, id))
-                          .join("、")}
+                          .join("、") || "不明"}
                       </p>
                     )}
                     <p>
@@ -553,6 +620,8 @@ export function BattleEditorView({
                 entries={species}
                 value={member?.speciesId ?? ""}
                 empty="未入力"
+                missingNameLabel="名称不明"
+                unknownValueLabel="名称不明"
                 keyboardSearch
                 onChange={(id) => {
                   if ((member?.speciesId ?? "") === id) return;
@@ -630,7 +699,12 @@ export function BattleEditorView({
                     ))}
                   </select>
                 </label>
-                <p>判明技: {member.revealed.moves.join("、") || "不明"}</p>
+                <p>
+                  判明技:{" "}
+                  {member.revealed.moves
+                    .map((id) => catalogDisplayName(facts?.moves ?? [], id))
+                    .join("、") || "不明"}
+                </p>
                 {facts && (
                   <>
                     {[0, 1, 2, 3].map((index) => (
@@ -640,6 +714,8 @@ export function BattleEditorView({
                         entries={facts.moves}
                         value={member.revealed.moves[index] ?? ""}
                         empty="不明"
+                        missingNameLabel="名称不明"
+                        unknownValueLabel="名称不明"
                         onChange={(value) =>
                           apply((editor) => {
                             const moves = [...member.revealed.moves];
@@ -660,6 +736,8 @@ export function BattleEditorView({
                       entries={facts.abilities}
                       value={member.revealed.abilityId ?? ""}
                       empty="不明"
+                      missingNameLabel="名称不明"
+                      unknownValueLabel="名称不明"
                       onChange={(value) =>
                         apply((editor) =>
                           editBattle(
@@ -682,6 +760,8 @@ export function BattleEditorView({
                           : ""
                       }
                       empty={member.revealed.itemId === null ? "なし" : "不明"}
+                      missingNameLabel="名称不明"
+                      unknownValueLabel="名称不明"
                       onChange={(value) =>
                         apply((editor) =>
                           editBattle(
@@ -831,6 +911,8 @@ export function BattleEditorView({
               {battle.latest && (
                 <BattleStateFields
                   state={battle.latest}
+                  battle={battle}
+                  species={species}
                   {...(facts ? { facts } : {})}
                   change={(state) =>
                     apply((editor) =>
@@ -863,6 +945,8 @@ export function BattleEditorView({
               {editor.virtual && (
                 <BattleStateFields
                   state={editor.virtual}
+                  battle={battle}
+                  species={species}
                   {...(facts ? { facts } : {})}
                   change={(state) =>
                     apply((editor) => compareBattleState(editor, state))
