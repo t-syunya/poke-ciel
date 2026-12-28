@@ -71,6 +71,14 @@ export function copyCollection(
   return collectionResourceSchema.parse({ ...input, id, revision: 0 });
 }
 
+export function partyRulesetForInput(rulesetId: string) {
+  return rulesetId === "未選択" ? "" : rulesetId;
+}
+
+export function partyRulesetFromInput(rulesetId: string) {
+  return rulesetId === "" ? "未選択" : rulesetId;
+}
+
 export function movePartySlot(
   value: Extract<CollectionResource, { kind: "party" }>,
   from: number,
@@ -162,16 +170,33 @@ export function CollectionFields({
   change,
   catalog,
   copyMember,
+  speciesSearchOnly = false,
+  speciesSearchFirst = false,
 }: {
   value: CollectionResource;
   change: (value: CollectionResource) => void;
   catalog?: CollectionCatalog | undefined;
   copyMember?: ((slot: number) => void) | undefined;
+  speciesSearchOnly?: boolean;
+  speciesSearchFirst?: boolean;
 }) {
   const abilityChoices =
     value.kind === "individual" && catalog
       ? abilityChoicesForSpecies(value.build.speciesId, catalog)
       : [];
+  if (value.kind === "individual" && speciesSearchOnly) {
+    if (!catalog) return null;
+    return (
+      <CatalogChoice
+        label="種族・フォルム"
+        entries={catalog.species}
+        value={value.build.speciesId}
+        empty="未選択"
+        searchOnly
+        onChange={(selected) => change(changeSpecies(value, selected, catalog))}
+      />
+    );
+  }
   if (value.kind === "individual")
     return (
       <>
@@ -219,7 +244,18 @@ export function CollectionFields({
                   empty="未選択"
                   onChange={(selected) => {
                     if (key === "speciesId") {
-                      change(changeSpecies(value, selected, catalog));
+                      const changed = changeSpecies(value, selected, catalog);
+                      change(
+                        speciesSearchFirst && selected === ""
+                          ? {
+                              ...changed,
+                              build: {
+                                ...changed.build,
+                                abilityId: value.build.abilityId,
+                              },
+                            }
+                          : changed,
+                      );
                       return;
                     }
                     change({
@@ -406,17 +442,25 @@ export function CollectionFields({
                 key={key}
                 label="ルール"
                 entries={catalog.rulesets}
-                value={value.rulesetId}
+                value={partyRulesetForInput(value.rulesetId)}
                 empty="未選択"
-                onChange={(rulesetId) => change({ ...value, rulesetId })}
+                onChange={(rulesetId) =>
+                  change({
+                    ...value,
+                    rulesetId: partyRulesetFromInput(rulesetId),
+                  })
+                }
               />
             ) : (
               <label key={key}>
                 {key}
                 <input
-                  value={value[key]}
+                  value={partyRulesetForInput(value.rulesetId)}
                   onChange={(event) =>
-                    change({ ...value, [key]: event.target.value })
+                    change({
+                      ...value,
+                      rulesetId: partyRulesetFromInput(event.target.value),
+                    })
                   }
                 />
               </label>
@@ -488,6 +532,7 @@ export function CollectionManager({
   const [cursor, setCursor] = useState<string | null>(null);
   const [draft, setDraft] = useState<CollectionDraft | null>(null);
   const [creating, setCreating] = useState(false);
+  const [speciesSearchFirst, setSpeciesSearchFirst] = useState(false);
   const [value, setValue] = useState<CollectionResource | null>(null);
   const [destinations, setDestinations] = useState<{
     item: CollectionDraft;
@@ -541,6 +586,10 @@ export function CollectionManager({
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const generation = useRef(0);
+  const searchingSpecies =
+    speciesSearchFirst &&
+    value?.kind === "individual" &&
+    value.build.speciesId === "";
   useEffect(
     () => () => {
       generation.current++;
@@ -584,6 +633,7 @@ export function CollectionManager({
             setDraft({ resourceId: payload.id, revision: 0, payload });
             setValue(payload);
             setCreating(true);
+            setSpeciesSearchFirst(kind === "individual");
             onEditing(true);
           }}
         >
@@ -669,6 +719,7 @@ export function CollectionManager({
                     if (!active()) return;
                     setDraft(loaded);
                     setCreating(false);
+                    setSpeciesSearchFirst(false);
                     setValue(structuredClone(loaded.payload));
                     onEditing(true);
                   })
@@ -764,6 +815,7 @@ export function CollectionManager({
                   if (!active()) return;
                   setDraft(loaded);
                   setCreating(false);
+                  setSpeciesSearchFirst(false);
                   setValue(structuredClone(loaded.payload));
                   onEditing(true);
                 })
@@ -785,6 +837,7 @@ export function CollectionManager({
                   setDraft({ resourceId: payload.id, revision: 0, payload });
                   setValue(payload);
                   setCreating(true);
+                  setSpeciesSearchFirst(false);
                   onEditing(true);
                 })
               }
@@ -830,6 +883,7 @@ export function CollectionManager({
                     if (!active()) return;
                     setDraft(null);
                     setValue(null);
+                    setSpeciesSearchFirst(false);
                     setItems([]);
                     setLocalItems([]);
                     setCursor(null);
@@ -849,6 +903,7 @@ export function CollectionManager({
                 setDraft(null);
                 setValue(null);
                 setCreating(false);
+                setSpeciesSearchFirst(false);
                 onEditing(false);
                 setMessage(
                   "編集画面を閉じました。未保存の変更は登録されていません。",
@@ -866,6 +921,8 @@ export function CollectionManager({
               session={session}
               value={value}
               change={setValue}
+              speciesSearchOnly={searchingSpecies}
+              speciesSearchFirst={speciesSearchFirst}
               copyMember={(slot) => {
                 if (value.kind !== "party") return;
                 void perform(async (active) => {
@@ -883,30 +940,35 @@ export function CollectionManager({
                 });
               }}
             />
-            <CollectionReview session={session} value={value} />
-            <button
-              type="button"
-              onClick={() =>
-                void perform(async (active) => {
-                  assertOwnStatPoints(value);
-                  if (creating) await session.createCollection(value);
-                  else await session.saveCollectionLocally(draft, value);
-                  if (!active()) return;
-                  setDraft(null);
-                  setValue(null);
-                  setCreating(false);
-                  setItems([]);
-                  setLocalItems([]);
-                  setCursor(null);
-                  onEditing(false);
-                  setMessage(
-                    "端末に保存しました。クラウドへの反映は同期状態を確認してください。",
-                  );
-                })
-              }
-            >
-              端末に保存して同期
-            </button>
+            {!searchingSpecies && (
+              <>
+                <CollectionReview session={session} value={value} />
+                <button
+                  type="button"
+                  onClick={() =>
+                    void perform(async (active) => {
+                      assertOwnStatPoints(value);
+                      if (creating) await session.createCollection(value);
+                      else await session.saveCollectionLocally(draft, value);
+                      if (!active()) return;
+                      setDraft(null);
+                      setValue(null);
+                      setCreating(false);
+                      setSpeciesSearchFirst(false);
+                      setItems([]);
+                      setLocalItems([]);
+                      setCursor(null);
+                      onEditing(false);
+                      setMessage(
+                        "端末に保存しました。クラウドへの反映は同期状態を確認してください。",
+                      );
+                    })
+                  }
+                >
+                  端末に保存して同期
+                </button>
+              </>
+            )}
           </>
         )}
       </fieldset>
@@ -920,11 +982,15 @@ export function CollectionCatalogEditor({
   value,
   change,
   copyMember,
+  speciesSearchOnly = false,
+  speciesSearchFirst = false,
 }: {
   session: Pick<SyncSession, "loadCatalog">;
   value: CollectionResource;
   change: (value: CollectionResource) => void;
   copyMember?: ((slot: number) => void) | undefined;
+  speciesSearchOnly?: boolean;
+  speciesSearchFirst?: boolean;
 }) {
   const [retry, setRetry] = useState(0);
   const [catalog, setCatalog] = useState<CollectionCatalog>();
@@ -991,6 +1057,8 @@ export function CollectionCatalogEditor({
         change={change}
         catalog={catalog}
         copyMember={copyMember}
+        speciesSearchOnly={speciesSearchOnly}
+        speciesSearchFirst={speciesSearchFirst}
       />
     </>
   );

@@ -234,9 +234,25 @@ test("新規登録をオフラインで端末保存し、再読込・応答消�
     exact: true,
   });
   await view.getByRole("button", { name: "新規作成", exact: true }).click();
-  await view
-    .getByRole("combobox", { name: "種族・フォルム", exact: true })
-    .selectOption("alpha");
+  await expect(
+    view.getByRole("textbox", { name: "メモ", exact: true }),
+  ).toBeHidden();
+  await expect(
+    view.getByRole("button", { name: "端末に保存して同期", exact: true }),
+  ).toBeHidden();
+  const speciesSearch = view.getByLabel("種族・フォルムを検索", {
+    exact: true,
+  });
+  await speciesSearch.fill("試験甲");
+  await speciesSearch.press("Enter");
+  await expect(
+    view.getByRole("combobox", { name: "種族・フォルム", exact: true }),
+  ).toHaveValue("alpha");
+  await expect(
+    view
+      .getByRole("combobox", { name: "種族・フォルム", exact: true })
+      .locator("option:checked"),
+  ).toHaveText("試験甲");
   await view.getByLabel("メモ", { exact: true }).fill("オフラインの新規個体");
   connected = false;
   await view.getByRole("button", { name: "端末に保存して同期" }).click();
@@ -272,6 +288,125 @@ test("新規登録をオフラインで端末保存し、再読込・応答消�
     .click();
   await expect(view).toContainText("同期状態: synced");
   expect(posts).toHaveLength(2);
+});
+
+test("新規個体は種族・フォルムの確定前に詳細入力を表示せず、再確定後も入力を保持する", async ({
+  page,
+}) => {
+  await mockOwner(page, "m04-two-stage-create");
+  await page.route("**/api/catalog**", (route) =>
+    route.fulfill({ json: abilityCatalog() }),
+  );
+  await page.goto("/");
+  await switchWorkspace(page, "個体・パーティ管理");
+  const view = page.getByRole("region", {
+    name: "個体・ボックス・パーティ管理",
+    exact: true,
+  });
+  await view.getByRole("button", { name: "新規作成", exact: true }).click();
+
+  const speciesSearch = view.getByLabel("種族・フォルムを検索", {
+    exact: true,
+  });
+  const species = view.getByRole("combobox", {
+    name: "種族・フォルム",
+    exact: true,
+  });
+  const memo = view.getByRole("textbox", { name: "メモ", exact: true });
+  await expect(speciesSearch).toBeVisible();
+  for (const field of [
+    species,
+    memo,
+    view.getByRole("region", { name: "保存前の合法性検査", exact: true }),
+    view.getByRole("button", { name: "端末に保存して同期", exact: true }),
+  ]) {
+    await expect(field).toBeHidden();
+  }
+
+  await speciesSearch.fill("試験甲");
+  const candidate = view
+    .getByRole("listbox", {
+      name: "種族・フォルムの候補",
+      exact: true,
+    })
+    .getByRole("option", { name: "試験甲", exact: true });
+  await expect(candidate).toBeVisible();
+  await speciesSearch.press("Enter");
+  await expect(species).toBeVisible();
+  await expect(species).toHaveValue("alpha");
+  await expect(species.locator("option:checked")).toHaveText("試験甲");
+  await expect(memo).toBeVisible();
+
+  await memo.fill("再確定後も保持するメモ");
+  await species.selectOption("");
+  await expect(speciesSearch).toBeVisible();
+  await expect(species).toBeHidden();
+  await expect(memo).toBeHidden();
+
+  await speciesSearch.fill("試験甲");
+  await view
+    .getByRole("listbox", {
+      name: "種族・フォルムの候補",
+      exact: true,
+    })
+    .getByRole("option", { name: "試験甲", exact: true })
+    .click();
+  await expect(species).toHaveValue("alpha");
+  await expect(memo).toHaveValue("再確定後も保持するメモ");
+});
+
+test("新規個体は検索用カタログ取得に失敗しても詳細を表示せず、再試行後に種族を確定できる", async ({
+  page,
+}) => {
+  let available = false;
+  await mockOwner(page, "m04-create-catalog-retry");
+  await page.route("**/api/catalog**", (route) =>
+    available
+      ? route.fulfill({ json: abilityCatalog() })
+      : route.fulfill({ status: 503, json: {} }),
+  );
+  await page.goto("/");
+  await switchWorkspace(page, "個体・パーティ管理");
+  const view = page.getByRole("region", {
+    name: "個体・ボックス・パーティ管理",
+    exact: true,
+  });
+  await view.getByRole("button", { name: "新規作成", exact: true }).click();
+
+  const retry = view.getByRole("button", {
+    name: "カタログ取得を再試行",
+    exact: true,
+  });
+  const speciesSearch = view.getByLabel("種族・フォルムを検索", {
+    exact: true,
+  });
+  const species = view.getByRole("combobox", {
+    name: "種族・フォルム",
+    exact: true,
+  });
+  const memo = view.getByRole("textbox", { name: "メモ", exact: true });
+  const save = view.getByRole("button", {
+    name: "端末に保存して同期",
+    exact: true,
+  });
+  await expect(retry).toBeVisible();
+  await expect(view).toContainText(
+    "指定カタログを取得・検証できません。入力内容は保持しています。接続・ログインを確認して再試行してください。",
+  );
+  for (const field of [speciesSearch, species, memo, save])
+    await expect(field).toBeHidden();
+
+  available = true;
+  await retry.click();
+  await expect(speciesSearch).toBeVisible();
+  for (const field of [species, memo, save]) await expect(field).toBeHidden();
+
+  await speciesSearch.fill("試験甲");
+  await speciesSearch.press("Enter");
+  await expect(species).toBeVisible();
+  await expect(species).toHaveValue("alpha");
+  await expect(memo).toBeVisible();
+  await expect(save).toBeVisible();
 });
 
 test("個体の性格を日本語で検索し、不明への変更を保存する", async ({ page }) => {
@@ -645,6 +780,17 @@ test("パーティの合法性と開始時コピーを確認し、編集・参�
   const verify = review.getByRole("button", {
     name: "合法性を検査して開始時コピーを作る",
   });
+  await view
+    .getByRole("combobox", { name: "ルール", exact: true })
+    .selectOption("");
+  await verify.click();
+  await expect(review).toContainText("ルール未指定（合法性制約なし）");
+  await expect(review.locator("pre")).toHaveCount(0);
+  await view.getByLabel("ルールを検索", { exact: true }).fill("");
+  await view.getByLabel("ルールを検索", { exact: true }).blur();
+  await view
+    .getByRole("combobox", { name: "ルール", exact: true })
+    .selectOption("synthetic");
   await verify.click();
   await expect(review.locator("pre")).toContainText(catalog.dataVersion);
   await view
@@ -653,6 +799,9 @@ test("パーティの合法性と開始時コピーを確認し、編集・参�
   await expect(review.locator("pre")).toHaveCount(0);
   await verify.click();
   await expect(review).toContainText("Duplicate individual");
+  await expect(review).toContainText(
+    "ルール違反だけでは保存・同期を制限しません",
+  );
   await expect(review.locator("pre")).toHaveCount(0);
   await view.getByLabel("枠2 個体ID（空欄で空枠）", { exact: true }).fill("");
   let copied: typeof individual | null = null;
@@ -692,6 +841,21 @@ test("パーティの合法性と開始時コピーを確認し、編集・参�
   await expect(review).toContainText("検査できません");
   await expect(review.locator("pre")).toHaveCount(0);
   await expect(view.getByLabel("名前", { exact: true })).toHaveValue("構築");
+  await view
+    .getByRole("combobox", { name: "ルール", exact: true })
+    .selectOption("");
+  await expect(
+    view.getByRole("combobox", { name: "ルール", exact: true }),
+  ).toHaveValue("");
+  await view.getByRole("button", { name: "端末に保存して同期" }).click();
+  await expect(view).toContainText("端末に保存しました");
+  await view
+    .getByRole("button", { name: "端末の保存内容を表示（オフライン可）" })
+    .click();
+  const local = view.locator("details");
+  await expect(local).toContainText("ルール: 未選択");
+  await local.locator("summary").click();
+  await expect(local.getByLabel("rulesetId", { exact: true })).toHaveValue("");
 });
 
 test("保存済みボックスの編集を端末保存し、リース競合の比較・再送・ログアウトを扱う", async ({
@@ -870,7 +1034,7 @@ test("同期済みボックスをオフライン編集して再読込し、保�
   expect(new Set(sends).size).toBe(1);
 });
 
-test("種族・フォルムを変更すると特性候補を限定し、有効な特性の保持・無効な特性の解除・0件表示を保存する", async ({
+test("種族・フォルムを変更すると特性候補を限定し、有効な特性の保持と無効な特性の解除を保存する", async ({
   page,
 }) => {
   const extended = abilityCatalog(["pressure"], true);
@@ -895,6 +1059,9 @@ test("種族・フォルムを変更すると特性候補を限定し、有効�
     exact: true,
   });
   await view.getByRole("button", { name: "新規作成", exact: true }).click();
+  const speciesSearch = view.getByLabel("種族・フォルムを検索", {
+    exact: true,
+  });
   const species = view.getByRole("combobox", {
     name: "種族・フォルム",
     exact: true,
@@ -903,11 +1070,9 @@ test("種族・フォルムを変更すると特性候補を限定し、有効�
     name: "特性",
     exact: true,
   });
-  await expect(
-    view.getByText("特性候補はありません。", { exact: true }),
-  ).toBeVisible();
+  await speciesSearch.fill("試験甲");
+  await speciesSearch.press("Enter");
 
-  await species.selectOption("alpha");
   await expect(abilityChoice.locator("option")).toHaveText([
     "未選択",
     "試験特性",
@@ -927,10 +1092,10 @@ test("種族・フォルムを変更すると特性候補を限定し、有効�
     "試験粗皮",
   ]);
   await species.selectOption("");
-  await expect(
-    view.getByText("特性候補はありません。", { exact: true }),
-  ).toBeVisible();
-  await species.selectOption("alpha");
+  await expect(speciesSearch).toBeVisible();
+  await expect(abilityChoice).toBeHidden();
+  await speciesSearch.fill("試験甲");
+  await speciesSearch.press("Enter");
   await abilityChoice.selectOption("roughskin");
 
   await view

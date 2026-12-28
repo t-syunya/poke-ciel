@@ -36,6 +36,7 @@ describe("M01日本語辞書からの選択", () => {
     expect(markup).toContain('value="testtwo" selected=""');
     expect(markup).toContain("テスト二");
     expect(markup).toContain("種族を検索");
+    expect(markup).toContain("<select");
     expect(entries).toEqual(original);
     const unavailable = renderToStaticMarkup(
       <CatalogChoice
@@ -55,6 +56,24 @@ describe("M01日本語辞書からの選択", () => {
     expect(catalogChoices([unnamed], "unnamed")[0]).not.toHaveProperty(
       "nameJa",
     );
+  });
+
+  it("searchOnlyでは候補の検索だけを表示し、選択欄を表示しない", () => {
+    const markup = renderToStaticMarkup(
+      <CatalogChoice
+        label="種族"
+        entries={entries}
+        value="testone"
+        empty="未選択"
+        onChange={() => {}}
+        searchOnly
+      />,
+    );
+    expect(markup).toContain("種族を検索");
+    expect(markup).toContain('role="combobox"');
+    expect(markup).toContain("テスト一");
+    expect(markup).not.toContain("<select");
+    expect(markup).not.toContain("未選択");
   });
 });
 

@@ -402,6 +402,7 @@ export class Resources {
         const payload = longTermResourceSchema.parse(JSON.parse(row.payload));
         return [{ resourceId: row.id, revision: row.revision, payload }];
       } catch {
+        if (kind === "battle" && !trash) reject(503, "unavailable");
         return [];
       }
     });

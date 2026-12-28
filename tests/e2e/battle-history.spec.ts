@@ -782,3 +782,21 @@ for (const action of ["再検索", "履歴離脱", "ログアウト"]) {
     else await expect(empty).toBeVisible();
   });
 }
+
+test("履歴の次ページが失敗したら部分結果も空表示も出さない", async ({
+  page,
+}) => {
+  await page.route("**/api/resources?kind=battle*", (route) =>
+    new URL(route.request().url()).searchParams.has("cursor")
+      ? route.fulfill({ status: 503, json: {} })
+      : route.fulfill({ json: { items, nextCursor: "v1.next" } }),
+  );
+  await page.goto(url);
+  await page.getByRole("button", { name: "対戦履歴" }).click();
+  const view = page.locator("#workspace-history");
+  await expect(view.getByRole("alert")).toContainText(
+    "対戦履歴を取得できません",
+  );
+  await expect(view.locator("summary")).toHaveCount(0);
+  await expect(view.getByText(/終了した対戦はありません/)).toHaveCount(0);
+});

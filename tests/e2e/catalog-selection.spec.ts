@@ -156,7 +156,12 @@ test("通常の画面遷移で最新版を取得しIME・部分一致・キー�
   await query.press("Enter");
   await expect(
     view.getByRole("combobox", { name: "種族・フォルム", exact: true }),
-  ).toHaveValue("");
+  ).toHaveCount(0);
+  await expect(
+    view.getByRole("spinbutton", { name: "hp 配分", exact: true }),
+  ).toHaveCount(0);
+  await expect(query).toHaveValue("ガブ");
+  await expect(candidate).toBeVisible();
   await query.dispatchEvent("compositionend");
   await query.press("ArrowDown");
   await query.press("ArrowUp");
@@ -164,6 +169,24 @@ test("通常の画面遷移で最新版を取得しIME・部分一致・キー�
   await expect(
     view.getByRole("combobox", { name: "種族・フォルム", exact: true }),
   ).toHaveValue("alpha");
+  await view
+    .getByRole("combobox", { name: "特性", exact: true })
+    .selectOption("pressure");
+  await view
+    .getByRole("combobox", { name: "種族・フォルム", exact: true })
+    .selectOption("");
+  await expect(
+    view.getByRole("combobox", { name: "種族・フォルム", exact: true }),
+  ).toHaveCount(0);
+  await expect(query).toBeVisible();
+  await query.fill("ガブ");
+  await candidate.click();
+  await expect(
+    view.getByRole("combobox", { name: "種族・フォルム", exact: true }),
+  ).toHaveValue("alpha");
+  await expect(
+    view.getByRole("combobox", { name: "特性", exact: true }),
+  ).toHaveValue("pressure");
   await query.fill("がぶり");
   await candidate.click();
   await expect(

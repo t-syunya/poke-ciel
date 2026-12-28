@@ -54,7 +54,7 @@ const natureOrder = [
 ];
 const natureStats = ["atk", "def", "spe", "spa", "spd"] as const;
 type Validation = {
-  status: "legal" | "illegal" | "unsupported";
+  status: "legal" | "illegal" | "unsupported" | "unrestricted";
   reasons: string[];
 };
 
@@ -64,7 +64,8 @@ export function validatePokemon(
   input: unknown,
 ): Validation {
   const rule = master.rulesets.find((r) => r.id === rulesetId);
-  if (!rule || !rule.verified || rule.unsupported.length)
+  const unspecified = rulesetId === "" || rulesetId === "未選択";
+  if (!unspecified && (!rule || !rule.verified || rule.unsupported.length))
     return {
       status: "unsupported",
       reasons: ["Unknown or unsupported ruleset"],
@@ -75,6 +76,15 @@ export function validatePokemon(
   } catch {
     return { status: "illegal", reasons: ["Invalid domain build"] };
   }
+  if (unspecified)
+    return build.statPoints === null
+      ? { status: "illegal", reasons: ["Stat points"] }
+      : { status: "unrestricted", reasons: [] };
+  if (!rule)
+    return {
+      status: "unsupported",
+      reasons: ["Unknown or unsupported ruleset"],
+    };
   const species = master.species.find((s) => s.id === build.speciesId);
   if (!species || !rule.species.includes(build.speciesId))
     return { status: "illegal", reasons: ["Species unavailable"] };
