@@ -102,11 +102,12 @@ const resourcePayload = (id, revision) =>
 const buildJson = JSON.stringify(build);
 const activePayloadJson = resourcePayload(activeId, 2);
 const deletedPayloadJson = resourcePayload(deletedId, 3);
+const mutationId = "00000000-0000-4000-8000-000000000002";
 const requestJson = JSON.stringify({
   schemaVersion: 1,
   resourceId: build.id,
   baseRevision: 0,
-  mutationId: "00000000-0000-4000-8000-000000000002",
+  mutationId,
   leaseToken: "00000000-0000-4000-8000-000000000003",
   payload: build,
 });
@@ -116,7 +117,7 @@ function seed(sql) {
     INSERT INTO resource_access VALUES ('u','approved','member');
     INSERT INTO resources VALUES ('${activeId}','u',2,'${activePayloadJson}',NULL,NULL);
     INSERT INTO resources VALUES ('${deletedId}','u',3,'${deletedPayloadJson}',5,NULL);
-    INSERT INTO resource_mutations(owner_id,mutation_id,resource_id,request,response,created_at) VALUES ('u','m','${activeId}','${requestJson}','${responseJson}',4);
+    INSERT INTO resource_mutations(owner_id,mutation_id,resource_id,request,response,created_at) VALUES ('u','${mutationId}','${activeId}','${requestJson}','${responseJson}',4);
     INSERT INTO session VALUES ('s',999,'secret',1,1,NULL,NULL,'u');`);
 }
 
@@ -1211,7 +1212,7 @@ test("mutation replay identities must match the stored resource before restore",
   const original = store.data.get("database/g1.json");
   const editRecord = (edit) => (snapshot) => {
     const row = snapshot.data.resource_mutations.find(
-      (candidate) => candidate.mutation_id === "m",
+      (candidate) => candidate.mutation_id === mutationId,
     );
     const request = JSON.parse(row.request);
     const response = JSON.parse(row.response);
@@ -1238,7 +1239,7 @@ test("mutation replay identities must match the stored resource before restore",
       "lifecycle request and response target another owner's resource",
       (snapshot) => {
         const row = snapshot.data.resource_mutations.find(
-          (candidate) => candidate.mutation_id === "m",
+          (candidate) => candidate.mutation_id === mutationId,
         );
         row.request = JSON.stringify({
           baseRevision: 0,
@@ -1272,6 +1273,233 @@ test("mutation replay identities must match the stored resource before restore",
       });
     });
   }
+});
+
+test("mutation replay keys must match stored keys before backup, restore and pruning", async (t) => {
+  const rows = (sql) =>
+    Object.fromEntries(
+      ["user", "resource_access", "resources", "resource_mutations"].map(
+        (table) => [
+          table,
+          sql.prepare(`SELECT * FROM ${table} ORDER BY 1,2`).all(),
+        ],
+      ),
+    );
+  const otherMutationId = "00000000-0000-4000-8000-000000000001";
+  const lifecycle = JSON.parse(requestJson);
+  const cases = [
+    [
+      "normal update stored key differs from request",
+      (data) => {
+        data.resource_mutations[0].mutation_id = otherMutationId;
+      },
+    ],
+    [
+      "lifecycle request key differs from stored key",
+      (data) => {
+        const row = data.resource_mutations[0];
+        row.request = JSON.stringify({
+          baseRevision: 0,
+          leaseToken: lifecycle.leaseToken,
+          mutationId: otherMutationId,
+          operation: "trash",
+          resourceId: activeId,
+        });
+      },
+    ],
+  ];
+  for (const [label, edit] of cases) {
+    await t.test(label, async (t) => {
+      const source = fixture(t);
+      const target = fixture(t);
+      seed(source.sql);
+      const store = bucket();
+      await backupDatabase(source.db, store, "g1", 10, 20);
+      await backupDatabase(source.db, store, "protected", 10, 30);
+      const original = source.sql
+        .prepare("SELECT * FROM resource_mutations")
+        .get();
+      const changed = { resource_mutations: [{ ...original }] };
+      edit(changed);
+      const row = changed.resource_mutations[0];
+      source.sql
+        .prepare(
+          "UPDATE resource_mutations SET mutation_id=?,resource_id=?,request=?,response=?,created_at=? WHERE owner_id=? AND mutation_id=?",
+        )
+        .run(
+          row.mutation_id,
+          row.resource_id,
+          row.request,
+          row.response,
+          row.created_at,
+          original.owner_id,
+          original.mutation_id,
+        );
+      const sourceBefore = rows(source.sql);
+      await assert.rejects(
+        backupDatabase(source.db, store, "new", 10, 30),
+        /backup_reference_invalid/,
+      );
+      assert.deepEqual(rows(source.sql), sourceBefore);
+      assert.equal(store.data.has("database/new.json"), false);
+      rewrite(store, (snapshot) => edit(snapshot.data));
+      const archive = store.data.get("database/g1.json");
+      const archiveEntries = [...store.data];
+      await assert.rejects(
+        restoreDatabase(store, "g1", target.db, 10),
+        /backup_reference_invalid/,
+      );
+      assert.equal(store.data.get("database/g1.json"), archive);
+      assert.deepEqual(rows(target.sql), {
+        user: [],
+        resource_access: [],
+        resources: [],
+        resource_mutations: [],
+      });
+      const managed = retentionBucket(store);
+      await assert.rejects(
+        pruneExpiredDatabaseBackups(managed, "protected", 20),
+        /backup_reference_invalid/,
+      );
+      assert.deepEqual(managed.deleted, []);
+      assert.deepEqual([...store.data], archiveEntries);
+    });
+  }
+});
+
+test("battle replay records must reference matching battles before backup, restore and pruning", async (t) => {
+  const rows = (sql) =>
+    Object.fromEntries(
+      ["user", "resource_access", "resources", "resource_mutations"].map(
+        (table) => [
+          table,
+          sql.prepare(`SELECT * FROM ${table} ORDER BY 1,2`).all(),
+        ],
+      ),
+    );
+  const battleId = "00000000-0000-4000-8000-000000000050";
+  const start = { ...battleResource(), id: battleId };
+  const finished = finishBattle(start, {
+    outcome: "unknown",
+    reason: "",
+    tags: [],
+    memo: "",
+    finishedAt: "2026-12-06T01:00:00.000Z",
+  });
+  const makeSource = (t, form) => {
+    const source = fixture(t);
+    source.sql.exec(`INSERT INTO user VALUES ('u','name','email',1,NULL,1,1);
+      INSERT INTO resource_access VALUES ('u','approved','member');`);
+    const revision = form === "create" ? 0 : 1;
+    const payload = revision === 0 ? finished : { ...finished, revision };
+    const request =
+      form === "create"
+        ? { operation: "create", payload: finished }
+        : {
+            baseRevision: 0,
+            payload: { kind: "battle", status: "finished" },
+            requestHash: "a".repeat(64),
+            resourceId: battleId,
+          };
+    source.sql
+      .prepare(
+        "INSERT INTO resources(id,owner_id,revision,payload) VALUES (?,?,?,?)",
+      )
+      .run(battleId, "u", revision, JSON.stringify(payload));
+    source.sql
+      .prepare(
+        "INSERT INTO resource_mutations(owner_id,mutation_id,resource_id,request,response,created_at) VALUES (?,?,?,?,?,?)",
+      )
+      .run(
+        "u",
+        crypto.randomUUID(),
+        battleId,
+        JSON.stringify(request),
+        JSON.stringify({ resourceId: battleId, revision }),
+        4,
+      );
+    return { source, revision };
+  };
+  for (const form of ["create", "update"]) {
+    for (const targetKind of ["non-battle", "active battle"]) {
+      await t.test(`${form} targeting ${targetKind}`, async (t) => {
+        const { source, revision } = makeSource(t, form);
+        const target = fixture(t);
+        const store = bucket();
+        await backupDatabase(source.db, store, "g1", 10, 20);
+        await backupDatabase(source.db, store, "protected", 10, 30);
+        const payload =
+          targetKind === "non-battle"
+            ? { ...build, id: battleId, revision }
+            : { ...start, revision, status: "active" };
+        const invalidPayload = JSON.stringify(payload);
+        source.sql
+          .prepare("UPDATE resources SET payload=? WHERE id=?")
+          .run(invalidPayload, battleId);
+        const sourceBefore = rows(source.sql);
+        await assert.rejects(
+          backupDatabase(source.db, store, "new", 10, 30),
+          /backup_reference_invalid/,
+        );
+        assert.deepEqual(rows(source.sql), sourceBefore);
+        assert.equal(store.data.has("database/new.json"), false);
+        rewrite(store, (snapshot) => {
+          snapshot.data.resources.find((row) => row.id === battleId).payload =
+            invalidPayload;
+        });
+        const archive = store.data.get("database/g1.json");
+        const archiveEntries = [...store.data];
+        await assert.rejects(
+          restoreDatabase(store, "g1", target.db, 10),
+          /backup_reference_invalid/,
+        );
+        assert.equal(store.data.get("database/g1.json"), archive);
+        assert.deepEqual(rows(target.sql), {
+          user: [],
+          resource_access: [],
+          resources: [],
+          resource_mutations: [],
+        });
+        const managed = retentionBucket(store);
+        await assert.rejects(
+          pruneExpiredDatabaseBackups(managed, "protected", 20),
+          /backup_reference_invalid/,
+        );
+        assert.deepEqual(managed.deleted, []);
+        assert.deepEqual([...store.data], archiveEntries);
+      });
+    }
+  }
+  await t.test("past active replay may target a finished battle", async (t) => {
+    const source = fixture(t);
+    source.sql.exec(`INSERT INTO user VALUES ('u','name','email',1,NULL,1,1);
+      INSERT INTO resource_access VALUES ('u','approved','member');`);
+    source.sql
+      .prepare(
+        "INSERT INTO resources(id,owner_id,revision,payload) VALUES (?,?,?,?)",
+      )
+      .run(battleId, "u", 2, JSON.stringify({ ...finished, revision: 2 }));
+    source.sql
+      .prepare(
+        "INSERT INTO resource_mutations(owner_id,mutation_id,resource_id,request,response,created_at) VALUES (?,?,?,?,?,?)",
+      )
+      .run(
+        "u",
+        crypto.randomUUID(),
+        battleId,
+        JSON.stringify({
+          baseRevision: 0,
+          payload: { kind: "battle", status: "active" },
+          requestHash: "b".repeat(64),
+          resourceId: battleId,
+        }),
+        JSON.stringify({ resourceId: battleId, revision: 1 }),
+        4,
+      );
+    const store = bucket();
+    await backupDatabase(source.db, store, "g1", 10, 20);
+    assert.ok(store.data.has("database/g1.json"));
+  });
 });
 
 test("quarantine restore rejects newer live tombstones before writing any rows", async (t) => {
@@ -1610,14 +1838,19 @@ test("Worker routes only the explicitly selected backup cron without touching te
 test("mutation insertion order preserves the same generation", async (t) => {
   const source = fixture(t);
   seed(source.sql);
+  const earlierId = "00000000-0000-4000-8000-000000000001";
+  const earlierRequest = JSON.stringify({
+    ...JSON.parse(requestJson),
+    mutationId: earlierId,
+  });
   source.sql.exec(
-    `INSERT INTO resource_mutations(owner_id,mutation_id,resource_id,request,response,created_at) VALUES ('u','a','${activeId}','${requestJson}','${responseJson}',4)`,
+    `INSERT INTO resource_mutations(owner_id,mutation_id,resource_id,request,response,created_at) VALUES ('u','${earlierId}','${activeId}','${earlierRequest}','${responseJson}',4)`,
   );
   const store = bucket();
   const first = await backupDatabase(source.db, store, "g1", 10, 20);
   source.sql.exec(`DELETE FROM resource_mutations;
-    INSERT INTO resource_mutations(owner_id,mutation_id,resource_id,request,response,created_at) VALUES ('u','a','${activeId}','${requestJson}','${responseJson}',4);
-    INSERT INTO resource_mutations(owner_id,mutation_id,resource_id,request,response,created_at) VALUES ('u','m','${activeId}','${requestJson}','${responseJson}',4);`);
+    INSERT INTO resource_mutations(owner_id,mutation_id,resource_id,request,response,created_at) VALUES ('u','${mutationId}','${activeId}','${requestJson}','${responseJson}',4);
+    INSERT INTO resource_mutations(owner_id,mutation_id,resource_id,request,response,created_at) VALUES ('u','${earlierId}','${activeId}','${earlierRequest}','${responseJson}',4);`);
   assert.deepEqual(await backupDatabase(source.db, store, "g1", 10, 20), first);
 });
 
@@ -1851,7 +2084,7 @@ test("allowlisted consistent backup restores into empty quarantine, retry preser
   assert.equal(
     target.sql.prepare("SELECT mutation_id FROM resource_mutations").get()
       .mutation_id,
-    "m",
+    mutationId,
   );
   assert.equal(
     target.sql.prepare("SELECT count(*) AS n FROM session").get().n,

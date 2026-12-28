@@ -40,7 +40,7 @@ session、OAuth account/token、verification、招待、リース、独立一時
 別所有者の有効なID同士でも拒否し、保存先への書込み・復元先batch・世代削除へ進まない。
 この検査はDB制約や復元時のtransaction検査を置き換えない。
 テーブル間の参照と冪等記録の所有者に加え、payload内の個体 `boxId` とパーティ `slots` を、存在・所有者・kind・生存条件で検査する。削除済みresource自身の参照先には墓標も許す。`resources.last_mutation` の参照先は検査しない。
-各resourceのpayload.idとrevisionは行のidとrevisionに一致する。冪等記録のrequest.resourceIdと通常更新のpayload.idは行のresource_idに一致し、ライフサイクル記録のrequest.resourceIdも行のresource_idに一致する。不一致は `backup_reference_invalid` として保存・復元・清掃の前に拒否する。
+各resourceのpayload.idとrevisionは行のidとrevisionに一致する。通常更新では要求のresourceId・mutationIdが行のresource_id・mutation_idに一致し、要求payload.idが行のresource_idに一致する。ライフサイクル記録では要求のresourceId・mutationIdが行のresource_id・mutation_idに一致する。対戦のrequestHash形式とcreate形式はmutationIdを持たないため、行とのmutationId照合から除く。対戦形式の記録の参照先はbattleであり、終了状態を表す記録の参照先はfinishedである必要がある。過去のpreparing・active記録は、参照先が現在finishedでも許す。これらの不一致は `backup_reference_invalid` として保存・復元・清掃の前に拒否する。
 さらに新規DDLのNOT NULL、emailの一意性、承認状態とrole、revisionの範囲、
 payload/冪等応答のJSONを保存・読取・清掃前に共通検査する。
 不正な復旧用世代を残して他世代を削除しない。nullable列と

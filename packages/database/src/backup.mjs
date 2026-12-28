@@ -311,10 +311,22 @@ function validateResourceReferences(data) {
   }
   for (const row of data.resource_mutations) {
     const raw = JSON.parse(row.request);
-    if (raw?.requestHash !== undefined || raw?.operation === "create") continue;
-    let resourceId = raw?.resourceId;
-    if (!["trash", "restore"].includes(raw?.operation)) {
-      const request = compatibleMutationSchema.parse(raw);
+    if (raw?.requestHash !== undefined || raw?.operation === "create") {
+      const target = resources.get(row.resource_id);
+      if (
+        !target ||
+        target.payload.kind !== "battle" ||
+        (raw.payload?.status === "finished" &&
+          target.payload.status !== "finished")
+      )
+        throw new Error("backup_reference_invalid");
+      continue;
+    }
+    let request;
+    if (["trash", "restore"].includes(raw?.operation)) {
+      request = raw;
+    } else {
+      request = compatibleMutationSchema.parse(raw);
       const payload = longTermResourceSchema.parse(
         request.payload.schemaVersion === 0
           ? migrateBuild(request.payload)
@@ -322,9 +334,11 @@ function validateResourceReferences(data) {
       );
       if (payload.id !== row.resource_id)
         throw new Error("backup_reference_invalid");
-      resourceId = request.resourceId;
     }
-    if (resourceId !== row.resource_id)
+    if (
+      request.resourceId !== row.resource_id ||
+      request.mutationId !== row.mutation_id
+    )
       throw new Error("backup_reference_invalid");
   }
 }

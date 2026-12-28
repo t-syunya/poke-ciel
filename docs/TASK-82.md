@@ -18,9 +18,9 @@
 
 `validateArchiveReferences` は、`user.id`、`resource_access.user_id`、`resources.id`、`resource_mutations` の `(owner_id, mutation_id)` の文字列型と重複を拒否する。参照関係として、`resource_access.user_id` から `user.id`、`resources.owner_id` から `resource_access.user_id`、`resource_mutations.owner_id` から `resource_access.user_id`、`resource_mutations.resource_id` から `resources.id` を要求する。さらに冪等記録の `owner_id` が参照先resourceの `owner_id` と一致しなければ `backup_reference_invalid` とする。
 
-`validateResourceReferences` は、各resourceの `payload.id` と `payload.revision` が行の `id` と `revision` に一致することを要求する。冪等記録では、通常更新の `payload.id` と `request.resourceId`、ライフサイクル記録の `request.resourceId` が行の `resource_id` に一致する必要がある。さらに、個体の `boxId` が同じ所有者の `box` を指し、パーティの `slots` が同じ所有者の `individual` を指すことを要求する。参照元のresourceが生存中なら参照先も生存している必要がある。参照元が墓標なら参照先が墓標でも許す。存在しないID、別所有者、別kind、生存resourceから墓標への参照、resourceの行とpayloadのID・revisionの不一致、冪等記録の要求・payloadと行のresource_idの不一致は `backup_reference_invalid` になる。
+`validateResourceReferences` は、各resourceの `payload.id` と `payload.revision` が行の `id` と `revision` に一致することを要求する。冪等記録では、通常更新の `payload.id` と `request.resourceId`、ライフサイクル記録の `request.resourceId` が行の `resource_id` に一致し、両形式の `request.mutationId` が行の `mutation_id` に一致する必要がある。対戦のrequestHash形式とcreate形式はmutationIdを持たないため、この照合から除く。さらに、個体の `boxId` が同じ所有者の `box` を指し、パーティの `slots` が同じ所有者の `individual` を指すことを要求する。参照元のresourceが生存中なら参照先も生存している必要がある。参照元が墓標なら参照先が墓標でも許す。対戦形式の冪等記録の参照先は `battle` であり、終了状態を表す記録の参照先は `finished` である必要がある。過去の `preparing`・`active` 記録は、参照先が現在 `finished` でも許す。存在しないID、別所有者、別kind、生存resourceから墓標への参照、resourceの行とpayloadのID・revisionの不一致、冪等記録の要求・payloadと行のresource_id・mutation_idの不一致、終了記録と参照先対戦状態の不一致は `backup_reference_invalid` になる。
 
-`cross-owner mutation archives are rejected before backup, restore and pruning writes` は、実在する別所有者へ冪等記録を付け替えたarchiveを保存、復元、清掃のすべてで拒否し、保存先と隔離先を更新しないことを確認する。`mutation replay identities must match the stored resource before restore` は、行のresource_idと要求・応答・通常更新payloadの識別子が食い違う候補を拒否し、元DBとarchiveを保持して隔離先を空のままにすることを確認する。`payload collection references require live same-owner targets while tombstones remain restorable` は、行とpayloadのID・revisionの不一致、別所有者または別resourceのpayloadへの差替え、個体とパーティの欠損・別所有者・別kind・墓標参照を空の隔離先で拒否し、元DB、archive、隔離先を変えないことと、墓標同士の参照が復元できることを確認する。
+`cross-owner mutation archives are rejected before backup, restore and pruning writes` は、実在する別所有者へ冪等記録を付け替えたarchiveを保存、復元、清掃のすべてで拒否し、保存先と隔離先を更新しないことを確認する。`mutation replay identities must match the stored resource before restore` は、行のresource_idと要求・応答・通常更新payloadの識別子が食い違う候補を拒否し、元DBとarchiveを保持して隔離先を空のままにすることを確認する。`mutation replay keys must match stored keys before backup, restore and pruning` は、通常更新とライフサイクル記録における要求側と行側のmutation_idの不一致を保存・復元・清掃前に拒否し、元DB、archive、隔離先を変えないことを確認する。`battle replay records must reference matching battles before backup, restore and pruning` は、requestHash形式とcreate形式の終了記録が対戦以外または進行中の対戦を指す候補を保存・復元・清掃前に拒否し、元DB、archive、隔離先を変えないことと、過去のactive記録が現在finishedの対戦を指す候補を許可することを確認する。`payload collection references require live same-owner targets while tombstones remain restorable` は、行とpayloadのID・revisionの不一致、別所有者または別resourceのpayloadへの差替え、個体とパーティの欠損・別所有者・別kind・墓標参照を空の隔離先で拒否し、元DB、archive、隔離先を変えないことと、墓標同士の参照が復元できることを確認する。
 
 現行関数はarchive全体を隔離DBへ戻し、`user_id` を指定した抽出や選択復元を受け付けない。所有者列と参照を保つことでデータの混在を防ぐが、特定の本人分だけを復元する機能はこの経路にない。認可と承認停止の製品API上の分離は、このバックアップ単体では検証しない。
 
@@ -36,8 +36,8 @@
 
 ## 検証
 
-- `node --experimental-strip-types --test scripts/database/backup.test.mjs`: 92件成功。追加したpayload参照18ケース、冪等記録3ケースと途中失敗rollbackを確認した。
-- `node --run check:storage`: 258件成功。変更後に関連ストレージ試験群を確認した。
+- `node --experimental-strip-types --test scripts/database/backup.test.mjs`: 101件成功。追加したpayload参照18ケース、冪等記録5ケース、対戦参照5ケースと途中失敗rollbackを確認した。
+- `node --run check:storage`: 267件成功。変更後に関連ストレージ試験群を確認した。
 - `node --run check:capacity`: 6件成功。先行する `restoreSnapshot` の期限境界と参照整合を確認した。
 - `node_modules/.bin/biome check packages/database/src/backup.mjs scripts/database/backup.test.mjs`: 成功。
 - `node --run typecheck`: 成功。
@@ -53,4 +53,4 @@
 
 ## 変更範囲
 
-比較元は現在のHEAD `ebc7690` とする。実装はpayload内参照と識別子の検査、冪等記録の検査を追加し、テストは参照整合、識別子・revisionの不一致、途中失敗時のrollbackを回帰する。レビュー修正では既存の合成fixtureを製品の保存契約に合わせ、別所有者・別resourceのpayloadへの差替えと要求参照の不一致も確認した。仕様・証跡は `docs/TASK-82.md` と `packages/database/BACKUP.md` を更新しており、別責務は含まない。
+比較元は現在のHEAD `ebc7690` とする。実装はpayload内参照と識別子の検査、冪等記録の検査を追加し、テストは参照整合、識別子・revisionの不一致、途中失敗時のrollbackを回帰する。レビュー修正では既存の合成fixtureを製品の保存契約に合わせ、通常更新とライフサイクルのmutation_id照合、対戦終了記録の参照先種別・状態検査を追加した。無関係だった推定WorkerのE2E差分は提出対象から除外した。仕様・証跡は `docs/TASK-82.md` と `packages/database/BACKUP.md` を更新しており、別責務は含まない。
