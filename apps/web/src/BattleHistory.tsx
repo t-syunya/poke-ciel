@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { HistoryFilter } from "../../../packages/history/src/search.ts";
 import type { SyncSession } from "../../../packages/sync/src/session.mjs";
+import { HistoryAnalysis } from "./HistoryAnalysis";
 import { HistoryCalculation } from "./HistoryCalculation";
 
 type History = Awaited<ReturnType<SyncSession["searchHistory"]>>;
@@ -142,8 +143,13 @@ function results(
       <p role="alert">対戦履歴を取得できません。画面を開き直してください。</p>
     );
   if (!rows.length)
-    return <p>条件に一致する同期済みの終了した対戦はありません。</p>;
-  return (
+    return (
+      <>
+        <p>条件に一致する同期済みの終了した対戦はありません。</p>
+        <HistoryAnalysis battles={rows} />
+      </>
+    );
+  const list = (
     <ol>
       {rows.map((battle) => {
         const { id, startedAt, partyId, versions, own, opponent, result } =
@@ -172,5 +178,11 @@ function results(
         );
       })}
     </ol>
+  );
+  return (
+    <>
+      <HistoryAnalysis battles={rows} />
+      {list}
+    </>
   );
 }
