@@ -47,7 +47,13 @@ const emptyPresentationCatalog: PresentationCatalog = {
   rulesets: [],
 };
 
-function EnvironmentComparison({ speciesId }: { speciesId: string }) {
+function EnvironmentComparison({
+  speciesId,
+  speciesName,
+}: {
+  speciesId: string;
+  speciesName: string;
+}) {
   const [response, setResponse] = useState<{
     id: string;
     result: MetaResult;
@@ -80,7 +86,7 @@ function EnvironmentComparison({ speciesId }: { speciesId: string }) {
     };
   }, [speciesId]);
   return response?.id === speciesId ? (
-    <MetaContent result={response.result} />
+    <MetaContent result={response.result} speciesName={speciesName} />
   ) : (
     <p>環境統計を確認中</p>
   );
@@ -420,6 +426,8 @@ export function PlanningSupport({
   const [environmentSlot, setEnvironmentSlot] = useState(0);
   const environmentBuild =
     currentFoes[Math.min(environmentSlot, currentFoes.length - 1)]?.build;
+  const environmentSpeciesId =
+    environmentBuild?.speciesId ?? draft.defender.build.speciesId;
   const current = job?.config === config;
   const speciesName = (id: string) => catalogDisplayName(master.species, id);
   const moveName = (id: string) => catalogDisplayName(master.moves, id);
@@ -474,7 +482,7 @@ export function PlanningSupport({
                   {speciesName(s.build.speciesId)} /{" "}
                   {natureLabel(s.build.natureId)} /{" "}
                   {statPointsLabel(s.build.statPoints)} / 使用技{" "}
-                  {moveName(s.moveId)}
+                  {s.moveId ? moveName(s.moveId) : "未指定"}
                   <button
                     type="button"
                     onClick={() => {
@@ -688,9 +696,8 @@ export function PlanningSupport({
         })()}
       </p>
       <EnvironmentComparison
-        speciesId={
-          environmentBuild?.speciesId ?? draft.defender.build.speciesId
-        }
+        speciesId={environmentSpeciesId}
+        speciesName={speciesName(environmentSpeciesId)}
       />
     </section>
   );

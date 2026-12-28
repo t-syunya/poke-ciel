@@ -163,6 +163,14 @@ function render() {
   return PlanningSupport({ master, draft });
 }
 
+function environmentComparison(tree: unknown) {
+  return elements(tree).find(
+    (element) =>
+      typeof element.type === "function" &&
+      (element.type as { name?: string }).name === "EnvironmentComparison",
+  ) as ReactElement<{ speciesId?: string; speciesName?: string }> | undefined;
+}
+
 function axisSelect(tree: unknown) {
   const label = elements(tree).find(
     (element) =>
@@ -213,4 +221,49 @@ it("配分軸は日本語を表示し、選択した内部値をWorkerへ渡す"
   );
   compare?.props.onClick?.();
   expect(worker.messages.at(-1)?.input).toMatchObject({ axis: "atk" });
+});
+
+it("環境比較へ解決済みの種族名を渡し、名称欠損は名称不明にする", () => {
+  expect(environmentComparison(render())?.props).toMatchObject({
+    speciesId: "base",
+    speciesName: "テスト",
+  });
+  const unnamed = {
+    ...master,
+    species: master.species.map((species) => ({ ...species, nameJa: "" })),
+  };
+  hooks.cursor = 0;
+  expect(
+    environmentComparison(PlanningSupport({ master: unnamed, draft }))?.props,
+  ).toMatchObject({
+    speciesId: "base",
+    speciesName: "名称不明",
+  });
+});
+
+it("比較枠の使用技は空を未指定、未知IDを名称不明にする", () => {
+  const render = (value: FreeDraft) => {
+    hooks.cursor = 0;
+    return PlanningSupport({ master, draft: value });
+  };
+  const add = (tree: unknown) =>
+    elements(tree).find(
+      (element) =>
+        element.type === "button" && text(element) === "現在の攻撃側を追加",
+    );
+  const withMove = (moveId: string) => ({
+    ...draft,
+    attacker: { ...draft.attacker, moveId },
+  });
+  const empty = withMove("");
+  add(render(empty))?.props.onClick?.();
+  const unknown = withMove("missingmove");
+  add(render(unknown))?.props.onClick?.();
+  const tree = render(unknown);
+  const rows = elements(tree)
+    .filter((element) => element.type === "li")
+    .map(text);
+  expect(rows.some((row) => row.includes("使用技 未指定"))).toBe(true);
+  expect(rows.some((row) => row.includes("使用技 名称不明"))).toBe(true);
+  expect(text(tree)).not.toContain("missingmove");
 });

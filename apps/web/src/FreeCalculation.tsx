@@ -161,6 +161,10 @@ function SideEditor({
       />
       <CatalogChoice
         {...missingNameProps}
+        unknownValueLabel={catalogDisplayName(
+          master.abilities,
+          value.build.abilityId,
+        )}
         label="特性"
         empty="不明"
         entries={master.abilities.filter((row) =>
@@ -178,6 +182,7 @@ function SideEditor({
       />
       <CatalogChoice
         {...missingNameProps}
+        unknownValueLabel={catalogDisplayName(master.items, value.build.itemId)}
         label="持ち物"
         entries={master.items.filter((row) => rule?.items.includes(row.id))}
         empty={itemEmpty}
@@ -233,6 +238,10 @@ function SideEditor({
       {[0, 1, 2, 3].map((slot) => (
         <CatalogChoice
           {...missingNameProps}
+          unknownValueLabel={catalogDisplayName(
+            master.moves,
+            value.build.moves[slot] ?? null,
+          )}
           key={slot}
           label={`技${slot + 1}`}
           entries={master.moves.filter((row) =>
