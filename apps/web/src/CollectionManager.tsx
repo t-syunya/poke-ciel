@@ -13,7 +13,11 @@ import type {
 } from "../../../packages/sync/src/session.mjs";
 import { CatalogChoice, type NamedEntry } from "./CatalogChoice";
 import { CollectionReview } from "./CollectionReview";
-import { catalogDisplayName, statLabels } from "./freeCalculationPresentation";
+import {
+  catalogDisplayName,
+  rulesetDisplayName,
+  statLabels,
+} from "./freeCalculationPresentation";
 import { NatureChoice } from "./NatureChoice";
 import { assertOwnStatPoints } from "./ownStatPoints";
 
@@ -196,6 +200,18 @@ export function CollectionFields({
     value.kind === "individual" &&
     !!catalog &&
     catalog.abilities.some((entry) => entry.id === value.build.abilityId);
+  const partyRulesets =
+    catalog?.rulesets.map((rule, index) => ({
+      ...rule,
+      nameJa: rulesetDisplayName(
+        rule,
+        catalog.rulesets.length > 1 ? index + 1 : undefined,
+      ),
+    })) ?? [];
+  const partyRuleset =
+    value.kind === "party"
+      ? partyRulesets.find((rule) => rule.id === value.rulesetId)
+      : undefined;
   if (value.kind === "individual" && speciesSearchOnly) {
     if (!catalog)
       return <p>新規登録で種族を選ぶにはカタログの取得が必要です。</p>;
@@ -455,7 +471,12 @@ export function CollectionFields({
       {value.kind === "party" && (
         <>
           <p>
-            ルール: {value.rulesetId} / データ版: {value.dataVersion}
+            ルール:{" "}
+            {value.rulesetId === "未選択"
+              ? "未選択"
+              : (partyRuleset?.nameJa ??
+                (catalog ? "名称不明（選択対象外）" : "名称不明"))}{" "}
+            / データ版: {value.dataVersion}
           </p>
           {copyMember && (
             <p>
@@ -467,9 +488,11 @@ export function CollectionFields({
               <CatalogChoice
                 key={key}
                 label="ルール"
-                entries={catalog.rulesets}
+                entries={partyRulesets}
                 value={partyRulesetForInput(value.rulesetId)}
                 empty="未選択"
+                missingNameLabel="名称不明"
+                unknownValueLabel="名称不明（選択対象外）"
                 onChange={(rulesetId) =>
                   change({
                     ...value,
@@ -479,7 +502,7 @@ export function CollectionFields({
               />
             ) : (
               <label key={key}>
-                {key}
+                ルール
                 <input
                   value={partyRulesetForInput(value.rulesetId)}
                   onChange={(event) =>
@@ -1008,10 +1031,10 @@ export function CollectionManager({
         )}
       </fieldset>
       {error &&
-        (kind === "individual" ? (
-          <p role="alert">{error}</p>
-        ) : (
+        (kind === "box" ? (
           <output>{error}</output>
+        ) : (
+          <p role="alert">{error}</p>
         ))}
       {message && <output>{message}</output>}
     </section>
@@ -1089,11 +1112,7 @@ export function CollectionCatalogEditor({
     <>
       {value.kind !== "box" &&
         message &&
-        (failed && value.kind === "individual" ? (
-          <p role="alert">{message}</p>
-        ) : (
-          <output>{message}</output>
-        ))}
+        (failed ? <p role="alert">{message}</p> : <output>{message}</output>)}
       {failed && (
         <button type="button" onClick={() => setRetry(retry + 1)}>
           カタログ取得を再試行

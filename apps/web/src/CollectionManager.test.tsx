@@ -393,7 +393,7 @@ it("パーティの空枠も含めた順序と版を表示する", () => {
   );
   expect(html.match(/個体ID/g)).toHaveLength(6);
   expect(html.indexOf('value=""')).toBeLessThan(html.indexOf(individualId));
-  expect(html).toContain("synthetic-single");
+  expect(html).toContain("名称不明");
   expect(html).toContain("synthetic-v1");
 });
 
@@ -610,37 +610,56 @@ it("新規二段階の種族未選択だけ特性を保持し、既存編集と�
   });
 });
 
-it("パーティのルール検索は版・空枠・未知の既存ルールを保持する", () => {
-  const value = collectionResourceSchema.parse({
-    schemaVersion: 1,
-    revision: 0,
-    id: crypto.randomUUID(),
-    kind: "party",
-    name: "構築",
-    rulesetId: "unknown",
-    dataVersion: "v1",
-    engineVersion: "m02-v2",
-    slots: [null, null, null, null, null, null],
-  });
-  const original = structuredClone(value);
-  const html = renderToStaticMarkup(
+it("パーティのルール候補は日本語名・名称欠損の番号・未知値を区別し、保存IDと元データを保持する", () => {
+  const partyCatalog: CollectionCatalog = {
+    ...catalog,
+    rulesets: [
+      { id: "synthetic", nameJa: "試験ルール" },
+      { id: "nameless" },
+      { id: "blank", nameJa: "   " },
+    ],
+  };
+  const value = (rulesetId: string) =>
+    collectionResourceSchema.parse({
+      schemaVersion: 1,
+      revision: 0,
+      id: crypto.randomUUID(),
+      kind: "party",
+      name: "構築",
+      rulesetId,
+      dataVersion: "v1",
+      engineVersion: "m02-v2",
+      slots: [null, null, null, null, null, null],
+    });
+  const render = (resource: CollectionResource) =>
     createElement(CollectionFields, {
-      value,
+      value: resource,
       change: () => {},
-      catalog: {
-        species: [],
-        abilities: [],
-        items: [],
-        moves: [],
-        rulesets: [{ id: "synthetic", nameJa: "試験ルール" }],
-      },
-    }),
+      catalog: partyCatalog,
+    });
+  expect(renderToStaticMarkup(render(value("synthetic")))).toContain(
+    '<option value="synthetic" selected="">試験ルール</option>',
   );
-  expect(html).toContain("ルールを検索");
-  expect(html).toContain("試験ルール");
-  expect(html).toContain("不明・選択対象外: unknown");
-  expect(html.match(/個体ID/g)).toHaveLength(6);
-  expect(value).toEqual(original);
+  const named = renderToStaticMarkup(render(value("synthetic")));
+  expect(named).toContain("ルール: 試験ルール / データ版: v1");
+
+  const nameless = renderToStaticMarkup(render(value("nameless")));
+  expect(nameless).toContain("ルール: 名称不明（2） / データ版: v1");
+  expect(nameless).toContain(
+    '<option value="nameless" selected="">名称不明（2）</option>',
+  );
+  expect(nameless).toContain('<option value="blank">名称不明（3）</option>');
+
+  const unknownValue = value("unknown");
+  const original = structuredClone(unknownValue);
+  const unknown = renderToStaticMarkup(render(unknownValue));
+  expect(unknown).toContain("ルール: 名称不明（選択対象外） / データ版: v1");
+  expect(unknown).toContain(
+    '<option value="unknown" selected="">名称不明（選択対象外）</option>',
+  );
+  expect(unknown).toContain('<option value="nameless">名称不明（2）</option>');
+  expect(unknown).toContain('<option value="blank">名称不明（3）</option>');
+  expect(unknownValue).toEqual(original);
 });
 
 it("パーティの未選択ルールを空の入力と保存用の値で往復し、元データを変更しない", () => {

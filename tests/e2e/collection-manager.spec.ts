@@ -1,5 +1,11 @@
 import { createHash } from "node:crypto";
-import { expect, type Page, type Route, test } from "@playwright/test";
+import {
+  expect,
+  type Locator,
+  type Page,
+  type Route,
+  test,
+} from "@playwright/test";
 import { encode } from "../../packages/master/src/catalog.mjs";
 import build from "../fixtures/domain/build-v1.json";
 import catalog from "../fixtures/m04-catalog.json";
@@ -118,6 +124,37 @@ async function choose(
 async function expectInputValues(page: Page, values: Record<string, string>) {
   for (const [label, value] of Object.entries(values))
     await expect(enabledField(page, label)).toHaveValue(value);
+}
+
+async function expectFits(page: Page, view: Locator, width: number) {
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(width);
+  expect(
+    await view.evaluate((element) => element.scrollWidth - element.clientWidth),
+  ).toBeLessThanOrEqual(0);
+}
+
+async function installLocalWriteFailure(page: Page) {
+  await page.evaluate(() => {
+    const original = IDBDatabase.prototype.transaction;
+    IDBDatabase.prototype.transaction = function (
+      this: IDBDatabase,
+      storeNames: string | string[],
+      mode?: IDBTransactionMode,
+    ) {
+      if (
+        mode === "readwrite" &&
+        sessionStorage.getItem("task65-fail-local-writes")
+      )
+        throw new DOMException("Quota exceeded", "QuotaExceededError");
+      return original.call(this, storeNames, mode);
+    } as typeof IDBDatabase.prototype.transaction;
+  });
+  return (failed: boolean) =>
+    page.evaluate((failed) => {
+      sessionStorage.setItem("task65-fail-local-writes", failed ? "1" : "");
+    }, failed);
 }
 
 test("新規ボックスを作成しゴミ箱状態を再読込後も保持して復元する", async ({
@@ -662,7 +699,7 @@ test("配分不明の個体は一覧から所属を変更せず端末保存も�
   });
 });
 
-test("個体一覧の失敗はalertで通知し、新規作成で消してボックスとパーティはoutputを維持する", async ({
+test("個体・パーティの一覧取得失敗はalertで通知し、ボックスはoutputを維持する", async ({
   page,
 }) => {
   await mockOwner(page, "m04-kind-error-role");
@@ -679,6 +716,7 @@ test("個体一覧の失敗はalertで通知し、新規作成で消してボッ
     exact: true,
   });
   const list = view.getByRole("button", { name: "一覧を取得", exact: true });
+  const kind = view.getByRole("combobox", { name: "種類", exact: true });
   await list.click();
   await expect(view.getByRole("alert")).toContainText(
     "操作できませんでした。編集中の内容は保持しています。",
@@ -686,18 +724,278 @@ test("個体一覧の失敗はalertで通知し、新規作成で消してボッ
   await view.getByRole("button", { name: "新規作成", exact: true }).click();
   await expect(view.getByRole("alert")).toHaveCount(0);
   await view
-    .getByRole("button", { name: "未保存の変更を破棄して閉じる", exact: true })
+    .getByRole("button", {
+      name: "未保存の変更を破棄して閉じる",
+      exact: true,
+    })
     .click();
-  const kind = view.getByRole("combobox", { name: "種類", exact: true });
-  for (const next of ["box", "party"]) {
+  await kind.selectOption("box");
+  await list.click();
+  await expect(view.getByRole("alert")).toHaveCount(0);
+  await expect(
+    view.locator("output").filter({ hasText: "操作できませんでした。" }),
+  ).toBeVisible();
+  for (const next of ["individual", "party"]) {
     await kind.selectOption(next);
     await list.click();
-    await expect(view.getByRole("alert")).toHaveCount(0);
+    await expect(view.getByRole("alert")).toContainText(
+      "操作できませんでした。編集中の内容は保持しています。",
+    );
     await expect(
       view.locator("output").filter({ hasText: "操作できませんでした。" }),
-    ).toBeVisible();
+    ).toHaveCount(0);
   }
 });
+
+for (const [label, width, height] of [
+  ["広幅", 1440, 1000],
+  ["狭幅", 390, 844],
+] as const) {
+  test(`パーティの登録・編集は${label}で保存失敗後も入力を保持し、再試行できる`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height });
+    const partyId = "10000000-0000-4000-8000-000000000081";
+    const existingMemberId = "10000000-0000-4000-8000-000000000082";
+    const newMemberId = "10000000-0000-4000-8000-000000000083";
+    const secondMemberId = "10000000-0000-4000-8000-000000000084";
+    const editedMemberId = "10000000-0000-4000-8000-000000000085";
+    const longPrefix = "長いパーティ名".repeat(14);
+    const existingName = `${longPrefix}甲`;
+    const newName = `${longPrefix}新`;
+    const editedName = `${longPrefix}編`;
+    const keptName = `${longPrefix}保持`;
+    const existingParty = {
+      schemaVersion: 1,
+      revision: 0,
+      id: partyId,
+      kind: "party",
+      name: existingName,
+      rulesetId: "unknownexistingrule",
+      dataVersion: "m04-synthetic",
+      engineVersion: "m02-v2",
+      slots: [existingMemberId, null, null, null, null, null],
+    };
+    let item = { resourceId: partyId, revision: 0, payload: existingParty };
+    const created: Record<string, unknown>[] = [];
+    const edits: {
+      baseRevision: number;
+      payload: typeof existingParty;
+    }[] = [];
+    await mockOwner(page, `m04-party-save-${width}`);
+    await page.route("**/api/catalog**", (route) =>
+      route.fulfill({ json: abilityCatalog() }),
+    );
+    await page.route("**/api/resources?*", (route) => {
+      const url = new URL(route.request().url());
+      expect(url.searchParams.get("kind")).toBe("party");
+      return route.fulfill({ json: { items: [item], nextCursor: null } });
+    });
+    await page.route(`**/api/resources/${partyId}`, (route) =>
+      route.fulfill({ json: item }),
+    );
+    await page.route("**/api/resources", (route) => {
+      const payload = route.request().postDataJSON() as Record<string, unknown>;
+      created.push(payload);
+      return route.fulfill({
+        status: 201,
+        json: { resourceId: payload.id, revision: 0 },
+      });
+    });
+    await page.route("**/api/resources/*/lease", (route) =>
+      route.fulfill({
+        json: { token: "10000000-0000-4000-8000-000000000086" },
+      }),
+    );
+    await page.route("**/api/sync", (route) => {
+      const edit = route.request().postDataJSON() as (typeof edits)[number];
+      edits.push(edit);
+      expect(edit.baseRevision).toBe(item.revision);
+      const revision = item.revision + 1;
+      item = {
+        resourceId: partyId,
+        revision,
+        payload: { ...edit.payload, revision },
+      };
+      return route.fulfill({ json: { resourceId: partyId, revision } });
+    });
+    await page.goto("/");
+    await switchWorkspace(page, "個体・パーティ管理");
+    const view = page.getByRole("region", {
+      name: "個体・ボックス・パーティ管理",
+      exact: true,
+    });
+    await view
+      .getByRole("combobox", { name: "種類", exact: true })
+      .selectOption("party");
+    const list = view.getByRole("button", {
+      name: "一覧を取得",
+      exact: true,
+    });
+    const save = view.getByRole("button", {
+      name: "端末に保存して同期",
+      exact: true,
+    });
+
+    await view.getByRole("button", { name: "新規作成", exact: true }).click();
+    const setFailure = await installLocalWriteFailure(page);
+    await choose(page, "ルール", "synthetic", "名称不明");
+    const rule = view.getByRole("combobox", { name: "ルール", exact: true });
+    await expect(rule).toHaveValue("synthetic");
+    await enabledField(page, "名前").fill(newName);
+    await enabledField(page, "枠1 個体ID（空欄で空枠）").fill(newMemberId);
+    await enabledField(page, "枠2 個体ID（空欄で空枠）").fill(secondMemberId);
+    await enabledField(page, "枠1 個体ID（空欄で空枠）").fill("not-a-uuid");
+    await save.click();
+    await expect(view.getByRole("alert")).toContainText(
+      "編集中の内容は保持しています",
+    );
+    expect(created).toHaveLength(0);
+    await expectInputValues(page, {
+      名前: newName,
+      ルール: "synthetic",
+      "枠1 個体ID（空欄で空枠）": "not-a-uuid",
+      "枠2 個体ID（空欄で空枠）": secondMemberId,
+    });
+    await enabledField(page, "枠1 個体ID（空欄で空枠）").fill(newMemberId);
+    await expectFits(page, view, width);
+
+    await setFailure(true);
+    await save.click();
+    await expect(view.getByRole("alert")).toContainText(
+      "編集中の内容は保持しています",
+    );
+    expect(created).toHaveLength(0);
+    await expectInputValues(page, {
+      名前: newName,
+      ルール: "synthetic",
+      "枠1 個体ID（空欄で空枠）": newMemberId,
+      "枠2 個体ID（空欄で空枠）": secondMemberId,
+    });
+    await expectFits(page, view, width);
+
+    await setFailure(false);
+    await save.click();
+    await expect.poll(() => created.length).toBe(1);
+    expect(created[0]).toMatchObject({
+      kind: "party",
+      name: newName,
+      rulesetId: "synthetic",
+      slots: [newMemberId, secondMemberId, null, null, null, null],
+    });
+    await expect(view.getByRole("alert")).toHaveCount(0);
+    await expect(
+      view.locator("output").filter({ hasText: "端末に保存しました" }),
+    ).toBeVisible();
+
+    await list.click();
+    const listedName = view.getByText(existingName);
+    await expect(listedName).toBeVisible();
+    await expect(listedName).toHaveCSS("overflow-wrap", "anywhere");
+    await expectFits(page, view, width);
+    await view.getByRole("button", { name: "編集", exact: true }).click();
+    await expect(rule).toHaveValue("unknownexistingrule");
+    await expect(rule.locator("option:checked")).toHaveText(
+      "名称不明（選択対象外）",
+    );
+    await expect(
+      view.locator("p").filter({ hasText: "ルール:" }),
+    ).toContainText("ルール: 名称不明（選択対象外）");
+    await enabledField(page, "名前").fill("   ");
+    await save.click();
+    await expect(view.getByRole("alert")).toContainText(
+      "編集中の内容は保持しています",
+    );
+    expect(edits).toHaveLength(0);
+    await expectInputValues(page, {
+      名前: "   ",
+      ルール: "unknownexistingrule",
+      "枠1 個体ID（空欄で空枠）": existingMemberId,
+    });
+    await enabledField(page, "名前").fill(keptName);
+    await save.click();
+    await expect.poll(() => edits.length).toBe(1);
+    expect(edits[0]).toMatchObject({
+      baseRevision: 0,
+      payload: {
+        id: partyId,
+        name: keptName,
+        rulesetId: "unknownexistingrule",
+        slots: [existingMemberId, null, null, null, null, null],
+      },
+    });
+    await expect(view.getByRole("alert")).toHaveCount(0);
+    await expect(
+      view.locator("output").filter({ hasText: "端末に保存しました" }),
+    ).toBeVisible();
+
+    await list.click();
+    await expect(view.getByText(keptName)).toBeVisible();
+    await view.getByRole("button", { name: "編集", exact: true }).click();
+    await expectInputValues(page, {
+      名前: keptName,
+      ルール: "unknownexistingrule",
+      "枠1 個体ID（空欄で空枠）": existingMemberId,
+    });
+    await choose(page, "ルール", "synthetic", "名称不明");
+    await expect(rule).toHaveValue("synthetic");
+    await expect(rule.locator("option:checked")).toHaveText("名称不明");
+    await expect(
+      view.locator("p").filter({ hasText: "ルール:" }),
+    ).toContainText("ルール: 名称不明 / データ版:");
+    await enabledField(page, "名前").fill(editedName);
+    await enabledField(page, "枠1 個体ID（空欄で空枠）").fill(editedMemberId);
+    await enabledField(page, "枠2 個体ID（空欄で空枠）").fill(secondMemberId);
+    await expectFits(page, view, width);
+
+    await setFailure(true);
+    await save.click();
+    await expect(view.getByRole("alert")).toContainText(
+      "編集中の内容は保持しています",
+    );
+    expect(edits).toHaveLength(1);
+    await page.screenshot({
+      path: test
+        .info()
+        .outputPath(`task-71-${label === "広幅" ? "wide" : "narrow"}.png`),
+      fullPage: true,
+    });
+    await expectInputValues(page, {
+      名前: editedName,
+      ルール: "synthetic",
+      "枠1 個体ID（空欄で空枠）": editedMemberId,
+      "枠2 個体ID（空欄で空枠）": secondMemberId,
+    });
+    await expectFits(page, view, width);
+
+    await setFailure(false);
+    await save.click();
+    await expect.poll(() => edits.length).toBe(2);
+    expect(edits[1]).toMatchObject({
+      baseRevision: 1,
+      payload: {
+        id: partyId,
+        name: editedName,
+        rulesetId: "synthetic",
+        slots: [editedMemberId, secondMemberId, null, null, null, null],
+      },
+    });
+    await expect(view.getByRole("alert")).toHaveCount(0);
+    await expect(
+      view.locator("output").filter({ hasText: "端末に保存しました" }),
+    ).toBeVisible();
+
+    await list.click();
+    await expect(view.getByText(editedName)).toBeVisible();
+    await view.getByRole("button", { name: "編集", exact: true }).click();
+    await expectInputValues(page, {
+      名前: editedName,
+      ルール: "synthetic",
+      "枠1 個体ID（空欄で空枠）": editedMemberId,
+      "枠2 個体ID（空欄で空枠）": secondMemberId,
+    });
+  });
+}
 
 test("一覧取得後に更新された個体は保存せず、再取得後だけ所属を変更する", async ({
   page,
@@ -776,7 +1074,7 @@ test("一覧取得後に更新された個体は保存せず、再取得後だ�
     });
 });
 
-test("パーティの合法性と開始時コピーを確認し、編集・参照失敗では古いコピーを隠す", async ({
+test("パーティのカタログ取得失敗では入力を保持し、再試行後に合法性と開始時コピーを確認する", async ({
   page,
 }) => {
   const individual = {
@@ -802,13 +1100,16 @@ test("パーティの合法性と開始時コピーを確認し、編集・参�
     name: "構築",
     id: "10000000-0000-4000-8000-000000000003",
     dataVersion: catalog.dataVersion,
-    rulesetId: "synthetic",
+    rulesetId: "unknownexistingrule",
     engineVersion: "m02-v2",
     slots: [individual.id, null, null, null, null, null],
   };
   await mockOwner(page, "m04-review-ui");
+  let catalogAvailable = false;
   await page.route("**/api/catalog**", (route) =>
-    route.fulfill({ json: catalog }),
+    catalogAvailable
+      ? route.fulfill({ json: catalog })
+      : route.fulfill({ status: 503, json: {} }),
   );
   await page.route("**/api/resources?*", (route) =>
     route.fulfill({
@@ -839,6 +1140,19 @@ test("パーティの合法性と開始時コピーを確認し、編集・参�
     .selectOption("party");
   await view.getByRole("button", { name: "一覧を取得" }).click();
   await view.getByRole("button", { name: "編集", exact: true }).click();
+  await expect(view.getByRole("alert")).toContainText("保持しています");
+  await expect(enabledField(page, "ルール")).toHaveValue("unknownexistingrule");
+  catalogAvailable = true;
+  await view
+    .getByRole("button", { name: "カタログ取得を再試行", exact: true })
+    .click();
+  const rule = view.getByRole("combobox", { name: "ルール", exact: true });
+  await expect(rule).toHaveValue("unknownexistingrule");
+  await expect(rule.locator("option:checked")).toHaveText(
+    "名称不明（選択対象外）",
+  );
+  await expect(view).not.toContainText("unknownexistingrule");
+  await rule.selectOption("synthetic");
   await expect(view.getByLabel("ルールを検索", { exact: true })).toBeVisible();
   await view
     .getByLabel("ルールを検索", { exact: true })
@@ -1355,25 +1669,7 @@ for (const [label, width, height] of [
     await page.setViewportSize({ width, height });
     const view = await openIndividual(page, state);
     await view.getByRole("button", { name: "新規作成", exact: true }).click();
-    await page.evaluate(() => {
-      const original = IDBDatabase.prototype.transaction;
-      IDBDatabase.prototype.transaction = function (
-        this: IDBDatabase,
-        storeNames: string | string[],
-        mode?: IDBTransactionMode,
-      ) {
-        if (
-          mode === "readwrite" &&
-          sessionStorage.getItem("task65-fail-local-writes")
-        )
-          throw new DOMException("Quota exceeded", "QuotaExceededError");
-        return original.call(this, storeNames, mode);
-      } as typeof IDBDatabase.prototype.transaction;
-    });
-    const setFailure = (failed: boolean) =>
-      page.evaluate((failed) => {
-        sessionStorage.setItem("task65-fail-local-writes", failed ? "1" : "");
-      }, failed);
+    const setFailure = await installLocalWriteFailure(page);
     await choose(page, "種族・フォルム", "試験甲");
     await choose(page, "特性", "粗皮", "試験粗皮");
     const hp = enabledField(page, "HP 配分");
@@ -1384,17 +1680,7 @@ for (const [label, width, height] of [
     });
     await hp.fill("4");
     await memo.fill(longMemo);
-    const expectFits = async () => {
-      expect(
-        await page.evaluate(() => document.documentElement.scrollWidth),
-      ).toBeLessThanOrEqual(width);
-      expect(
-        await view.evaluate(
-          (element) => element.scrollWidth - element.clientWidth,
-        ),
-      ).toBeLessThanOrEqual(0);
-    };
-    await expectFits();
+    await expectFits(page, view, width);
     await page.screenshot({
       path: test
         .info()
@@ -1413,7 +1699,7 @@ for (const [label, width, height] of [
       "HP 配分": "4",
       メモ: longMemo,
     });
-    await expectFits();
+    await expectFits(page, view, width);
     await page.screenshot({
       path: test
         .info()
@@ -1460,7 +1746,7 @@ for (const [label, width, height] of [
       "HP 配分": "7",
       メモ: `${longMemo}A`,
     });
-    await expectFits();
+    await expectFits(page, view, width);
     await page.screenshot({
       path: test
         .info()
