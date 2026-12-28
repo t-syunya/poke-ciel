@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import { validatePokemon } from "../../../packages/battle-engine/src/stats";
 import {
   individualSchema,
   partySchema,
@@ -75,6 +76,43 @@ it("版固定のM01検査で合法・未知ルール・非合法技・配分総�
     expect(result).toMatchObject({ legality: { status: "illegal" } });
   }
   expect(individual).toEqual(original);
+});
+
+it("ルール未指定の個体は形式と配分を必須にし、空ルールをunrestrictedにする", async () => {
+  const api = session();
+  expect(
+    await reviewCollection(api, individual, { ...selection, rulesetId: "" }),
+  ).toMatchObject({
+    status: "reviewed",
+    legality: { status: "unrestricted" },
+  });
+  expect(
+    validatePokemon(fixture.master, "", { ...individual.build, level: 0 }),
+  ).toMatchObject({ status: "illegal" });
+  expect(
+    await reviewCollection(
+      api,
+      {
+        ...individual,
+        build: { ...individual.build, statPoints: null },
+      },
+      { ...selection, rulesetId: "" },
+    ),
+  ).toMatchObject({ legality: { status: "illegal" } });
+});
+
+it("ルール未選択のパーティはunrestrictedでも開始時コピーを作らない", async () => {
+  const api = session();
+  const result = await reviewCollection(
+    api,
+    { ...party, rulesetId: "未選択" },
+    selection,
+  );
+  expect(result).toMatchObject({
+    status: "rejected",
+    legality: { status: "unrestricted" },
+  });
+  expect(result).not.toHaveProperty("snapshot");
 });
 
 it("単体検査にチーム人数制約を適用せず、保存版利用を表示用に伝える", async () => {

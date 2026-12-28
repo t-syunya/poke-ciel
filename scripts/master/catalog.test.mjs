@@ -613,6 +613,48 @@ test("team validation rejects sparse arrays and non-array inputs", () => {
   }
 });
 
+test("unrestricted rules require valid builds and stat points only", () => {
+  const master = make();
+  const unconstrained = {
+    ...build("unknown"),
+    level: 1,
+    itemId: "missing",
+    abilityId: "missing",
+    moves: ["first", "first"],
+    statPoints: { hp: 32, atk: 32, def: 3, spa: 0, spd: 0, spe: 0 },
+  };
+  for (const rulesetId of ["", "未選択"]) {
+    assert.deepEqual(checkTeam(master, rulesetId, [unconstrained]), {
+      status: "unrestricted",
+      reasons: [],
+    });
+    assert.deepEqual(checkTeam(master, rulesetId, []), {
+      status: "unrestricted",
+      reasons: [],
+    });
+    assert.deepEqual(
+      checkTeam(master, rulesetId, [{ ...build(), statPoints: null }]),
+      { status: "illegal", reasons: ["Stat points"] },
+    );
+    assert.deepEqual(checkTeam(master, rulesetId, [{ ...build(), level: 0 }]), {
+      status: "illegal",
+      reasons: ["Invalid domain build"],
+    });
+    assert.deepEqual(checkTeam(master, rulesetId, null), {
+      status: "illegal",
+      reasons: ["Invalid domain build"],
+    });
+  }
+  assert.deepEqual(checkTeam(master, "unknown", [build()]), {
+    status: "unsupported",
+    reasons: ["Unknown or unsupported ruleset"],
+  });
+  assert.equal(
+    checkTeam(master, "synthetic", [unconstrained]).status,
+    "illegal",
+  );
+});
+
 test("individual UUID duplicates are case-insensitive without species clause", () => {
   const master = make();
   master.rulesets[0].speciesClause = false;
