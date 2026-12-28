@@ -28,9 +28,12 @@ import {
   moveBattleHistory,
 } from "../../../packages/domain/src/battle-editor";
 import {
+  type InferenceResult,
   type Party,
   partySchema,
+  savedInferenceResult,
   showdownIdSchema,
+  type TemporaryEnvelope,
 } from "../../../packages/domain/src/index";
 import type {
   ConflictComparison,
@@ -40,7 +43,8 @@ import { BattleCalculation, type BattleCatalog } from "./BattleCalculation";
 import { BattleColumns } from "./BattleColumns";
 import {
   BattlefieldPreview,
-  OpponentMock,
+  OpponentInference,
+  type OpponentInferenceState,
   PokemonFrame,
   pokemonName,
 } from "./BattlePresentation";
@@ -71,6 +75,7 @@ import {
   weatherLabel,
   weatherLabels,
 } from "./freeCalculationPresentation";
+import { TemporaryView } from "./temporaryView";
 
 const battleStatusLabels: Record<Battle["status"], string> = {
   preparing: "選出中",
@@ -575,7 +580,7 @@ function BattleRegionNavigation({
   const regions = [
     ["own", "自分のパーティ"],
     ["center", "対面・HP・技比較"],
-    ["mock", "推定（モック）"],
+    ["mock", "推定"],
     ["known", "相手の判明情報"],
   ] as const;
   const ordered =
@@ -593,6 +598,64 @@ function BattleRegionNavigation({
   );
 }
 
+function currentOpponent(battle: Battle) {
+  const activeId = battle.latest?.activeSlots.opponent[0];
+  const active = activeId
+    ? battle.opponent.find((member) => member?.id === activeId)
+    : undefined;
+  return (
+    active ??
+    battle.opponent.find((member): member is BattleMember => member !== null) ??
+    null
+  );
+}
+
+function opponentIdentity(battle: Battle) {
+  return battle.opponent
+    .flatMap((member) => (member ? [`${member.id}:${member.speciesId}`] : []))
+    .join(",");
+}
+
+function inferenceResultMatchesBattle(
+  result: InferenceResult,
+  versions: Battle["versions"],
+  opponents: string,
+) {
+  const targetSpecies = opponents
+    .split(",")
+    .map((entry) => entry.split(":"))
+    .find(([id]) => id === result.targetPokemonId)?.[1];
+  return (
+    !!targetSpecies &&
+    result.versions.rulesetId === versions.rulesetId &&
+    result.versions.dataVersion === versions.dataVersion &&
+    result.versions.engineVersion === versions.engineVersion &&
+    result.candidates.every(
+      (candidate) => candidate.build.speciesId === targetSpecies,
+    )
+  );
+}
+
+function battleInferenceResult(
+  envelope: TemporaryEnvelope,
+  versions: Battle["versions"],
+  opponents: string,
+): InferenceResult | null {
+  const payload = envelope.payload;
+  if (!payload) return null;
+  let result: InferenceResult | null = null;
+  if ("eventId" in payload) {
+    result = payload.savedInference
+      ? savedInferenceResult(payload.savedInference)
+      : null;
+  } else if ("targetPokemonId" in payload) {
+    result = payload;
+  }
+  return result && inferenceResultMatchesBattle(result, versions, opponents)
+    ? result
+    : null;
+}
+
 export function BattleEditorView({
   editor,
   change,
@@ -601,6 +664,8 @@ export function BattleEditorView({
   master,
   dispatch,
   reopenVersion,
+  inference,
+  onInferenceRetry,
 }: {
   editor: BattleEditor;
   change: (editor: BattleEditor) => void;
@@ -609,8 +674,27 @@ export function BattleEditorView({
   facts?: { moves: NamedEntry[]; abilities: NamedEntry[]; items: NamedEntry[] };
   master?: BattleCatalog;
   reopenVersion?: number;
+  inference?: OpponentInferenceState;
+  onInferenceRetry?: () => void;
 }) {
   const battle = editor.battle;
+  const displayedInference =
+    inference?.result &&
+    (battle.status !== "active" ||
+      !inferenceResultMatchesBattle(
+        inference.result,
+        battle.versions,
+        opponentIdentity(battle),
+      ))
+      ? { ...inference, result: null }
+      : inference;
+  const inferenceOpponent =
+    displayedInference?.result === null ||
+    displayedInference?.result === undefined
+      ? currentOpponent(battle)
+      : (battle.opponent.find(
+          (member) => member?.id === displayedInference.result?.targetPokemonId,
+        ) ?? null);
   const workspaceId = useId();
   const [selectionCalculationsOpen, setSelectionCalculationsOpen] =
     useState(false);
@@ -1075,7 +1159,14 @@ export function BattleEditorView({
                 />
               )}
             </section>
-            <OpponentMock id={`${workspaceId}-mock`} />
+            <OpponentInference
+              id={`${workspaceId}-mock`}
+              {...(displayedInference ? { inference: displayedInference } : {})}
+              opponent={inferenceOpponent}
+              species={species}
+              {...(facts ? { facts } : {})}
+              {...(onInferenceRetry ? { onRetry: onInferenceRetry } : {})}
+            />
             {knownSection}
           </BattleColumns>
           <fieldset hidden={battle.status !== "active"}>
@@ -1208,11 +1299,13 @@ export function BattleWorkspace({
   owner,
   onEditing,
   onBattleState,
+  visible = true,
 }: {
   session: SyncSession;
   owner: string;
   onEditing: (value: boolean) => void;
   onBattleState: (id: string, active: boolean) => void;
+  visible?: boolean;
 }) {
   const [db, setDb] = useState<BattleLocal | null>(null);
   const [saved, setSaved] = useState<LocalBattle | null>(null);
@@ -1258,6 +1351,12 @@ export function BattleWorkspace({
   );
   const [viewVersion, setViewVersion] = useState(0);
   const [reopenVersion, setReopenVersion] = useState(0);
+  const [inference, setInference] = useState<OpponentInferenceState>({
+    status: "idle",
+    result: null,
+  });
+  const [inferenceAttempt, setInferenceAttempt] = useState(0);
+  const inferenceGeneration = useRef(0);
   useEffect(() => {
     let active = true;
     let opened: BattleLocal | null = null;
@@ -1331,6 +1430,160 @@ export function BattleWorkspace({
       clearInterval(timer);
     };
   }, [saved, session, db]);
+  const activeInferenceBattle =
+    visible &&
+    saved &&
+    !saved.recoveredAs &&
+    displayedEditor.current?.battle.status === "active"
+      ? displayedEditor.current.battle
+      : null;
+  const inferenceBattleId = activeInferenceBattle?.id;
+  const inferenceRulesetId = activeInferenceBattle?.versions.rulesetId;
+  const inferenceDataVersion = activeInferenceBattle?.versions.dataVersion;
+  const inferenceEngineVersion = activeInferenceBattle?.versions.engineVersion;
+  const inferenceOpponents = activeInferenceBattle
+    ? opponentIdentity(activeInferenceBattle)
+    : "";
+  useEffect(() => {
+    const generation = `${reopenVersion}:${inferenceAttempt}:${++inferenceGeneration.current}`;
+    const current = () =>
+      `${reopenVersion}:${inferenceAttempt}:${inferenceGeneration.current}`;
+    if (
+      !inferenceBattleId ||
+      !inferenceRulesetId ||
+      !inferenceDataVersion ||
+      !inferenceEngineVersion
+    ) {
+      setInference({ status: "idle", result: null });
+      return;
+    }
+    const battleId = inferenceBattleId;
+    const versions = {
+      rulesetId: inferenceRulesetId,
+      dataVersion: inferenceDataVersion,
+      engineVersion: inferenceEngineVersion,
+    };
+    let active = true;
+    let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+    const clearExpiry = () => {
+      if (expiryTimer !== undefined) clearTimeout(expiryTimer);
+      expiryTimer = undefined;
+    };
+    const view = new TemporaryView(
+      (id) => session.loadTemporary(id),
+      (state) => {
+        if (!active || generation !== current()) return;
+        clearExpiry();
+        if (state.status === "ready" && state.envelope) {
+          const result = battleInferenceResult(
+            state.envelope,
+            versions,
+            inferenceOpponents,
+          );
+          setInference({ status: "ready", result, battleId });
+          if (result) {
+            const waitForExpiry = () => {
+              const remaining = Date.parse(result.expiresAt) - Date.now();
+              if (remaining <= 0) view.check();
+              else
+                expiryTimer = setTimeout(
+                  waitForExpiry,
+                  Math.min(remaining, 2 ** 31 - 1),
+                );
+            };
+            waitForExpiry();
+          }
+          return;
+        }
+        setInference({
+          status: state.status === "loading" ? "loading" : "unavailable",
+          result: null,
+          battleId,
+        });
+      },
+    );
+    const host = typeof window === "undefined" ? undefined : window;
+    const page = typeof document === "undefined" ? undefined : document;
+    const allowed = () =>
+      (typeof navigator === "undefined" || navigator.onLine !== false) &&
+      !page?.hidden;
+    let displayGeneration = 0;
+    let verifying: number | null = null;
+    const hide = () => {
+      displayGeneration++;
+      view.hide();
+    };
+    const refresh = () => {
+      displayGeneration++;
+      if (allowed()) void view.open(battleId);
+      else view.hide();
+    };
+    const verify = async () => {
+      if (verifying === displayGeneration) return;
+      const displayAtStart = displayGeneration;
+      verifying = displayAtStart;
+      try {
+        await view.verify();
+      } finally {
+        if (verifying === displayAtStart) verifying = null;
+      }
+    };
+    setInference({
+      status: "loading",
+      result: null,
+      battleId,
+    });
+    refresh();
+    const expiry = setInterval(() => {
+      if (allowed()) view.check();
+      else hide();
+    }, 250);
+    const authority = setInterval(() => {
+      if (allowed()) void verify();
+      else hide();
+    }, 5000);
+    host?.addEventListener("offline", hide);
+    host?.addEventListener("pagehide", hide);
+    host?.addEventListener("online", refresh);
+    host?.addEventListener("pageshow", refresh);
+    page?.addEventListener("visibilitychange", refresh);
+    return () => {
+      active = false;
+      clearExpiry();
+      view.hide();
+      clearInterval(expiry);
+      clearInterval(authority);
+      host?.removeEventListener("offline", hide);
+      host?.removeEventListener("pagehide", hide);
+      host?.removeEventListener("online", refresh);
+      host?.removeEventListener("pageshow", refresh);
+      page?.removeEventListener("visibilitychange", refresh);
+      if (generation === current()) inferenceGeneration.current++;
+    };
+  }, [
+    inferenceBattleId,
+    inferenceRulesetId,
+    inferenceDataVersion,
+    inferenceEngineVersion,
+    inferenceOpponents,
+    inferenceAttempt,
+    reopenVersion,
+    session,
+  ]);
+  const retryInference = () => {
+    if (!inferenceBattleId) return;
+    setInference({
+      status: "loading",
+      result: null,
+      battleId: inferenceBattleId,
+    });
+    setInferenceAttempt((value) => value + 1);
+  };
+  const displayedInference: OpponentInferenceState = inferenceBattleId
+    ? inference.battleId === inferenceBattleId
+      ? inference
+      : { status: "loading", result: null, battleId: inferenceBattleId }
+    : { status: "idle", result: null };
   async function perform(
     action: (active: () => boolean) => Promise<void>,
     failureMessage = "操作・保存に失敗しました。未保存の入力は画面に保持しています。ID・合法性・接続・別タブとの競合を確認してください。",
@@ -1996,6 +2249,8 @@ export function BattleWorkspace({
             species={species}
             {...(master ? { master } : {})}
             {...(facts ? { facts } : {})}
+            inference={displayedInference}
+            onInferenceRetry={retryInference}
             change={(editor) => dispatchEdit(() => editor)}
             dispatch={dispatchEdit}
           />

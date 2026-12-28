@@ -1,5 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { exportHistoryCsv } from "../../../packages/history/src/export-csv.ts";
+import { exportHistoryJson } from "../../../packages/history/src/export-json.ts";
+import {
+  HISTORY_JSON_MAX_BYTES,
+  parseHistoryJson,
+} from "../../../packages/history/src/import-json.ts";
 import type { HistoryFilter } from "../../../packages/history/src/search.ts";
 import type { SyncSession } from "../../../packages/sync/src/session.mjs";
 import { HistoryAnalysis } from "./HistoryAnalysis";
@@ -42,23 +47,11 @@ export function validPeriod({ from, to }: HistoryFilter) {
   return (from ? instant(from) : -Infinity) <= (to ? instant(to) : Infinity);
 }
 
-function downloadHistoryCsv(rows: History, filter: HistoryFilter) {
-  const url = URL.createObjectURL(
-    new Blob(
-      [
-        exportHistoryCsv(
-          rows as Parameters<typeof exportHistoryCsv>[0],
-          filter,
-        ),
-      ],
-      {
-        type: "text/csv;charset=utf-8",
-      },
-    ),
-  );
+function downloadHistory(filename: string, type: string, content: string) {
+  const url = URL.createObjectURL(new Blob([content], { type }));
   const link = document.createElement("a");
   link.href = url;
-  link.download = "battle-history.csv";
+  link.download = filename;
   try {
     link.click();
   } finally {
@@ -76,6 +69,10 @@ export function BattleHistory({
   const [filter, setFilter] = useState<HistoryFilter | null>({});
   const [rows, setRows] = useState<History | "failed" | null>(null);
   const [comparison, setComparison] = useState<History[number] | null>(null);
+  const [importPreview, setImportPreview] = useState<
+    number | "failed" | "too-large" | "unreadable" | null
+  >(null);
+  const importRequest = useRef(0);
   useEffect(() => {
     let request: AbortController | undefined;
     function search() {
@@ -104,6 +101,31 @@ export function BattleHistory({
   const onAuthenticationLost = useCallback(() => {
     if (session.generation === generation) session.hide();
   }, [session, generation]);
+  async function previewHistoryJson(file: File | undefined) {
+    const request = ++importRequest.current;
+    setImportPreview(null);
+    if (!file) return;
+    if (file.size > HISTORY_JSON_MAX_BYTES) {
+      setImportPreview("too-large");
+      return;
+    }
+    let bytes: ArrayBuffer;
+    try {
+      bytes = await file.arrayBuffer();
+    } catch {
+      if (request === importRequest.current) setImportPreview("unreadable");
+      return;
+    }
+    try {
+      const parsed = parseHistoryJson(
+        new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+      );
+      if (request === importRequest.current)
+        setImportPreview(parsed.battles.length);
+    } catch {
+      if (request === importRequest.current) setImportPreview("failed");
+    }
+  }
 
   return (
     <>
@@ -145,12 +167,37 @@ export function BattleHistory({
         <>
           {results(rows, setComparison, onAuthenticationLost)}
           {rows !== null && rows !== "failed" && (
-            <button
-              type="button"
-              onClick={() => downloadHistoryCsv(rows, filter)}
-            >
-              CSVをダウンロード
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() =>
+                  downloadHistory(
+                    "battle-history.csv",
+                    "text/csv;charset=utf-8",
+                    exportHistoryCsv(
+                      rows as Parameters<typeof exportHistoryCsv>[0],
+                      filter,
+                    ),
+                  )
+                }
+              >
+                CSVをダウンロード
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  downloadHistory(
+                    "battle-history.json",
+                    "application/json;charset=utf-8",
+                    exportHistoryJson(
+                      rows as Parameters<typeof exportHistoryJson>[0],
+                    ),
+                  )
+                }
+              >
+                JSONをダウンロード
+              </button>
+            </>
           )}
           {comparison && (
             <HistoryCalculation
@@ -166,6 +213,48 @@ export function BattleHistory({
           開始日時の形式・時差・範囲と上下限の順序を確認してください。
         </p>
       )}
+      <section aria-label="履歴JSONの取込プレビュー">
+        <h3>履歴JSONの取込プレビュー</h3>
+        <label>
+          履歴JSONファイル
+          <input
+            accept=".json,application/json"
+            type="file"
+            onChange={(event) => {
+              const file = event.currentTarget.files?.[0];
+              event.currentTarget.value = "";
+              void previewHistoryJson(file);
+            }}
+          />
+        </label>
+        {importPreview === "failed" ? (
+          <p role="alert">
+            履歴JSONを読み込めません。形式・版・項目を確認してください。
+          </p>
+        ) : importPreview === "unreadable" ? (
+          <p role="alert">
+            履歴JSONファイルを読み込めません。ファイルの状態を確認して再選択してください。
+          </p>
+        ) : importPreview === "too-large" ? (
+          <p role="alert">
+            履歴JSONが大きすぎます（上限: {HISTORY_JSON_MAX_BYTES}
+            バイト）。検索条件を絞って出力し直してください。
+          </p>
+        ) : importPreview !== null ? (
+          <output>取込候補: {importPreview}件</output>
+        ) : null}
+        {importPreview !== null && (
+          <button
+            type="button"
+            onClick={() => {
+              importRequest.current++;
+              setImportPreview(null);
+            }}
+          >
+            取消
+          </button>
+        )}
+      </section>
     </>
   );
 }
