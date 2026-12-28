@@ -999,6 +999,8 @@ export function BattleEditorView({
       <style>{`
         [data-phase="preparing"] .battle-layout-controls,
         [data-phase="preparing"] .battle-mock { display: none; }
+        [data-phase="preparing"] .battle-side-column { display: contents; }
+        [data-phase="preparing"] .battle-virtual { grid-column: 1 / -1; grid-row: 3; }
         [data-phase="preparing"] .battle-columns { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
         [data-phase="preparing"] .battle-known { grid-column: 2; grid-row: 1; }
         [data-phase="preparing"] .battle-center { grid-column: 1 / -1; grid-row: 2; }
@@ -1008,6 +1010,7 @@ export function BattleEditorView({
           [data-phase="preparing"] .battle-columns { grid-template-columns: minmax(0, 1fr) !important; }
           [data-phase="preparing"] .battle-known { grid-column: 1; grid-row: 2; }
           [data-phase="preparing"] .battle-center { grid-row: 3; }
+          [data-phase="preparing"] .battle-virtual { grid-row: 4; }
         }
       `}</style>
       <h2>
@@ -1029,7 +1032,9 @@ export function BattleEditorView({
               setSelectionCalculationsOpen(event.currentTarget.open)
             }
           >
-            <summary aria-controls={`${workspaceId}-center`}>
+            <summary
+              aria-controls={`${workspaceId}-center ${workspaceId}-virtual`}
+            >
               選出中の計算を表示
             </summary>
             <p>パーティ入力の下で、実際と仮想を区別して比較できます。</p>
@@ -1083,7 +1088,7 @@ export function BattleEditorView({
                 battle.status === "preparing" && !selectionCalculationsOpen
               }
               className="battle-center"
-              aria-label="実際と仮想の手動状態"
+              aria-label="実際の場・計算・手動状態"
             >
               <h3>場・HP・技とダメージ</h3>
               <BattlefieldPreview
@@ -1126,47 +1131,61 @@ export function BattleEditorView({
                   }
                 />
               )}
-              <h3 className="battle-virtual-heading">仮想</h3>
-              <p>仮想の変更は実際の状態・判明情報へ反映されません。</p>
-              <button
-                type="button"
-                onClick={() =>
-                  apply((editor) =>
-                    compareBattleState(editor, editor.battle.latest),
-                  )
-                }
-              >
-                実際から仮想を作成
-              </button>
-              <button
-                type="button"
-                disabled={!editor.virtual}
-                onClick={() =>
-                  apply((editor) => compareBattleState(editor, null))
-                }
-              >
-                仮想を閉じる
-              </button>
-              {editor.virtual && (
-                <BattleStateFields
-                  state={editor.virtual}
-                  battle={battle}
-                  species={species}
-                  {...(facts ? { facts } : {})}
-                  change={(state) =>
-                    apply((editor) => compareBattleState(editor, state))
-                  }
-                />
-              )}
             </section>
-            <OpponentInference
-              id={`${workspaceId}-mock`}
-              {...(displayedInference ? { inference: displayedInference } : {})}
-              opponent={inferenceOpponent}
-              species={species}
-              {...(facts ? { facts } : {})}
-              {...(onInferenceRetry ? { onRetry: onInferenceRetry } : {})}
-            />
+            <div className="battle-side-column">
+              <OpponentInference
+                id={`${workspaceId}-mock`}
+                {...(displayedInference
+                  ? { inference: displayedInference }
+                  : {})}
+                opponent={inferenceOpponent}
+                species={species}
+                {...(facts ? { facts } : {})}
+                {...(onInferenceRetry ? { onRetry: onInferenceRetry } : {})}
+              />
+              <section
+                id={`${workspaceId}-virtual`}
+                tabIndex={-1}
+                className="battle-virtual"
+                hidden={
+                  battle.status === "preparing" && !selectionCalculationsOpen
+                }
+                aria-label="仮想条件"
+              >
+                <h3>仮想条件</h3>
+                <p>仮想の変更は実際の状態・判明情報へ反映されません。</p>
+                <button
+                  type="button"
+                  onClick={() =>
+                    apply((editor) =>
+                      compareBattleState(editor, editor.battle.latest),
+                    )
+                  }
+                >
+                  実際から仮想を作成
+                </button>
+                <button
+                  type="button"
+                  disabled={!editor.virtual}
+                  onClick={() =>
+                    apply((editor) => compareBattleState(editor, null))
+                  }
+                >
+                  仮想を閉じる
+                </button>
+                {editor.virtual && (
+                  <BattleStateFields
+                    state={editor.virtual}
+                    battle={battle}
+                    species={species}
+                    {...(facts ? { facts } : {})}
+                    change={(state) =>
+                      apply((editor) => compareBattleState(editor, state))
+                    }
+                  />
+                )}
+              </section>
+            </div>
             {knownSection}
           </BattleColumns>
           <fieldset hidden={battle.status !== "active"}>

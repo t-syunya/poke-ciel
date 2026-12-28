@@ -968,20 +968,30 @@ it("選出中の計算を開閉しても入力を保ち、明示開始1回で相
   expect(initialMarkup).not.toContain("/ preparing");
   expect(initialMarkup).toContain("先発: 試験甲");
   expect(initialMarkup.match(/選出順: 1\. 試験甲/g)).toHaveLength(2);
+  expect(initialMarkup).toContain(
+    '<summary aria-controls="state-test-center state-test-virtual">',
+  );
   const details = () =>
     elements(render()).find((element) => element.type === "details");
   const center = () =>
     elements(render()).find(
       (element) => element.props.className === "battle-center",
     );
+  const virtual = () =>
+    elements(render()).find(
+      (element) => element.props.className === "battle-virtual",
+    );
   expect(details()?.props.open).toBe(false);
   expect(center()?.props.hidden).toBe(true);
+  expect(virtual()?.props.hidden).toBe(true);
   details()?.props.onToggle?.({ currentTarget: { open: true } });
   expect(details()?.props.open).toBe(true);
   expect(center()?.props.hidden).toBe(false);
+  expect(virtual()?.props.hidden).toBe(false);
   details()?.props.onToggle?.({ currentTarget: { open: false } });
   expect(details()?.props.open).toBe(false);
   expect(center()?.props.hidden).toBe(true);
+  expect(virtual()?.props.hidden).toBe(true);
   expect(editor).toEqual(before);
   expect(change).not.toHaveBeenCalled();
   button(render(), "対戦開始").props.onClick?.();
@@ -991,6 +1001,7 @@ it("選出中の計算を開閉しても入力を保ち、明示開始1回で相
   expect(editor.battle.own).toEqual(before.battle.own);
   expect(editor.battle).toEqual(activateBattle(before.battle));
   expect(render().props["data-phase"]).toBe("active");
+  expect(virtual()?.props.hidden).toBe(false);
   expect(markup()).toContain("/ 対戦中");
   expect(markup()).not.toContain("/ active");
   expect(center()?.props.hidden).toBe(false);
@@ -1261,10 +1272,28 @@ it("配置と全画像枠を表示し、場のHPを数値とゲージで併記�
     <BattleEditorView editor={editor} change={() => {}} species={[]} />,
   );
   expect(
-    [...html.matchAll(/class="battle-(own|center|mock|known)"/g)].map(
+    [...html.matchAll(/class="battle-(own|center|side-column|known)"/g)].map(
       ([, area]) => area,
     ),
-  ).toEqual(["own", "center", "mock", "known"]);
+  ).toEqual(["own", "center", "side-column", "known"]);
+  expect(
+    [...html.matchAll(/class="battle-(mock|virtual)"/g)].map(
+      ([, area]) => area,
+    ),
+  ).toEqual(["mock", "virtual"]);
+  const centerHtml =
+    html.match(
+      /class="battle-center"[\s\S]*?(?=class="battle-side-column")/,
+    )?.[0] ?? "";
+  const sideHtml =
+    html.match(
+      /class="battle-side-column"[\s\S]*?(?=class="battle-known")/,
+    )?.[0] ?? "";
+  expect(centerHtml).toContain("実際の手動状態");
+  expect(centerHtml).not.toMatch(/battle-(?:mock|virtual)/);
+  expect(sideHtml).toMatch(/class="battle-mock"/);
+  expect(sideHtml).toMatch(/class="battle-virtual"/);
+  expect(html).toContain("仮想条件");
   expect(
     [...html.matchAll(/href="#state-test-(own|center|mock|known)"/g)].map(
       ([, area]) => area,
@@ -1483,20 +1512,29 @@ it("1051px以上は3列、651〜1050pxは2列、650px以下は1列へ折り返�
   );
   expect(html).toContain(".battle-own { grid-column: 1; grid-row: 1; }");
   expect(html).toContain(".battle-center { grid-column: 2; grid-row: 1; }");
-  expect(html).toContain(".battle-mock { grid-column: 3; grid-row: 1; }");
+  expect(html).toContain(
+    ".battle-side-column { display: grid; gap: 1rem; min-width: 0; }",
+  );
+  expect(html).toContain(
+    ".battle-side-column { grid-column: 3; grid-row: 1; }",
+  );
   expect(html).toContain(".battle-known { grid-column: 1 / 3; grid-row: 2;");
   expect(html).toContain("@media (max-width: 1050px)");
   expect(html).toContain(
     ".battle-columns { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }",
   );
-  expect(html).toContain(".battle-mock { grid-column: 1 / 3; grid-row: 2; }");
+  expect(html).toContain(
+    ".battle-side-column { grid-column: 1 / 3; grid-row: 2; }",
+  );
   expect(html).toContain(".battle-known { grid-column: 1 / 3; grid-row: 3; }");
   expect(html).toContain("@media (max-width: 650px)");
   expect(html).toContain(
     ".battle-columns { grid-template-columns: minmax(0, 1fr) !important; }",
   );
   expect(html).toContain(".battle-center { grid-column: 1; grid-row: 2; }");
-  expect(html).toContain(".battle-mock { grid-column: 1; grid-row: 3; }");
+  expect(html).toContain(
+    ".battle-side-column { grid-column: 1; grid-row: 3; }",
+  );
   expect(html).toContain(".battle-known { grid-column: 1; grid-row: 4; }");
   expect(html).not.toMatch(
     /\.battle-(?:own|center|known|mock)\s*\{[^}]*\border\s*:/,
@@ -1504,6 +1542,15 @@ it("1051px以上は3列、651〜1050pxは2列、650px以下は1列へ折り返�
   expect(html).not.toMatch(/@media[^{]*max-width:\s*1000px/);
   const preparing = renderToStaticMarkup(
     <BattleEditorView editor={initial()} change={() => {}} species={[]} />,
+  );
+  expect(preparing).toContain(
+    '[data-phase="preparing"] .battle-mock { display: none; }',
+  );
+  expect(preparing).toContain(
+    '[data-phase="preparing"] .battle-side-column { display: contents; }',
+  );
+  expect(preparing).toContain(
+    '[data-phase="preparing"] .battle-virtual { grid-column: 1 / -1; grid-row: 3; }',
   );
   expect(preparing).toContain(
     '[data-phase="preparing"] .battle-known { grid-column: 2; grid-row: 1; }',
@@ -1516,6 +1563,9 @@ it("1051px以上は3列、651〜1050pxは2列、650px以下は1列へ折り返�
   );
   expect(preparing).toContain(
     '[data-phase="preparing"] .battle-center { grid-row: 3; }',
+  );
+  expect(preparing).toContain(
+    '[data-phase="preparing"] .battle-virtual { grid-row: 4; }',
   );
 });
 
@@ -4658,8 +4708,41 @@ it("最大HP不明の割合ゲージは0〜100を割合のまま編集し、実�
   }
 });
 
-it("画面の実際編集・仮想編集・Undo/Redoは分離して操作できる", () => {
+it("仮想の天候・壁・HP・候補は実観測と判明情報を変えず、Undo/Redoと独立する", () => {
   let editor = initial();
+  const opponent = editor.battle.opponent[0];
+  if (!opponent) throw new Error("Missing opponent");
+  const known = {
+    ...opponent.revealed,
+    abilityId: showdownIdSchema.parse("pressure"),
+  };
+  editor = {
+    ...editor,
+    battle: activateBattle(revealBattleInfo(editor.battle, known)),
+  };
+  const baseInference = inferenceResultFor(
+    "v",
+    build.speciesId,
+    opponent.id,
+    undefined,
+    0.37,
+  );
+  const inference: OpponentInferenceState = {
+    status: "ready",
+    result: {
+      ...baseInference,
+      candidates: baseInference.candidates.map((candidate) => ({
+        ...candidate,
+        listed: false,
+      })),
+      search: {
+        ...baseInference.search,
+        explored: 4,
+        unexplored: 7,
+        cutoffReason: "candidate-generation",
+      },
+    },
+  };
   const render = () => {
     hooks.cursor = 0;
     return BattleEditorView({
@@ -4667,29 +4750,79 @@ it("画面の実際編集・仮想編集・Undo/Redoは分離して操作でき�
       change: (next) => {
         editor = next;
       },
-      species: [],
+      species: [{ id: build.speciesId, nameJa: "試験甲" }],
+      inference,
     });
   };
-  button(render(), "対戦開始").props.onClick?.();
-  expect(editor.battle.status).toBe("active");
+  const stateFields = (className: string) => {
+    const area = elements(render()).find(
+      (entry) => entry.props.className === className,
+    );
+    const element = elements(area).find(
+      (entry) => entry.type === BattleStateFields,
+    ) as ReactElement<Parameters<typeof BattleStateFields>[0]> | undefined;
+    if (!element) throw new Error(`Missing state fields in ${className}`);
+    return BattleStateFields(element.props);
+  };
+  const change = (className: string, label: string, value: string) =>
+    field(stateFields(className), label).props.onChange?.({
+      target: { value },
+    });
+  const inferenceMarkup = () => {
+    const panel = elements(render()).find(
+      (element) => element.type === OpponentInference,
+    );
+    if (!panel) throw new Error("Missing inference panel");
+    return renderToStaticMarkup(
+      OpponentInference(panel.props as InferencePanelProps),
+    );
+  };
+  const actualBefore = structuredClone(editor.battle);
+  const inferenceBefore = inferenceMarkup();
+  for (const expected of ["37%", "なし（未掲載）", "未探索 7 件"])
+    expect(inferenceBefore).toContain(expected);
+  button(render(), "実際から仮想を作成").props.onClick?.();
+  expect(editor.undo).toEqual([]);
+  change("battle-virtual", "天候", "sun");
+  change("battle-virtual", "リフレクター", "true");
+  change("battle-virtual", "最大HP", "100");
+  change("battle-virtual", "正確HP", "75");
+  const virtualBefore = structuredClone(editor.virtual);
+  expect(virtualBefore).toMatchObject({
+    weather: "sun",
+    screens: { own: { reflect: true } },
+  });
+  expect(virtualBefore?.pokemon[0]).toMatchObject({
+    maxHp: 100,
+    state: { currentHp: { kind: "exact", value: 75 } },
+  });
+  expect(editor.battle).toEqual(actualBefore);
+  expect([
+    field(stateFields("battle-center"), "天候").props.value,
+    field(stateFields("battle-center"), "最大HP").props.value,
+    field(stateFields("battle-center"), "正確HP").props.value,
+    field(stateFields("battle-center"), "リフレクター").props.value,
+  ]).toEqual(["", "", "", "unknown"]);
+  expect(editor.battle.opponent[0]?.revealed).toEqual(known);
+  const inferenceAfter = inferenceMarkup();
+  expect(inferenceAfter).toBe(inferenceBefore);
+  expect(inferenceAfter).not.toMatch(/(?:^|\D)0(?:\.0+)?%/);
+
+  change("battle-center", "天候", "rain");
+  expect(editor.battle.latest?.weather).toBe("rain");
+  expect(editor.virtual).toEqual(virtualBefore);
   expect(editor.undo).toHaveLength(1);
   button(render(), "Undo").props.onClick?.();
-  expect(editor.battle.status).toBe("preparing");
+  expect(editor.battle).toEqual(actualBefore);
+  expect(editor.virtual).toEqual(virtualBefore);
+  expect(editor.redo).toHaveLength(1);
   button(render(), "Redo").props.onClick?.();
-  expect(editor.battle.status).toBe("active");
-  button(render(), "実際から仮想を作成").props.onClick?.();
-  const before = structuredClone(editor.battle);
-  const virtual = elements(render())
-    .filter((e) => e.type === BattleStateFields)
-    .at(-1) as ReactElement<{ change: (s: BattleState) => void }>;
-  virtual.props.change({
-    ...(editor.virtual as BattleState),
-    weather: "sun" as BattleState["weather"],
-  });
-  expect(editor.virtual?.weather).toBe("sun");
-  expect(editor.battle).toEqual(before);
+  expect(editor.battle.latest?.weather).toBe("rain");
+  expect(editor.virtual).toEqual(virtualBefore);
   button(render(), "仮想を閉じる").props.onClick?.();
   expect(editor.virtual).toBeNull();
+  expect(editor.battle.latest?.weather).toBe("rain");
+  expect(editor.battle.opponent[0]?.revealed).toEqual(known);
 });
 
 it("拒否したHP入力を保存値へ戻し、別項目の正常な編集後も表示と状態が一致する", () => {
@@ -4813,6 +4946,16 @@ it("終了確認を取り消すと入力とUndo/Redoを保ち、確定時だけ�
 
 it("不正HPを採用せず、終了結果から最新状態・履歴・仮想を削減する", () => {
   let editor = initial();
+  const opponent = editor.battle.opponent[0];
+  if (!opponent) throw new Error("Missing opponent");
+  const known = {
+    ...opponent.revealed,
+    abilityId: showdownIdSchema.parse("pressure"),
+  };
+  editor = {
+    ...editor,
+    battle: revealBattleInfo(editor.battle, known),
+  };
   const render = () => {
     hooks.cursor = 0;
     return BattleEditorView({
@@ -4840,6 +4983,15 @@ it("不正HPを採用せず、終了結果から最新状態・履歴・仮想�
         e.props.children === "入力を確認してください。変更は採用していません。",
     ),
   ).toBe(true);
+  button(render(), "実際から仮想を作成").props.onClick?.();
+  const virtual = elements(render())
+    .filter((e) => e.type === BattleStateFields)
+    .at(-1) as ReactElement<{ change: (state: BattleState) => void }>;
+  virtual.props.change({
+    ...(editor.virtual as BattleState),
+    weather: "sun" as BattleState["weather"],
+  });
+  expect(editor.virtual?.weather).toBe("sun");
   field(render(), "理由").props.onChange?.({ target: { value: "手動終了" } });
   field(render(), "メモ").props.onChange?.({
     target: { value: "保存するメモ" },
@@ -4858,6 +5010,7 @@ it("不正HPを採用せず、終了結果から最新状態・履歴・仮想�
     memo: "保存するメモ",
     tags: ["テスト", "境界"],
   });
+  expect(editor.battle.opponent[0]?.revealed).toEqual(known);
   expect(editor.battle.latest).toBeNull();
   expect(editor.undo).toEqual([]);
   expect(editor.redo).toEqual([]);
@@ -4865,6 +5018,9 @@ it("不正HPを採用せず、終了結果から最新状態・履歴・仮想�
   expect(elements(render()).some((e) => e.type === BattleStateFields)).toBe(
     false,
   );
+  expect(
+    elements(render()).some((e) => e.props.className === "battle-virtual"),
+  ).toBe(false);
 });
 
 it("判明情報を明示編集し、未知・持ち物なしを分け、選出と場の対象を手動変更する", () => {
