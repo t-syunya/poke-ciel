@@ -217,19 +217,29 @@ it("配置と全画像枠を表示し、場のHPを数値とゲージで併記�
   const html = renderToStaticMarkup(
     <BattleEditorView editor={editor} change={() => {}} species={[]} />,
   );
-  for (const name of [
-    "battle-own",
-    "battle-center",
-    "battle-known",
-    "battle-mock",
-  ])
-    expect(html).toContain(`class="${name}"`);
+  expect(
+    [...html.matchAll(/class="battle-(own|center|mock|known)"/g)].map(
+      ([, area]) => area,
+    ),
+  ).toEqual(["own", "center", "mock", "known"]);
+  expect(
+    [...html.matchAll(/href="#state-test-(own|center|mock|known)"/g)].map(
+      ([, area]) => area,
+    ),
+  ).toEqual(["own", "center", "mock", "known"]);
+  expect(html).toContain(
+    ".battle-columns { color: #172b40; align-items: start; }",
+  );
+  expect(html).toContain(".battle-mock { grid-column: 3; grid-row: 1; }");
+  expect(html).toContain(
+    ".battle-own { order: 0; } .battle-center { order: 1; } .battle-known { order: 2; } .battle-mock { order: 3; }",
+  );
   expect(html.match(/class="pokemon-frame"/g)).toHaveLength(14);
   expect(html).toContain("75 / 200");
   expect(html).toContain('aria-label="自分の現在HP" value="75" max="200"');
   expect(html).toContain("モック・未接続");
   expect(html).toContain('aria-label="対戦編集の領域へ移動"');
-  for (const area of ["own", "center", "known", "mock"]) {
+  for (const area of ["own", "center", "mock", "known"]) {
     expect(html).toContain(`href="#state-test-${area}"`);
     expect(html).toContain(`id="state-test-${area}" tabindex="-1"`);
   }
@@ -244,6 +254,26 @@ it("配置と全画像枠を表示し、場のHPを数値とゲージで併記�
   expect(
     images.filter((img) => img.includes("/official-artwork/10009.png")),
   ).toHaveLength(2);
+});
+
+it("1000px以下では領域ナビを判明情報から推定の順に表示する", () => {
+  const editor = initial();
+  editor.battle = activateBattle(editor.battle);
+  vi.stubGlobal("window", {
+    matchMedia: () => ({ matches: true }),
+  });
+  try {
+    const html = renderToStaticMarkup(
+      <BattleEditorView editor={editor} change={() => {}} species={[]} />,
+    );
+    expect(
+      [...html.matchAll(/href="#state-test-(own|center|mock|known)"/g)].map(
+        ([, area]) => area,
+      ),
+    ).toEqual(["own", "center", "known", "mock"]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 it("別ID復旧は耐久保存後に元要求を取り下げ、途中失敗では同じ復旧先を再使用する", async () => {
