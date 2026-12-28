@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useId, useRef, useState } from "react";
 import {
   duplicateIndividual,
   moveIndividual,
@@ -13,6 +13,7 @@ import type {
 } from "../../../packages/sync/src/session.mjs";
 import { CatalogChoice, type NamedEntry } from "./CatalogChoice";
 import { CollectionReview } from "./CollectionReview";
+import { catalogDisplayName, statLabels } from "./freeCalculationPresentation";
 import { NatureChoice } from "./NatureChoice";
 import { assertOwnStatPoints } from "./ownStatPoints";
 
@@ -170,6 +171,7 @@ export function CollectionFields({
   change,
   catalog,
   copyMember,
+  showInputGuide = true,
   speciesSearchOnly = false,
   speciesSearchFirst = false,
 }: {
@@ -177,15 +179,26 @@ export function CollectionFields({
   change: (value: CollectionResource) => void;
   catalog?: CollectionCatalog | undefined;
   copyMember?: ((slot: number) => void) | undefined;
+  showInputGuide?: boolean | undefined;
   speciesSearchOnly?: boolean;
   speciesSearchFirst?: boolean;
 }) {
+  const memoId = useId();
   const abilityChoices =
     value.kind === "individual" && catalog
       ? abilityChoicesForSpecies(value.build.speciesId, catalog)
       : [];
+  const abilityName =
+    value.kind === "individual" && catalog && value.build.abilityId
+      ? catalogDisplayName(catalog.abilities, value.build.abilityId)
+      : undefined;
+  const abilityKnown =
+    value.kind === "individual" &&
+    !!catalog &&
+    catalog.abilities.some((entry) => entry.id === value.build.abilityId);
   if (value.kind === "individual" && speciesSearchOnly) {
-    if (!catalog) return null;
+    if (!catalog)
+      return <p>新規登録で種族を選ぶにはカタログの取得が必要です。</p>;
     return (
       <CatalogChoice
         label="種族・フォルム"
@@ -201,7 +214,11 @@ export function CollectionFields({
     return (
       <>
         <p>
-          カタログのIDで入力してください。形式検査は合法性の保証ではありません。
+          {showInputGuide &&
+            (catalog
+              ? "日本語の候補から選択してください。"
+              : "種族・フォルムと特性はカタログを取得するまで変更できず、保存済みIDを保持します。持ち物と技はIDで手入力できます。新規登録で種族を選ぶにはカタログの取得が必要です。")}
+          形式検査は合法性の保証ではありません。
         </p>
         {(["speciesId", "natureId", "abilityId", "itemId"] as const).map(
           (key) =>
@@ -209,6 +226,8 @@ export function CollectionFields({
               <NatureChoice
                 key={key}
                 value={value.build.natureId}
+                missingNameLabel="名称不明"
+                unknownValueLabel="名称不明"
                 onChange={(natureId) =>
                   change({
                     ...value,
@@ -242,6 +261,12 @@ export function CollectionFields({
                   }
                   value={value.build[key] ?? ""}
                   empty="未選択"
+                  missingNameLabel="名称不明"
+                  unknownValueLabel={
+                    key === "abilityId" && abilityKnown
+                      ? `${abilityName ?? "名称不明"}${abilityChoices.some((entry) => entry.id === value.build.abilityId) ? "" : "（選択対象外）"}`
+                      : "名称不明"
+                  }
                   onChange={(selected) => {
                     if (key === "speciesId") {
                       const changed = changeSpecies(value, selected, catalog);
@@ -345,7 +370,7 @@ export function CollectionFields({
         {value.build.statPoints &&
           (["hp", "atk", "def", "spa", "spd", "spe"] as const).map((key) => (
             <label key={key}>
-              {key} 配分
+              {statLabels[key]} 配分
               <input
                 type="number"
                 min={0}
@@ -380,6 +405,8 @@ export function CollectionFields({
               entries={catalog.moves}
               value={value.build.moves[slot] ?? ""}
               empty="空枠"
+              missingNameLabel="名称不明"
+              unknownValueLabel="名称不明"
               onChange={(selected) => {
                 const moves = [...value.build.moves];
                 moves[slot] = selected as (typeof moves)[number];
@@ -406,14 +433,13 @@ export function CollectionFields({
             </label>
           ),
         )}
-        <label>
-          メモ
-          <textarea
-            maxLength={2000}
-            value={value.memo}
-            onChange={(event) => change({ ...value, memo: event.target.value })}
-          />
-        </label>
+        <label htmlFor={memoId}>メモ</label>
+        <textarea
+          id={memoId}
+          maxLength={2000}
+          value={value.memo}
+          onChange={(event) => change({ ...value, memo: event.target.value })}
+        />
       </>
     );
   return (
@@ -585,6 +611,7 @@ export function CollectionManager({
 
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
   const generation = useRef(0);
   const searchingSpecies =
     speciesSearchFirst &&
@@ -603,11 +630,12 @@ export function CollectionManager({
     const active = () => token === generation.current;
     setBusy(true);
     setMessage("");
+    setError("");
     try {
       await action(active);
     } catch (error) {
       if (active())
-        setMessage(
+        setError(
           error instanceof RangeError
             ? error.message
             : "操作できませんでした。編集中の内容は保持しています。接続・入力・編集権限を確認してください。",
@@ -633,6 +661,7 @@ export function CollectionManager({
             setDraft({ resourceId: payload.id, revision: 0, payload });
             setValue(payload);
             setCreating(true);
+            setError("");
             setSpeciesSearchFirst(kind === "individual");
             onEditing(true);
           }}
@@ -650,6 +679,7 @@ export function CollectionManager({
               setLocalItems([]);
               setCursor(null);
               setMessage("");
+              setError("");
             }}
           >
             <option value="individual">個体</option>
@@ -704,7 +734,11 @@ export function CollectionManager({
             </p>
             <fieldset disabled>
               <legend>端末に保存した入力</legend>
-              <CollectionFields value={item.payload} change={() => {}} />
+              <CollectionFields
+                value={item.payload}
+                change={() => {}}
+                showInputGuide={false}
+              />
             </fieldset>
             {item.status === "synced" && (
               <button
@@ -903,6 +937,7 @@ export function CollectionManager({
                 setDraft(null);
                 setValue(null);
                 setCreating(false);
+                setError("");
                 setSpeciesSearchFirst(false);
                 onEditing(false);
                 setMessage(
@@ -972,6 +1007,12 @@ export function CollectionManager({
           </>
         )}
       </fieldset>
+      {error &&
+        (kind === "individual" ? (
+          <p role="alert">{error}</p>
+        ) : (
+          <output>{error}</output>
+        ))}
       {message && <output>{message}</output>}
     </section>
   );
@@ -1046,7 +1087,13 @@ export function CollectionCatalogEditor({
   }, [session, selectedVersion, retry, value.kind]);
   return (
     <>
-      {value.kind !== "box" && message && <output>{message}</output>}
+      {value.kind !== "box" &&
+        message &&
+        (failed && value.kind === "individual" ? (
+          <p role="alert">{message}</p>
+        ) : (
+          <output>{message}</output>
+        ))}
       {failed && (
         <button type="button" onClick={() => setRetry(retry + 1)}>
           カタログ取得を再試行

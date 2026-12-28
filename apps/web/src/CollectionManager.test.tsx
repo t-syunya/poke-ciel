@@ -55,14 +55,19 @@ function speciesChange(
   speciesSearchFirst: boolean,
 ) {
   let changed: CollectionResource | undefined;
-  const tree = CollectionFields({
-    value,
-    catalog,
-    speciesSearchFirst,
-    change: (next) => {
-      changed = next;
-    },
-  });
+  let tree: unknown;
+  function Fields() {
+    tree = CollectionFields({
+      value,
+      catalog,
+      speciesSearchFirst,
+      change: (next) => {
+        changed = next;
+      },
+    });
+    return null;
+  }
+  renderToStaticMarkup(createElement(Fields));
   const choice = descendants(tree).find(
     (element) =>
       element.type === CatalogChoice &&
@@ -276,14 +281,31 @@ it("個体の全計算項目と4技枠を原本を変更せず表示する", () 
     "特性",
     "持ち物",
     "レベル",
-    "hp 配分",
+    "HP 配分",
+    "攻撃 配分",
+    "防御 配分",
+    "特攻 配分",
+    "特防 配分",
+    "素早さ 配分",
     "技1",
     "技4",
     "メモ",
   ])
     expect(html).toContain(label);
   expect(html.match(/max="32"/g)).toHaveLength(6);
+  expect(html).toContain(
+    "種族・フォルムと特性はカタログを取得するまで変更できず、保存済みIDを保持します。持ち物と技はIDで手入力できます。新規登録で種族を選ぶにはカタログの取得が必要です。",
+  );
   expect(html).toContain("合法性の保証ではありません");
+  const viewOnly = renderToStaticMarkup(
+    createElement(CollectionFields, {
+      value,
+      change: () => {},
+      showInputGuide: false,
+    }),
+  );
+  expect(viewOnly).not.toContain("持ち物と技はIDで手入力できます。");
+  expect(viewOnly).toContain("形式検査は合法性の保証ではありません。");
   expect(value).toEqual(original);
 });
 
@@ -387,7 +409,7 @@ it("登録編集に日本語の種族・特性・道具・4技検索を表示し
   });
   const original = structuredClone(value);
   const catalog = {
-    species: [{ id: "alpha", nameJa: "試験種族" }],
+    species: [{ id: "synthetic" }, { id: "alpha", nameJa: "試験種族" }],
     abilities: [{ id: "pressure", nameJa: "試験特性" }],
     items: [{ id: "choiceband", nameJa: "試験道具" }],
     moves: [{ id: "tackle", nameJa: "試験技" }],
@@ -410,10 +432,69 @@ it("登録編集に日本語の種族・特性・道具・4技検索を表示し
     "技4を検索",
     "試験種族",
     "試験技",
-    "不明・選択対象外",
+    "名称不明",
   ])
     expect(html).toContain(label);
+  expect(html).not.toContain("不明・選択対象外");
   expect(value).toEqual(original);
+});
+
+it("種族候補外の既知特性は日本語名と選択対象外を表示し、名称欠損・未知IDを名称不明のまま保持する", () => {
+  const catalog: CollectionCatalog = {
+    species: [{ id: "synthetic", abilities: ["roughskin"] }],
+    abilities: [
+      { id: "roughskin", nameJa: "試験粗皮" },
+      { id: "pressure", nameJa: "試験特性" },
+      { id: "nameless" },
+      { id: "blank", nameJa: "   " },
+    ],
+    items: [],
+    moves: [],
+    rulesets: [],
+  };
+  const make = (abilityId: string) =>
+    collectionResourceSchema.parse({
+      schemaVersion: 1,
+      revision: 0,
+      id: build.id,
+      kind: "individual",
+      build: { ...build, abilityId },
+      memo: "",
+      boxId: null,
+    });
+  const outside = renderToStaticMarkup(
+    createElement(CollectionFields, {
+      value: make("pressure"),
+      catalog,
+      change: () => {},
+    }),
+  );
+  expect(outside).toContain('value="pressure" selected=""');
+  expect(outside).toContain("試験特性（選択対象外）");
+  expect(outside).not.toContain("不明・選択対象外");
+  for (const abilityId of ["nameless", "blank"]) {
+    const missingName = renderToStaticMarkup(
+      createElement(CollectionFields, {
+        value: make(abilityId),
+        catalog,
+        change: () => {},
+      }),
+    );
+    expect(missingName).toContain(`value="${abilityId}" selected=""`);
+    expect(missingName).toContain(">名称不明（選択対象外）</option>");
+  }
+  const unknown = renderToStaticMarkup(
+    createElement(CollectionFields, {
+      value: make("futureability"),
+      catalog,
+      change: () => {},
+    }),
+  );
+  expect(unknown).toContain('value="futureability" selected=""');
+  expect(unknown).toContain("名称不明");
+  expect(unknown).not.toContain("名称不明（選択対象外）");
+  expect(unknown).not.toContain("futureability（選択対象外）");
+  expect(unknown).not.toContain("不明・選択対象外");
 });
 
 it("選択した種族のabilitiesだけをカタログ順で特性候補として返す", () => {
@@ -642,7 +723,7 @@ it("種族が未確定の間は種族検索だけを表示し、確定後は選�
     "特性を検索",
     "持ち物を検索",
     "レベル",
-    "hp 配分",
+    "HP 配分",
     "技1を検索",
     "メモ",
     "合法性の保証ではありません",
@@ -663,7 +744,7 @@ it("種族が未確定の間は種族検索だけを表示し、確定後は選�
     "特性を検索",
     "持ち物を検索",
     "レベル",
-    "hp 配分",
+    "HP 配分",
     "技1を検索",
     "メモ",
   ])
