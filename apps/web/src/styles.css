@@ -100,16 +100,27 @@ textarea:disabled {
   padding: 0.5rem;
 }
 .workspace-sidebar button {
+  display: flex;
+  align-items: center;
   min-height: 44px;
   border: 0;
   border-radius: 0.5rem;
   background: transparent;
+  padding: 0.875rem 0.9375rem;
   color: #eef0f8;
+  font-size: 1rem;
   text-align: left;
 }
 .workspace-sidebar button[aria-current="page"] {
   background: var(--ui-accent);
   color: #fff;
+  font-weight: 700;
+}
+.workspace-divider {
+  width: 100%;
+  margin: 0.25rem 0;
+  border: 0;
+  border-top: 1px solid #ffffff24;
 }
 .workspace-page {
   min-width: 0;

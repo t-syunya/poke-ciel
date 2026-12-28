@@ -80,7 +80,12 @@ function render(
   onBattleState = (_id: string, _active: boolean) => {},
 ) {
   harness.cursor = 0;
-  return SyncStatus({ onUpdateSafety, onBattleState });
+  return SyncStatus({
+    workspacePage: "battle",
+    onNavigate: () => {},
+    onUpdateSafety,
+    onBattleState,
+  });
 }
 function descendants(node: unknown): ReactElement[] {
   if (Array.isArray(node)) return node.flatMap(descendants);
@@ -810,7 +815,7 @@ it("履歴比較の最新版は取得結果が古い保存版なら別版とし�
   cleanup?.();
 });
 
-it("履歴比較は親の再描画で検索済みの履歴行を再解析しない", async () => {
+it("履歴比較は再描画・再表示・再取得失敗でも選択した比較対象を保持する", async () => {
   harness.slots = [];
   const page = Object.assign(new EventTarget(), { hidden: false });
   vi.stubGlobal("document", page);
@@ -840,16 +845,26 @@ it("履歴比較は親の再描画で検索済みの履歴行を再解析しな�
     },
   };
   const rows = [battle];
+  const refreshedStartedAt = "2026-12-07T00:00:00.000Z";
+  let finishRefresh!: (value: typeof rows) => void;
+  const refreshed = new Promise<typeof rows>((resolve) => {
+    finishRefresh = resolve;
+  });
+  const searchHistory = vi
+    .fn()
+    .mockResolvedValueOnce(rows)
+    .mockReturnValueOnce(refreshed)
+    .mockRejectedValueOnce(new Error("offline"));
   const session = {
     generation: 0,
-    searchHistory: vi.fn().mockResolvedValue(rows),
+    searchHistory,
   } as unknown as SyncSession;
-  const view = () => {
+  const view = (visible = true) => {
     harness.cursor = 0;
-    return BattleHistory({ session });
+    return BattleHistory({ session, visible });
   };
   view();
-  const cleanup = harness.effect?.();
+  const cleanupVisible = harness.effect?.() as () => void;
   await vi.waitFor(() =>
     expect(
       descendants(view()).some(
@@ -870,7 +885,95 @@ it("履歴比較は親の再描画で検索済みの履歴行を再解析しな�
     (node) => node.type === HistoryCalculation,
   ) as ReactElement<{ battle: unknown }> | undefined;
   expect(comparison?.props.battle).toBe(battle);
-  cleanup?.();
+
+  view(false);
+  const hiddenEffect = harness.effect as () => () => void;
+  cleanupVisible();
+  const cleanupHidden = hiddenEffect();
+  expect(searchHistory.mock.lastCall?.[1].aborted).toBe(true);
+  expect(searchHistory).toHaveBeenCalledTimes(1);
+
+  view(true);
+  const restoredEffect = harness.effect as () => () => void;
+  cleanupHidden();
+  const cleanupRestored = restoredEffect();
+  finishRefresh([{ ...battle, startedAt: refreshedStartedAt }]);
+  await refreshed;
+  expect(
+    descendants(view(true)).some((node) => {
+      const children = (node.props as { children?: unknown }).children;
+      return Array.isArray(children) && children.includes(refreshedStartedAt);
+    }),
+  ).toBe(true);
+  const retained = descendants(view(true)).find(
+    (node) => node.type === HistoryCalculation,
+  ) as ReactElement<{ battle: unknown }> | undefined;
+  expect(retained?.props.battle).toBe(battle);
+  expect(searchHistory).toHaveBeenCalledTimes(2);
+  cleanupRestored();
+
+  view(false);
+  const hiddenAgain = harness.effect as () => () => void;
+  const cleanupHiddenAgain = hiddenAgain();
+  view(true);
+  const restoredAgain = harness.effect as () => () => void;
+  cleanupHiddenAgain();
+  const cleanupRestoredAgain = restoredAgain();
+  await vi.waitFor(() =>
+    expect(renderToStaticMarkup(view(true))).toContain("取得できません"),
+  );
+  const retainedAfterFailure = descendants(view(true)).find(
+    (node) => node.type === HistoryCalculation,
+  ) as ReactElement<{ battle: unknown }> | undefined;
+  expect(retainedAfterFailure?.props.battle).toBe(battle);
+  expect(searchHistory).toHaveBeenCalledTimes(3);
+  cleanupRestoredAgain();
+});
+
+it("履歴比較は別の履歴へ切り替えると履歴IDで作り直す", async () => {
+  harness.slots = [];
+  harness.effects = [];
+  const page = Object.assign(new EventTarget(), { hidden: false });
+  vi.stubGlobal("document", page);
+  const rows = ["first", "second"].map((id) => ({
+    id,
+    startedAt: "2026-12-06T00:00:00.000Z",
+    versions: { rulesetId: "synthetic" },
+    own: [null],
+    opponent: [{ speciesId: "alpha" }],
+    result: { outcome: "win", tags: [], memo: "" },
+  }));
+  const session = {
+    generation: 0,
+    searchHistory: vi.fn().mockResolvedValue(rows),
+  } as unknown as SyncSession;
+  const view = () => {
+    harness.cursor = 0;
+    return BattleHistory({ session, visible: true });
+  };
+  view();
+  const cleanup = harness.effect?.() as () => void;
+  const compareButtons = () =>
+    descendants(view()).filter(
+      (node) =>
+        node.type === "button" &&
+        (node.props as { children?: unknown }).children ===
+          "当時版と最新版を比較",
+    ) as ReactElement<{ onClick: () => void }>[];
+  await vi.waitFor(() => expect(compareButtons()).toHaveLength(2));
+  const [first, second] = compareButtons();
+  if (!first || !second) throw new Error("Missing comparison buttons");
+  first.props.onClick();
+  view();
+  expect(
+    descendants(view()).find((node) => node.type === HistoryCalculation)?.key,
+  ).toBe("first");
+  second.props.onClick();
+  view();
+  expect(
+    descendants(view()).find((node) => node.type === HistoryCalculation)?.key,
+  ).toBe("second");
+  cleanup();
 });
 
 it("本人の一覧と詳細を表示し、復帰時の空・失敗と離脱後の遅延完了を区別する", async () => {
@@ -900,7 +1003,7 @@ it("本人の一覧と詳細を表示し、復帰時の空・失敗と離脱後�
   const session = { searchHistory } as unknown as SyncSession;
   const view = () => {
     harness.cursor = 0;
-    return renderToStaticMarkup(BattleHistory({ session }));
+    return renderToStaticMarkup(BattleHistory({ session, visible: true }));
   };
   const visibility = (hidden: boolean) => {
     page.hidden = hidden;
@@ -925,6 +1028,50 @@ it("本人の一覧と詳細を表示し、復帰時の空・失敗と離脱後�
   finish(rows);
   await late;
   expect(view()).not.toContain("本人メモ");
+});
+
+it("履歴の非表示で検索を中止し、再表示時に同じ条件で取得し直す", async () => {
+  harness.slots = [];
+  const page = Object.assign(new EventTarget(), { hidden: false });
+  vi.stubGlobal("document", page);
+  const rows = [
+    {
+      id: "battle",
+      startedAt: "2026-12-06T00:00:00.000Z",
+      versions: { rulesetId: "test" },
+      own: [null],
+      opponent: [{ speciesId: "pikachu" }],
+      result: { outcome: "win", tags: [], memo: "本人メモ" },
+    },
+  ];
+  const searchHistory = vi
+    .fn()
+    .mockReturnValueOnce(new Promise(() => {}))
+    .mockResolvedValueOnce(rows);
+  const session = { generation: 0, searchHistory } as unknown as SyncSession;
+  const view = (visible: boolean) => {
+    harness.cursor = 0;
+    return renderToStaticMarkup(BattleHistory({ session, visible }));
+  };
+
+  view(true);
+  const cleanupVisible = harness.effect?.() as () => void;
+  expect(searchHistory).toHaveBeenCalledTimes(1);
+
+  view(false);
+  cleanupVisible();
+  const cleanupHidden = harness.effect?.() as () => void;
+  expect(searchHistory.mock.lastCall?.[1].aborted).toBe(true);
+  expect(view(false)).not.toContain("本人メモ");
+  expect(searchHistory).toHaveBeenCalledTimes(1);
+
+  view(true);
+  cleanupHidden();
+  const cleanupRestored = harness.effect?.() as () => void;
+  await vi.waitFor(() => expect(view(true)).toContain("本人メモ"));
+  expect(searchHistory).toHaveBeenCalledTimes(2);
+  expect(searchHistory.mock.lastCall?.[0]).toEqual({});
+  cleanupRestored();
 });
 
 it("競合・保存停止をデータ管理の非表示領域から分離して通知する", () => {

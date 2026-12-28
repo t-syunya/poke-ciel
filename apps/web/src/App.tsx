@@ -1,8 +1,10 @@
 import { useCallback, useState } from "react";
 import { ConnectionStatus } from "./ConnectionStatus";
 import { SyncStatus } from "./SyncStatus";
+import type { WorkspacePage } from "./WorkspaceNavigation";
 
 export function App() {
+  const [workspacePage, setWorkspacePage] = useState<WorkspacePage>("battle");
   const [updateSafe, setUpdateSafe] = useState(false);
   const [activeBattles, setActiveBattles] = useState<Set<string>>(new Set());
   const onBattleState = useCallback((id: string, active: boolean) => {
@@ -28,6 +30,8 @@ export function App() {
       </p>
       {!updating && (
         <SyncStatus
+          workspacePage={workspacePage}
+          onNavigate={setWorkspacePage}
           onUpdateSafety={setUpdateSafe}
           onBattleState={onBattleState}
         />

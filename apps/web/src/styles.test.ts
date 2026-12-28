@@ -35,6 +35,9 @@ describe("共通CSS", () => {
       /\.workspace-sidebar button\[aria-current="page"\] \{ background: var\(--ui-accent\);/,
     );
     expect(stylesheet).toMatch(
+      /\.workspace-divider \{ [^}]*border-top: 1px solid #ffffff24;/,
+    );
+    expect(stylesheet).toMatch(
       /\.ui-card \{ [^}]*background: var\(--ui-card\);/,
     );
     expect(stylesheet).toMatch(
