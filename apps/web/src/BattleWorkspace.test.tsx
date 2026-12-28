@@ -516,12 +516,13 @@ function calculationView(
   master: BattleCatalog,
   targetLabels?: readonly [string, string],
 ) {
+  let currentMaster = master;
   let targets = { own: "", opponent: "" };
   const renderBattle = () => {
     hooks.cursor = 0;
     return BattleCalculation({
       editor,
-      master,
+      master: currentMaster,
       targets,
       change: (next) => {
         targets = next;
@@ -562,7 +563,16 @@ function calculationView(
         )
       : tree;
   };
-  return { renderBattle, renderComparison, actualResults, renderResults };
+  const setMaster = (next: BattleCatalog) => {
+    currentMaster = next;
+  };
+  return {
+    renderBattle,
+    renderComparison,
+    actualResults,
+    renderResults,
+    setMaster,
+  };
 }
 function calculationResult(
   editor: BattleEditor,
@@ -3166,6 +3176,24 @@ it("計算対象変更後は旧範囲を消して計算中を示し、失敗時�
   expect(text(failed)).not.toContain("560–780");
   expect(text(failed)).not.toContain("計算中");
   expect(alertText(failed)).toContain("計算できませんでした。");
+});
+
+it("カタログ参照が変わった場合は同じ入力でも旧範囲を消して計算中にする", async () => {
+  const editor = twoSideMembers();
+  const master = targetCatalog();
+  const view = calculationView(editor, master, ["1: 自分甲", "1: 相手甲"]);
+  mockWorkerResults(() => calculationResult(editor));
+  const render = () =>
+    view.renderResults(view.actualResults(view.renderComparison()));
+  render();
+  hooks.effects.at(-1)?.();
+  await vi.waitFor(() => expect(text(render())).toContain("120–340"));
+
+  view.setMaster({ ...master });
+  const pending = render();
+  expect(text(pending)).not.toContain("120–340");
+  expect(text(pending)).toContain("計算中");
+  expect(alertText(pending)).toBe("");
 });
 
 it("計算対象の変更後、新しい要求に対応する与被範囲を技行へ表示する", async () => {
