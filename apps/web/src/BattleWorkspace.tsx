@@ -957,6 +957,18 @@ export function battlePreparationStep(
   return "selection";
 }
 
+function battleConflictComparisonIsCurrentForSaved(
+  saved: LocalBattle | null,
+  review: { sequence: number; battleId: string } | null,
+) {
+  return (
+    !!saved &&
+    !!review &&
+    review.battleId === saved.id &&
+    review.sequence === saved.sequence
+  );
+}
+
 const battlePreparationCopy: Record<
   BattlePreparationStep,
   { heading: string; description: string; next: string }
@@ -1204,8 +1216,16 @@ export function BattleWorkspace({
       : null;
   const manualDisabled =
     (!savingEdits && (busy || candidate !== null)) || !!saved?.recoveredAs;
+  const cloudConflictReview = battleConflictComparisonIsCurrentForSaved(
+    saved,
+    review,
+  );
   const preparationStep =
-    !manualDisabled && !localConflict && !(saved && !master)
+    db &&
+    !manualDisabled &&
+    !localConflict &&
+    !cloudConflictReview &&
+    !(saved && !master)
       ? battlePreparationStep(candidate ?? saved?.editor)
       : null;
   return (
@@ -1265,8 +1285,7 @@ export function BattleWorkspace({
             この対戦の最新版と比較
           </button>
           {review &&
-            review.battleId === saved.id &&
-            review.sequence === saved.sequence && (
+            battleConflictComparisonIsCurrentForSaved(saved, review) && (
               <>
                 <p>
                   端末の最新編集とサーバーの内容を確認してください。再送すると端末の実際の状態を採用します。Undo/Redoと仮想状態は端末に保持します。

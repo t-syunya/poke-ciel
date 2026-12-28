@@ -34,6 +34,7 @@ import {
   BattleWorkspace,
   battlePreparationStep,
 } from "./BattleWorkspace";
+import { openBattleLocal } from "./battleLocal";
 import { CatalogChoice } from "./CatalogChoice";
 
 const hooks = vi.hoisted(() => ({
@@ -282,6 +283,8 @@ it("準備状態の見出しと次の操作を表示し、保存した入力の�
   const nextSelection =
     "相手の入力と自分の選出・選出順を確認してから「対戦開始」を押します。";
 
+  expect(preparationGuide(render())).toBeUndefined();
+  hooks.values[0] = { close: vi.fn() };
   expectPreparation(render(), "build-unselected", "構築未選択", nextBuild);
   hooks.values[8] = loadedMaster(emptyEditor);
   hooks.values[1] = emptySaved;
@@ -308,6 +311,33 @@ it("準備状態の見出しと次の操作を表示し、保存した入力の�
 
   hooks.values[1] = { ...filledSaved, recoveredAs: id(99) };
   expect(preparationGuide(render())).toBeUndefined();
+});
+
+it("端末保存の初期化中・失敗時は準備案内を表示せず、成功後に構築未選択を表示する", async () => {
+  vi.mocked(openBattleLocal).mockRejectedValueOnce(new Error("denied"));
+  const render = () => {
+    hooks.cursor = 0;
+    return BattleWorkspace({
+      session: {} as SyncSession,
+      owner: "owner",
+      onEditing: vi.fn(),
+      onBattleState: vi.fn(),
+    });
+  };
+  const nextBuild = "構築または保存対戦を選び、「開く」を押します。";
+
+  expect(preparationGuide(render())).toBeUndefined();
+  hooks.effects[0]?.();
+  await vi.waitFor(() =>
+    expect(hooks.values[10]).toBe(
+      "端末保存を開けません。対戦操作は開始していません。",
+    ),
+  );
+  expect(preparationGuide(render())).toBeUndefined();
+
+  hooks.effects[0]?.();
+  await vi.waitFor(() => expect(hooks.values[0]).not.toBeNull());
+  expectPreparation(render(), "build-unselected", "構築未選択", nextBuild);
 });
 
 it("保存した対戦の段階を表示し、明示開始で相手入力と選出を引き継ぐ", () => {
@@ -1067,6 +1097,65 @@ it.each([
   );
   expect(save).toHaveBeenCalledTimes(1);
   expect(adoptBattleConflict).toHaveBeenCalledTimes(1);
+});
+
+it("準備中のクラウド競合比較中は準備案内を隠し、解消後に再表示する", async () => {
+  const editor = initial();
+  const saved = { id: editor.battle.id, sequence: 3, editor };
+  const server = { ...editor.battle, revision: 4 };
+  const comparison = {
+    mutationId: id(90),
+    local: editor.battle,
+    server: { resourceId: saved.id, revision: 4, payload: server },
+    deleted: false,
+    httpStatus: 200,
+  };
+  const load = vi.fn().mockResolvedValue(saved);
+  const adopt = vi.fn(async (battleId, sequence, next) => ({
+    id: battleId,
+    sequence: sequence + 1,
+    editor: next,
+  }));
+  const session = {
+    conflicts: vi.fn().mockResolvedValue([comparison]),
+    adoptBattleConflict: vi.fn(async (_comparison, _local, persist) => {
+      await persist(server);
+    }),
+  } as unknown as SyncSession;
+  const render = () => {
+    hooks.cursor = 0;
+    return BattleWorkspace({
+      session,
+      owner: "owner",
+      onEditing: vi.fn(),
+      onBattleState: vi.fn(),
+    });
+  };
+  render();
+  hooks.values[0] = { load, adopt };
+  hooks.values[1] = saved;
+  hooks.values[8] = loadedMaster(editor);
+  const nextSelection =
+    "相手の入力と自分の選出・選出順を確認してから「対戦開始」を押します。";
+  expectPreparation(render(), "selection", "選出途中", nextSelection);
+
+  button(render(), "この対戦の最新版と比較").props.onClick?.();
+  await vi.waitFor(() =>
+    expect(button(render(), "確認したサーバー版を採用")).toBeDefined(),
+  );
+  expect(
+    elements(render()).some(
+      (element) => element.props["aria-label"] === "比較したサーバーの対戦",
+    ),
+  ).toBe(true);
+  expect(preparationGuide(render())).toBeUndefined();
+
+  button(render(), "確認したサーバー版を採用").props.onClick?.();
+  await vi.waitFor(() => {
+    expect(hooks.values[1]).toMatchObject({ sequence: 4 });
+    expect(preparationGuide(render())).toBeDefined();
+  });
+  expectPreparation(render(), "selection", "選出途中", nextSelection);
 });
 
 it("開始時コピーが異なる競合では採用・再送を無効にし、保存内容と比較を保持する", async () => {
