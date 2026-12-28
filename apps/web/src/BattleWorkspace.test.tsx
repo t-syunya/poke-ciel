@@ -195,6 +195,37 @@ function editor(tree: unknown) {
   if (!view?.props.editor) throw new Error("Missing battle editor");
   return view.props.editor;
 }
+function renderedEditor(tree: unknown) {
+  const view = elements(tree).find(
+    (element) => element.type === BattleEditorView,
+  );
+  if (!view) throw new Error("Missing battle editor");
+  const values = hooks.values;
+  const cursor = hooks.cursor;
+  const effects = hooks.effects;
+  hooks.values = [];
+  hooks.cursor = 0;
+  hooks.effects = [];
+  try {
+    return BattleEditorView(
+      view.props as Parameters<typeof BattleEditorView>[0],
+    );
+  } finally {
+    hooks.values = values;
+    hooks.cursor = cursor;
+    hooks.effects = effects;
+  }
+}
+function slotLabels(tree: unknown) {
+  return elements(tree)
+    .filter((element) => element.type === "legend")
+    .map((element) => text(element.props.children))
+    .filter((label) => /^枠[1-6]$/.test(label));
+}
+function editorKey(tree: unknown) {
+  return elements(tree).find((element) => element.type === BattleEditorView)
+    ?.key;
+}
 const id = (n: number) =>
   `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 function initial(speciesId = build.speciesId) {
@@ -712,6 +743,175 @@ it("選出中の計算を開閉しても入力を保ち、明示開始1回で相
     status: "selected",
     order: 1,
   });
+});
+
+it("保存した対戦中editorを開き直すと保存状態を表示し、Undoで選出途中と6枠を復元する", async () => {
+  const prepared = initial();
+  const own = prepared.battle.own[0];
+  const opponent = prepared.battle.opponent[0];
+  if (!own || !opponent) throw new Error("Missing members");
+  const picked = setSelection(
+    setSelection(prepared.battle, "own", own.id, {
+      status: "selected",
+      order: 1,
+    }),
+    "opponent",
+    opponent.id,
+    { status: "selected", order: 2 },
+  );
+  const active = editBattle(createBattleEditor(picked), activateBattle(picked));
+  const saved = { id: active.battle.id, sequence: 3, editor: active };
+  const save = vi.fn(
+    async (
+      battleId: string,
+      sequence: number | null,
+      editor: BattleEditor,
+    ) => ({
+      id: battleId,
+      sequence: (sequence ?? -1) + 1,
+      editor,
+    }),
+  );
+  const load = vi.fn().mockResolvedValue(saved);
+  const loadCatalog = vi.fn();
+  const session = {
+    owner: "owner",
+    generation: 1,
+    loadCatalog,
+  } as unknown as SyncSession;
+  const render = () => {
+    hooks.cursor = 0;
+    return BattleWorkspace({
+      session,
+      owner: "owner",
+      onEditing: vi.fn(),
+      onBattleState: vi.fn(),
+    });
+  };
+  render();
+  hooks.values[0] = { load, save };
+  hooks.values[1] = saved;
+  hooks.values[8] = loadedMaster(active);
+  const beforeOpenKey = editorKey(render());
+  field(render(), "保存対戦ID").props.onChange?.({
+    target: { value: active.battle.id },
+  });
+  button(render(), "開く").props.onClick?.();
+  await vi.waitFor(() =>
+    expect(text(render())).toContain("保存内容を復元しました"),
+  );
+
+  const reopened = render();
+  expect(editorKey(reopened)).toBe(beforeOpenKey);
+  expect(load).toHaveBeenCalledWith(active.battle.id);
+  expect(loadCatalog).not.toHaveBeenCalled();
+  expect(preparationGuide(reopened)).toBeUndefined();
+  const activeView = renderedEditor(reopened);
+  expect(activeView.props["data-phase"]).toBe("active");
+  expect(text(activeView)).toContain(`対戦ID: ${active.battle.id} / 対戦中`);
+  expect(slotLabels(activeView)).toEqual([
+    "枠1",
+    "枠2",
+    "枠3",
+    "枠4",
+    "枠5",
+    "枠6",
+    "枠1",
+    "枠2",
+    "枠3",
+    "枠4",
+    "枠5",
+    "枠6",
+  ]);
+  expect(
+    fieldsByLabelAll(activeView, "選出").map((field) => field.props.value),
+  ).toEqual(["selected", "selected"]);
+  expect(
+    fieldsByLabelAll(activeView, "選出順").map((field) => field.props.value),
+  ).toEqual([1, 2]);
+  expect(save).not.toHaveBeenCalled();
+
+  button(activeView, "Undo").props.onClick?.();
+  await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+  expect(save.mock.calls[0]?.slice(0, 2)).toEqual([active.battle.id, 3]);
+  expect(save.mock.calls[0]?.[2]).toMatchObject({
+    battle: { status: "preparing", own: picked.own, opponent: picked.opponent },
+  });
+  const afterUndo = render();
+  expectPreparation(
+    afterUndo,
+    "selection",
+    "選出途中",
+    "相手の入力と自分の選出・選出順を確認してから「対戦開始」を押します。",
+  );
+  const preparingView = renderedEditor(afterUndo);
+  expect(preparingView.props["data-phase"]).toBe("preparing");
+  expect(text(preparingView)).toContain(`対戦ID: ${active.battle.id} / 選出中`);
+  expect(slotLabels(preparingView)).toEqual(slotLabels(activeView));
+  expect(
+    fieldsByLabelAll(preparingView, "選出").map((field) => field.props.value),
+  ).toEqual(["selected", "selected"]);
+  expect(
+    fieldsByLabelAll(preparingView, "選出順").map((field) => field.props.value),
+  ).toEqual([1, 2]);
+});
+
+it("同じ対戦を開き直すと終了欄を保ち、選出中計算の開閉と対象だけを初期化する", () => {
+  const active = twoSideMembers();
+  let editor = createBattleEditor({ ...active.battle, status: "preparing" });
+  const master = targetCatalog();
+  let reopenVersion = 0;
+  const change = vi.fn((next: BattleEditor) => {
+    editor = next;
+  });
+  const render = () => {
+    hooks.cursor = 0;
+    return BattleEditorView({
+      editor,
+      change,
+      species: master.species,
+      master,
+      reopenVersion,
+    });
+  };
+  const details = (tree: unknown) =>
+    elements(tree).find((element) => element.type === "details");
+  let tree = render();
+  details(tree)?.props.onToggle?.({ currentTarget: { open: true } });
+  tree = render();
+  expect(details(tree)?.props.open).toBe(true);
+
+  clickTarget(tree, "2: 自分乙");
+  tree = render();
+  clickTarget(tree, "2: 相手乙");
+  tree = render();
+  expect(targetUi(tree).calculation.targets).toEqual({
+    own: id(40),
+    opponent: id(42),
+  });
+  field(tree, "勝敗").props.onChange?.({ target: { value: "win" } });
+  field(tree, "理由").props.onChange?.({ target: { value: "確認用の理由" } });
+  field(tree, "タグ（カンマ区切り）").props.onChange?.({
+    target: { value: "確認,再開" },
+  });
+  field(tree, "メモ").props.onChange?.({ target: { value: "保存前のメモ" } });
+  tree = render();
+
+  reopenVersion = 1;
+  tree = render();
+  hooks.effects.at(-1)?.();
+  tree = render();
+
+  expect(details(tree)?.props.open).toBe(false);
+  expect(targetUi(tree).calculation.targets).toEqual({
+    own: id(22),
+    opponent: id(41),
+  });
+  expect(field(tree, "勝敗").props.value).toBe("win");
+  expect(field(tree, "理由").props.value).toBe("確認用の理由");
+  expect(field(tree, "タグ（カンマ区切り）").props.value).toBe("確認,再開");
+  expect(field(tree, "メモ").props.value).toBe("保存前のメモ");
+  expect(change).not.toHaveBeenCalled();
 });
 
 it("配置と全画像枠を表示し、場のHPを数値とゲージで併記する", () => {
@@ -1410,6 +1610,111 @@ it("未保存入力中は開く操作を無効にし、空IDと準備・復元�
     (element) => element.type === BattleEditorView,
   ) as ReactElement<{ editor: typeof editor }> | undefined;
   expect(displayed?.props.editor).toBe(saved.editor);
+});
+
+it("選出途中の復元失敗は準備案内・表示段階・選出値とカタログを保持する", async () => {
+  const base = initial();
+  const own = base.battle.own[0];
+  const opponent = base.battle.opponent[0];
+  if (!own || !opponent) throw new Error("Missing members");
+  const preparing = createBattleEditor(
+    setSelection(
+      setSelection(base.battle, "own", own.id, {
+        status: "selected",
+        order: 1,
+      }),
+      "opponent",
+      opponent.id,
+      { status: "selected", order: 2 },
+    ),
+  );
+  const saved = { id: preparing.battle.id, sequence: 3, editor: preparing };
+  const failedId = id(91);
+  const load = vi.fn().mockResolvedValue(null);
+  const save = vi.fn();
+  const restoreCloudBattle = vi
+    .fn()
+    .mockRejectedValue(new Error("Restore failed"));
+  const session = {
+    owner: "owner",
+    generation: 1,
+    restoreCloudBattle,
+  } as unknown as SyncSession;
+  const species = [{ id: build.speciesId, nameJa: "試験甲" }];
+  const master = {
+    ...loadedMaster(preparing),
+    species,
+  } as unknown as BattleCatalog;
+  const facts = { moves: [], abilities: [], items: [] };
+  const render = () => {
+    hooks.cursor = 0;
+    return BattleWorkspace({
+      session,
+      owner: "owner",
+      onEditing: vi.fn(),
+      onBattleState: vi.fn(),
+    });
+  };
+  render();
+  hooks.values[0] = { load, save };
+  hooks.values[1] = saved;
+  hooks.values[7] = species;
+  hooks.values[8] = master;
+  hooks.values[9] = facts;
+
+  const before = render();
+  expectPreparation(
+    before,
+    "selection",
+    "選出途中",
+    "相手の入力と自分の選出・選出順を確認してから「対戦開始」を押します。",
+  );
+  const beforeView = renderedEditor(before);
+  expect(beforeView.props["data-phase"]).toBe("preparing");
+  expect(slotLabels(beforeView)).toHaveLength(12);
+  expect(
+    fieldsByLabelAll(beforeView, "選出").map((field) => field.props.value),
+  ).toEqual(["selected", "selected"]);
+  expect(
+    fieldsByLabelAll(beforeView, "選出順").map((field) => field.props.value),
+  ).toEqual([1, 2]);
+
+  field(before, "保存対戦ID").props.onChange?.({
+    target: { value: failedId },
+  });
+  button(render(), "開く").props.onClick?.();
+  await vi.waitFor(() =>
+    expect(
+      elements(render()).some(
+        (element) =>
+          typeof element.props.children === "string" &&
+          element.props.children.includes("保存した対戦を復元できませんでした"),
+      ),
+    ).toBe(true),
+  );
+  const after = render();
+  expect(load).toHaveBeenCalledWith(failedId);
+  expect(restoreCloudBattle).toHaveBeenCalledWith(failedId);
+  expect(save).not.toHaveBeenCalled();
+  expect(hooks.values[1]).toBe(saved);
+  expect(hooks.values[7]).toBe(species);
+  expect(hooks.values[8]).toBe(master);
+  expect(hooks.values[9]).toBe(facts);
+  expectPreparation(
+    after,
+    "selection",
+    "選出途中",
+    "相手の入力と自分の選出・選出順を確認してから「対戦開始」を押します。",
+  );
+  const afterView = renderedEditor(after);
+  expect(afterView.props["data-phase"]).toBe("preparing");
+  expect(slotLabels(afterView)).toHaveLength(12);
+  expect(
+    fieldsByLabelAll(afterView, "選出").map((field) => field.props.value),
+  ).toEqual(["selected", "selected"]);
+  expect(
+    fieldsByLabelAll(afterView, "選出順").map((field) => field.props.value),
+  ).toEqual([1, 2]);
 });
 
 it("別構築の準備後に端末読取が失敗しても表示中の対戦とカタログを保持する", async () => {
@@ -3045,6 +3350,77 @@ it("拒否したHP入力を保存値へ戻し、別項目の正常な編集後�
   ).toBe(false);
 });
 
+it("終了確認を取り消すと入力とUndo/Redoを保ち、確定時だけ終了する", () => {
+  let editor = twoSideMembers();
+  const change = vi.fn((next: BattleEditor) => {
+    editor = next;
+  });
+  const confirm = vi.fn(() => false);
+  vi.stubGlobal("window", { confirm });
+  try {
+    const render = () => {
+      hooks.cursor = 0;
+      return BattleEditorView({ editor, change, species: [] });
+    };
+    const actual = elements(render()).find(
+      (element) => element.type === BattleStateFields,
+    ) as ReactElement<Parameters<typeof BattleStateFields>[0]>;
+    actual.props.change({
+      ...actual.props.state,
+      pokemon: actual.props.state.pokemon.map((row, index) =>
+        index === 0 ? { ...row, maxHp: 156 } : row,
+      ),
+    });
+    let tree = render();
+    expect(editor.undo).toHaveLength(1);
+    field(tree, "勝敗").props.onChange?.({ target: { value: "win" } });
+    field(tree, "理由").props.onChange?.({
+      target: { value: "取消後にも残す理由" },
+    });
+    field(tree, "タグ（カンマ区切り）").props.onChange?.({
+      target: { value: "取消,継続" },
+    });
+    field(tree, "メモ").props.onChange?.({
+      target: { value: "取消後にも残すメモ" },
+    });
+    tree = render();
+    const beforeCancel = structuredClone(editor);
+    const changesBeforeCancel = change.mock.calls.length;
+    button(tree, "結果を保存して終了").props.onClick?.();
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(change).toHaveBeenCalledTimes(changesBeforeCancel);
+    expect(editor).toEqual(beforeCancel);
+
+    tree = render();
+    expect(field(tree, "勝敗").props.value).toBe("win");
+    expect(field(tree, "理由").props.value).toBe("取消後にも残す理由");
+    expect(field(tree, "タグ（カンマ区切り）").props.value).toBe("取消,継続");
+    expect(field(tree, "メモ").props.value).toBe("取消後にも残すメモ");
+    button(tree, "Undo").props.onClick?.();
+    tree = render();
+    expect(editor.battle.latest?.pokemon[0]?.maxHp).toBe(155);
+    expect(field(tree, "理由").props.value).toBe("取消後にも残す理由");
+    button(tree, "Redo").props.onClick?.();
+    tree = render();
+    expect(editor.battle.latest?.pokemon[0]?.maxHp).toBe(156);
+
+    confirm.mockReturnValueOnce(true);
+    button(tree, "結果を保存して終了").props.onClick?.();
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(editor.battle.status).toBe("finished");
+    expect(editor.battle.result).toMatchObject({
+      outcome: "win",
+      reason: "取消後にも残す理由",
+      tags: ["取消", "継続"],
+      memo: "取消後にも残すメモ",
+    });
+    expect(editor.undo).toEqual([]);
+    expect(editor.redo).toEqual([]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it("不正HPを採用せず、終了結果から最新状態・履歴・仮想を削減する", () => {
   let editor = initial();
   const render = () => {
@@ -3081,7 +3457,11 @@ it("不正HPを採用せず、終了結果から最新状態・履歴・仮想�
   field(render(), "タグ（カンマ区切り）").props.onChange?.({
     target: { value: "テスト,境界" },
   });
+  const confirm = vi.fn(() => true);
+  vi.stubGlobal("window", { confirm });
   button(render(), "結果を保存して終了").props.onClick?.();
+  expect(confirm).toHaveBeenCalledTimes(1);
+  vi.unstubAllGlobals();
   expect(editor.battle.result).toMatchObject({
     outcome: "unknown",
     reason: "手動終了",
@@ -3393,12 +3773,26 @@ it.each([
     expect(button(render(), "未保存入力を最新版へ再適用")).toBeDefined(),
   );
   expect(preparationGuide(render())).toBeUndefined();
-  button(
-    render(),
-    action === "reapply"
-      ? "未保存入力を最新版へ再適用"
-      : "未保存入力を破棄して最新版を開く",
-  ).props.onClick?.();
+  const viewKeyBeforeResolve = editorKey(render());
+  const resolveButton = () =>
+    button(
+      render(),
+      action === "reapply"
+        ? "未保存入力を最新版へ再適用"
+        : "未保存入力を破棄して最新版を開く",
+    );
+  if (action === "discard")
+    load.mockRejectedValueOnce(new Error("Reload failed"));
+  resolveButton().props.onClick?.();
+  if (action === "discard") {
+    await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() =>
+      expect(text(render())).toContain("操作・保存に失敗しました"),
+    );
+    expect(editorKey(render())).toBe(viewKeyBeforeResolve);
+    expect(hooks.values[1]).toEqual(saved);
+    resolveButton().props.onClick?.();
+  }
   await vi.waitFor(() => {
     expect(hooks.values[1]).toMatchObject({
       sequence: action === "reapply" ? 5 : 4,
@@ -3411,6 +3805,7 @@ it.each([
       ...editor,
       battle: { ...editor.battle, revision: 2 },
     });
+  else expect(editorKey(render())).not.toBe(viewKeyBeforeResolve);
   expect(button(render(), "この対戦の最新版と比較")).toBeDefined();
 });
 
