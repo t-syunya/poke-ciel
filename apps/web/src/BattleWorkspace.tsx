@@ -600,6 +600,7 @@ export function BattleEditorView({
   facts,
   master,
   dispatch,
+  reopenVersion,
 }: {
   editor: BattleEditor;
   change: (editor: BattleEditor) => void;
@@ -607,6 +608,7 @@ export function BattleEditorView({
   species: NamedEntry[];
   facts?: { moves: NamedEntry[]; abilities: NamedEntry[]; items: NamedEntry[] };
   master?: BattleCatalog;
+  reopenVersion?: number;
 }) {
   const battle = editor.battle;
   const workspaceId = useId();
@@ -627,6 +629,19 @@ export function BattleEditorView({
     },
     followActual: { own: true, opponent: true },
   });
+  const appliedReopenVersion = useRef(reopenVersion);
+  useEffect(() => {
+    if (appliedReopenVersion.current === reopenVersion) return;
+    appliedReopenVersion.current = reopenVersion;
+    setSelectionCalculationsOpen(false);
+    setCalculationTargets({
+      values: {
+        own: battle.latest?.activeSlots.own[0] ?? "",
+        opponent: battle.latest?.activeSlots.opponent[0] ?? "",
+      },
+      followActual: { own: true, opponent: true },
+    });
+  }, [battle, reopenVersion]);
   const targets = resolveCalculationTargets(battle, {
     own: calculationTargets.followActual.own
       ? (battle.latest?.activeSlots.own[0] ?? "")
@@ -1099,7 +1114,13 @@ export function BattleEditorView({
             </label>
             <button
               type="button"
-              onClick={() =>
+              onClick={() => {
+                if (
+                  !window.confirm(
+                    "結果を保存して対戦を終了しますか？終了すると、Undo/Redoと仮想状態は利用できなくなります。",
+                  )
+                )
+                  return;
                 apply((editor) =>
                   editBattle(
                     editor,
@@ -1114,8 +1135,8 @@ export function BattleEditorView({
                       finishedAt: new Date().toISOString(),
                     }),
                   ),
-                )
-              }
+                );
+              }}
             >
               結果を保存して終了
             </button>
@@ -1235,6 +1256,8 @@ export function BattleWorkspace({
   const pendingStart = useRef<{ id: string; complete: () => void } | null>(
     null,
   );
+  const [viewVersion, setViewVersion] = useState(0);
+  const [reopenVersion, setReopenVersion] = useState(0);
   useEffect(() => {
     let active = true;
     let opened: BattleLocal | null = null;
@@ -1808,33 +1831,41 @@ export function BattleWorkspace({
                 }
                 if (!row) throw new Error("Missing battle");
                 if (!active()) return;
+                const catalogCurrent =
+                  master?.dataVersion ===
+                  row.editor.battle.versions.dataVersion;
                 setSaved(row);
-                setSpecies([]);
-                setFacts(undefined);
-                setMaster(undefined);
+                setReopenVersion((value) => value + 1);
+                if (!catalogCurrent) {
+                  setSpecies([]);
+                  setFacts(undefined);
+                  setMaster(undefined);
+                }
                 setMessage(
                   "保存内容を復元しました。端末に記録がない対戦はクラウドから取得します。",
                 );
-                try {
-                  const catalog = await session.loadCatalog(
-                    row.editor.battle.versions.dataVersion,
-                  );
-                  if (
-                    catalog.dataVersion !==
-                    row.editor.battle.versions.dataVersion
-                  )
-                    throw new Error("Version mismatch");
-                  if (!active()) return;
-                  setSpecies(
-                    (catalog.master as { species: NamedEntry[] }).species,
-                  );
-                  setFacts(catalog.master as NonNullable<typeof facts>);
-                  setMaster(catalog.master as BattleCatalog);
-                } catch {
-                  if (active())
-                    setMessage(
-                      "端末の保存内容を復元しました。記録された版のカタログを取得・検証できません。入力は保持しています。接続・ログインを確認し、「記録版のカタログ取得を再試行」を押してください。最新版への置換は行いません。日本語検索・判明情報入力・計算は利用できません。",
+                if (!catalogCurrent) {
+                  try {
+                    const catalog = await session.loadCatalog(
+                      row.editor.battle.versions.dataVersion,
                     );
+                    if (
+                      catalog.dataVersion !==
+                      row.editor.battle.versions.dataVersion
+                    )
+                      throw new Error("Version mismatch");
+                    if (!active()) return;
+                    setSpecies(
+                      (catalog.master as { species: NamedEntry[] }).species,
+                    );
+                    setFacts(catalog.master as NonNullable<typeof facts>);
+                    setMaster(catalog.master as BattleCatalog);
+                  } catch {
+                    if (active())
+                      setMessage(
+                        "端末の保存内容を復元しました。記録された版のカタログを取得・検証できません。入力は保持しています。接続・ログインを確認し、「記録版のカタログ取得を再試行」を押してください。最新版への置換は行いません。日本語検索・判明情報入力・計算は利用できません。",
+                      );
+                  }
                 }
               }
             })
@@ -1929,6 +1960,7 @@ export function BattleWorkspace({
                       throw new Error("Local battle conflict");
                     }
                     if (!active()) return;
+                    setViewVersion((value) => value + 1);
                     setSaved(latest);
                     setCandidate(null);
                     setLocalConflict(false);
@@ -1958,7 +1990,8 @@ export function BattleWorkspace({
         <fieldset disabled={manualDisabled}>
           <legend>手動操作</legend>
           <BattleEditorView
-            key={(candidate ?? saved?.editor)?.battle.id}
+            key={`${(candidate ?? saved?.editor)?.battle.id}:${viewVersion}`}
+            reopenVersion={reopenVersion}
             editor={(candidate ?? saved?.editor) as BattleEditor}
             species={species}
             {...(master ? { master } : {})}
