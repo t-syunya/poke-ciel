@@ -20,6 +20,7 @@ import {
   moveBattleHistory,
 } from "../../../packages/domain/src/battle-editor";
 import {
+  type Context,
   individualSchema,
   partySchema,
   showdownIdSchema,
@@ -29,6 +30,7 @@ import type { SyncSession } from "../../../packages/sync/src/session.mjs";
 import build from "../../../tests/fixtures/domain/build-v1.json";
 import catalogFixture from "../../../tests/fixtures/m04-catalog.json";
 import { BattleCalculation, type BattleCatalog } from "./BattleCalculation";
+import { BattleDamageDisplay } from "./BattleDamageDisplay";
 import { BattlefieldPreview, PokemonFrame } from "./BattlePresentation";
 import {
   BattleEditorView,
@@ -93,6 +95,7 @@ type Node = ReactElement<{
   editor?: BattleEditor;
   "aria-label"?: string;
   "aria-live"?: string;
+  role?: string;
   "data-step"?: string;
 }>;
 function elements(input: unknown): Node[] {
@@ -162,6 +165,24 @@ function text(input: unknown): string {
   if (input && typeof input === "object" && "props" in input)
     return text((input as Node).props.children);
   return "";
+}
+function damageRows(tree: unknown) {
+  const table = elements(tree).find((element) => element.type === "table");
+  if (!table) throw new Error("Missing damage table");
+  return elements(table)
+    .filter((element) => element.type === "tr")
+    .slice(1)
+    .map((row) =>
+      elements(row.props.children)
+        .filter((cell) => cell.type === "td")
+        .map((cell) => text(cell.props.children)),
+    );
+}
+function alertText(tree: unknown) {
+  return elements(tree)
+    .filter((element) => element.props.role === "alert")
+    .map(text)
+    .join();
 }
 function preparationGuide(tree: unknown) {
   return elements(tree).find(
@@ -490,13 +511,18 @@ function calculationCatalog(withNames = true): BattleCatalog {
     ],
   };
 }
-function calculationView(editor: BattleEditor, master: BattleCatalog) {
+function calculationView(
+  editor: BattleEditor,
+  master: BattleCatalog,
+  targetLabels?: readonly [string, string],
+) {
+  let currentMaster = master;
   let targets = { own: "", opponent: "" };
   const renderBattle = () => {
     hooks.cursor = 0;
     return BattleCalculation({
       editor,
-      master,
+      master: currentMaster,
       targets,
       change: (next) => {
         targets = next;
@@ -507,17 +533,16 @@ function calculationView(editor: BattleEditor, master: BattleCatalog) {
     elements(tree).filter((element) => element.type === "button");
   buttons(renderBattle())[0]?.props.onClick?.();
   buttons(renderBattle())[1]?.props.onClick?.();
-  const comparison = elements(renderBattle()).find(
-    (element) => typeof element.type === "function",
-  );
-  if (!comparison) throw new Error("Missing comparison");
-  const comparisonProps = comparison.props;
-  const comparisonType = comparison.type as (
-    props: typeof comparisonProps,
-  ) => unknown;
+  for (const label of targetLabels ?? [])
+    button(renderBattle(), label).props.onClick?.();
   const renderComparison = () => {
+    const comparison = elements(renderBattle()).find(
+      (element) => typeof element.type === "function",
+    ) as Node;
     hooks.cursor = 1;
-    return comparisonType(comparisonProps);
+    return (comparison.type as (props: typeof comparison.props) => unknown)(
+      comparison.props,
+    );
   };
   const actualResults = (tree: unknown) => {
     const element = elements(tree).find(
@@ -529,11 +554,83 @@ function calculationView(editor: BattleEditor, master: BattleCatalog) {
   };
   const renderResults = (element: Node) => {
     hooks.cursor = 3;
-    return (element.type as (props: typeof element.props) => unknown)(
+    const tree = (element.type as (props: typeof element.props) => unknown)(
       element.props,
     );
+    return (tree as Node).type === BattleDamageDisplay
+      ? BattleDamageDisplay(
+          (tree as Node).props as Parameters<typeof BattleDamageDisplay>[0],
+        )
+      : tree;
   };
-  return { renderBattle, renderComparison, actualResults, renderResults };
+  const setMaster = (next: BattleCatalog) => {
+    currentMaster = next;
+  };
+  return {
+    renderBattle,
+    renderComparison,
+    actualResults,
+    renderResults,
+    setMaster,
+  };
+}
+function calculationResult(
+  editor: BattleEditor,
+  result: "unsupported" | readonly [number, number] = [120, 340],
+  verified = true,
+) {
+  if (result === "unsupported")
+    return {
+      status: "unsupported" as const,
+      versions: editor.battle.versions,
+      reason: "internal-unsupported-id",
+    };
+  const [minimum, maximum] = result;
+  return {
+    status: "success" as const,
+    versions: editor.battle.versions,
+    verified,
+    distribution: {
+      condition: "unconditional" as const,
+      outcomes: [
+        { damage: minimum, probability: 0.5 },
+        { damage: maximum, probability: 0.5 },
+      ],
+    },
+  };
+}
+function calculationRange(context: Context): readonly [number, number] {
+  const key = `${context.attacker.speciesId}>${context.defender.speciesId}:${context.moveId}`;
+  switch (key) {
+    case "ownalpha>oppalpha:tackle":
+      return [120, 340];
+    case "oppalpha>ownalpha:tackle":
+      return [12, 34];
+    case "ownbeta>oppalpha:bodyslam":
+      return [560, 780];
+    case "oppalpha>ownbeta:tackle":
+    case "oppalpha>ownalpha:bodyslam":
+      return [56, 78];
+    default:
+      throw new Error(`Unexpected calculation context: ${key}`);
+  }
+}
+function mockWorkerResults(
+  result: (request: unknown) => ReturnType<typeof calculationResult>,
+  batches?: unknown[][],
+) {
+  matchupWorker.start.mockImplementation(() => ({
+    run: async (requests: readonly unknown[]) => {
+      batches?.push([...requests]);
+      return {
+        status: "completed" as const,
+        results: requests.map((request) => result(request)),
+        total: requests.length,
+      };
+    },
+    cancel: vi.fn(),
+    dispose: vi.fn(),
+  }));
 }
 beforeEach(() => {
   const rows = new Map<string, string>();
@@ -3039,6 +3136,200 @@ it("正常完了した未対応結果は操作失敗と区別し、内部IDを�
   expect(output).not.toContain(build.speciesId);
   expect(output).not.toContain("synthetic");
   expect(editor).toEqual(before);
+});
+
+it("計算対象変更後は旧範囲を消して計算中を示し、失敗時は旧値なしでalertを出す", async () => {
+  const editor = twoSideMembers();
+  const view = calculationView(editor, targetCatalog(), [
+    "1: 自分甲",
+    "1: 相手甲",
+  ]);
+  mockWorkerResults(() => calculationResult(editor));
+  let results = view.actualResults(view.renderComparison());
+  const render = () => view.renderResults(results);
+  render();
+  hooks.effects.at(-1)?.();
+  await vi.waitFor(() => expect(text(render())).toContain("120–340"));
+  button(view.renderBattle(), "2: 自分乙").props.onClick?.();
+  results = view.actualResults(view.renderComparison());
+  const pending = render();
+  expect(text(pending)).not.toContain("120–340");
+  expect(text(pending)).toContain("計算中");
+  expect(alertText(pending)).toBe("");
+  const partial = calculationResult(editor, [560, 780]);
+  matchupWorker.start.mockImplementation(() => ({
+    run: async (requests: readonly unknown[]) => ({
+      status: "failed" as const,
+      results: [partial],
+      total: requests.length,
+    }),
+    cancel: vi.fn(),
+    dispose: vi.fn(),
+  }));
+  hooks.effects.at(-1)?.();
+  const running = render();
+  expect(text(running)).toContain("計算中");
+  expect(alertText(running)).toBe("");
+  await vi.waitFor(() => expect(text(render())).toContain("再試行"));
+  const failed = render();
+  expect(text(failed)).not.toContain("120–340");
+  expect(text(failed)).not.toContain("560–780");
+  expect(text(failed)).not.toContain("計算中");
+  expect(alertText(failed)).toContain("計算できませんでした。");
+});
+
+it("カタログ参照が変わった場合は同じ入力でも旧範囲を消して計算中にする", async () => {
+  const editor = twoSideMembers();
+  const master = targetCatalog();
+  const view = calculationView(editor, master, ["1: 自分甲", "1: 相手甲"]);
+  mockWorkerResults(() => calculationResult(editor));
+  const render = () =>
+    view.renderResults(view.actualResults(view.renderComparison()));
+  render();
+  hooks.effects.at(-1)?.();
+  await vi.waitFor(() => expect(text(render())).toContain("120–340"));
+
+  view.setMaster({ ...master });
+  const pending = render();
+  expect(text(pending)).not.toContain("120–340");
+  expect(text(pending)).toContain("計算中");
+  expect(alertText(pending)).toBe("");
+});
+
+it("計算対象の変更後、新しい要求に対応する与被範囲を技行へ表示する", async () => {
+  const editor = twoSideMembers();
+  const view = calculationView(editor, targetCatalog(), [
+    "1: 自分甲",
+    "1: 相手甲",
+  ]);
+  const batches: unknown[][] = [];
+  mockWorkerResults(
+    (request) =>
+      calculationResult(
+        editor,
+        calculationRange((request as { payload: Context }).payload),
+      ),
+    batches,
+  );
+  let results = view.actualResults(view.renderComparison());
+  const render = () => view.renderResults(results);
+  render();
+  hooks.effects.at(-1)?.();
+  await vi.waitFor(() => expect(text(render())).toContain("120–340"));
+  expect(damageRows(render())).toEqual([
+    ["与ダメージ", "試験技一", "通常", "120–340"],
+    ["与ダメージ", "試験技一", "急所", "120–340"],
+    ["被ダメージ", "試験技一", "通常", "12–34"],
+    ["被ダメージ", "試験技一", "急所", "12–34"],
+  ]);
+
+  button(view.renderBattle(), "2: 自分乙").props.onClick?.();
+  results = view.actualResults(view.renderComparison());
+  const pending = render();
+  expect(text(pending)).not.toContain("120–340");
+  expect(text(pending)).not.toContain("12–34");
+  expect(text(pending)).toContain("計算中");
+  expect(alertText(pending)).toBe("");
+  hooks.effects.at(-1)?.();
+  await vi.waitFor(() => expect(text(render())).toContain("560–780"));
+  expect(damageRows(render())).toEqual([
+    ["与ダメージ", "試験技二", "通常", "560–780"],
+    ["与ダメージ", "試験技二", "急所", "560–780"],
+    ["被ダメージ", "試験技一", "通常", "56–78"],
+    ["被ダメージ", "試験技一", "急所", "56–78"],
+  ]);
+  expect(
+    (batches[1] ?? []).map((request) => {
+      const { attacker, defender, moveId, critical } = (
+        request as { payload: Context }
+      ).payload;
+      return [attacker.speciesId, defender.speciesId, moveId, critical];
+    }),
+  ).toEqual([
+    ["ownbeta", "oppalpha", "bodyslam", false],
+    ["ownbeta", "oppalpha", "bodyslam", true],
+    ["oppalpha", "ownbeta", "tackle", false],
+    ["oppalpha", "ownbeta", "tackle", true],
+  ]);
+});
+
+it("判明技の変更後、旧範囲を消して変更後の技行に対応する範囲を表示する", async () => {
+  const editor = twoSideMembers();
+  const view = calculationView(editor, targetCatalog(), [
+    "1: 自分甲",
+    "1: 相手甲",
+  ]);
+  const batches: unknown[][] = [];
+  mockWorkerResults(
+    (request) =>
+      calculationResult(
+        editor,
+        calculationRange((request as { payload: Context }).payload),
+      ),
+    batches,
+  );
+  let results = view.actualResults(view.renderComparison());
+  const render = () => view.renderResults(results);
+  render();
+  hooks.effects.at(-1)?.();
+  await vi.waitFor(() => expect(text(render())).toContain("12–34"));
+
+  const opponent = editor.battle.opponent[0];
+  if (!opponent) throw new Error("Missing opponent");
+  editor.battle = revealBattleInfo(editor.battle, {
+    ...opponent.revealed,
+    moves: [showdownIdSchema.parse("bodyslam")],
+  });
+  results = view.actualResults(view.renderComparison());
+  const pending = render();
+  expect(text(pending)).not.toContain("120–340");
+  expect(text(pending)).not.toContain("12–34");
+  expect(text(pending)).toContain("計算中");
+  expect(alertText(pending)).toBe("");
+  hooks.effects.at(-1)?.();
+  await vi.waitFor(() => expect(text(render())).toContain("56–78"));
+  expect(damageRows(render())).toEqual([
+    ["与ダメージ", "試験技一", "通常", "120–340"],
+    ["与ダメージ", "試験技一", "急所", "120–340"],
+    ["被ダメージ", "試験技二", "通常", "56–78"],
+    ["被ダメージ", "試験技二", "急所", "56–78"],
+  ]);
+  expect(
+    (batches[1] ?? []).map((request) => {
+      const { attacker, defender, moveId, critical } = (
+        request as { payload: Context }
+      ).payload;
+      return [attacker.speciesId, defender.speciesId, moveId, critical];
+    }),
+  ).toEqual([
+    ["ownalpha", "oppalpha", "tackle", false],
+    ["ownalpha", "oppalpha", "tackle", true],
+    ["oppalpha", "ownalpha", "bodyslam", false],
+    ["oppalpha", "ownalpha", "bodyslam", true],
+  ]);
+});
+
+it("未検証成功の警告を保持し、未対応では旧範囲を消して候補除外なしを表示する", async () => {
+  const editor = initial();
+  const view = calculationView(editor, calculationCatalog());
+  mockWorkerResults(() => calculationResult(editor, [56, 78], false));
+  let results = view.actualResults(view.renderComparison());
+  const render = () => view.renderResults(results);
+  render();
+  hooks.effects.at(-1)?.();
+  await vi.waitFor(() => expect(text(render())).toContain("未検証"));
+  const completed = render();
+  expect(text(completed)).toContain("56–78");
+  expect(alertText(completed)).toContain("未検証の条件を含みます。");
+  const comparison = view.renderComparison();
+  field(comparison, "レベル").props.onChange?.({ target: { value: "49" } });
+  results = view.actualResults(view.renderComparison());
+  render();
+  mockWorkerResults(() => calculationResult(editor, "unsupported"));
+  hooks.effects.at(-1)?.();
+  await vi.waitFor(() => expect(text(render())).toContain("除外しません"));
+  const unsupported = render();
+  expect(text(unsupported)).not.toContain("56–78");
 });
 
 it("HP入力は不明を保持し、正確値と割合値を別契約として渡す", () => {

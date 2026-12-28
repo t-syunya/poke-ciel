@@ -3,10 +3,11 @@ import type { DamageMaster } from "../../../packages/battle-engine/src/damage";
 import { startMatchupWorker } from "../../../packages/battle-engine/src/worker-browser";
 import type { Battle } from "../../../packages/domain/src/battle";
 import type { BattleEditor } from "../../../packages/domain/src/battle-editor";
-import type {
-  Build,
-  CalculationResult,
-} from "../../../packages/domain/src/index";
+import type { Build } from "../../../packages/domain/src/index";
+import {
+  BattleDamageDisplay,
+  type BattleDamageDisplayState,
+} from "./BattleDamageDisplay";
 import {
   battleCalculations,
   battleSelectionEntries,
@@ -61,8 +62,8 @@ function Results({
   const fingerprint = JSON.stringify([battle, assumption, expand, targets]);
   const [display, setDisplay] = useState<{
     fingerprint: string;
-    results: CalculationResult[] | null;
-    failed: boolean;
+    master: BattleCatalog;
+    state: BattleDamageDisplayState;
   } | null>(null);
   useEffect(() => {
     const [snapshot, opponent, allMoves, selected] = JSON.parse(
@@ -73,14 +74,23 @@ function Results({
         startMatchupWorker(master, snapshot.versions, () => {}, undefined, {
           distribution: "conditional",
         }),
-      (results, failed) => setDisplay({ fingerprint, results, failed }),
+      (results, failed) =>
+        setDisplay({
+          fingerprint,
+          master,
+          state: failed
+            ? { status: "failed" }
+            : results
+              ? { status: "complete", results }
+              : { status: "calculating" },
+        }),
     );
     try {
       void runner.run(
         battleCalculations(master, snapshot, opponent, allMoves, selected),
       );
     } catch {
-      setDisplay({ fingerprint, results: null, failed: true });
+      setDisplay({ fingerprint, master, state: { status: "failed" } });
     }
     return runner.cancel;
   }, [master, fingerprint]);
@@ -90,66 +100,21 @@ function Results({
   } catch (error) {
     return <p role="alert">{calculationErrorMessage(error)}</p>;
   }
-  const current = display?.fingerprint === fingerprint ? display : null;
+  const state: BattleDamageDisplayState =
+    display?.fingerprint === fingerprint && display.master === master
+      ? display.state
+      : { status: "calculating" };
   return (
-    <section aria-label={title}>
-      <h4>{title}</h4>
-      {!rows.length && (
-        <p>
-          計算できる技がありません。相手の判明技を入力するか、「相手の全習得技を展開」を有効にしてください。
-        </p>
-      )}
-      {current?.failed && (
-        <p role="alert">
-          計算できませんでした。対戦の入力は保持しています。「相手の全習得技を展開」を切り替えるか、状態を変更して再試行してください。
-        </p>
-      )}
-      {rows.length > 0 && !current?.results && !current?.failed && (
-        <p>計算中</p>
-      )}
-      <table>
-        <thead>
-          <tr>
-            <th>方向</th>
-            <th>技</th>
-            <th>命中時</th>
-            <th>ダメージ</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row, index) => {
-            const result = current?.results?.[index];
-            const damage =
-              result && result.status !== "unsupported"
-                ? result.distribution.outcomes
-                    .filter((outcome) => outcome.probability > 0)
-                    .map((outcome) => outcome.damage)
-                : [];
-            return (
-              <tr key={`${row.side}-${row.moveId}-${row.critical}`}>
-                <td>{row.side === "own" ? "与ダメージ" : "被ダメージ"}</td>
-                <td>{catalogDisplayName(master.moves, row.moveId)}</td>
-                <td>{row.critical ? "急所" : "通常"}</td>
-                <td>
-                  {!result
-                    ? "—"
-                    : result.status === "unsupported"
-                      ? "未対応・候補を除外しません"
-                      : damage.length
-                        ? `${Math.min(...damage)}–${Math.max(...damage)}`
-                        : "結果なし"}
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-      {current?.results?.some(
-        (result) =>
-          result.status === "partial" ||
-          (result.status === "success" && !result.verified),
-      ) && <p role="alert">未検証の条件を含みます。計算結果は参考値です。</p>}
-    </section>
+    <BattleDamageDisplay
+      title={title}
+      state={state}
+      rows={rows.map((row) => ({
+        key: `${row.side}-${row.moveId}-${row.critical}`,
+        side: row.side,
+        moveName: catalogDisplayName(master.moves, row.moveId),
+        critical: row.critical,
+      }))}
+    />
   );
 }
 
