@@ -6,7 +6,7 @@ import catalog from "../fixtures/m04-catalog.json";
 /** Synthetic HTTP authority; the product inference Worker is never mocked. */
 export async function prepareInference(
   page: Page,
-  freezeClock = true,
+  checkExpiry = false,
   retainedMeta = false,
   expandCandidates = false,
 ) {
@@ -14,7 +14,7 @@ export async function prepareInference(
   const battleId = "11111111-1111-4111-8111-111111111111";
   const ownerId = "m07-product";
   const expiresAt = new Date(
-    now + (freezeClock ? 60_000 : 600_000),
+    now + (checkExpiry ? 60_000 : 600_000),
   ).toISOString();
   const state = {
     currentHp: null,
@@ -83,10 +83,8 @@ export async function prepareInference(
   const writes: Record<string, unknown>[] = [];
   const workers: string[] = [];
   page.on("worker", (worker) => workers.push(worker.url()));
-  if (freezeClock) {
-    await page.clock.install({ time: now });
-    await page.clock.pauseAt(now + 1000);
-  }
+  // Workerは実時計で計算するため、画面の時計も期限の検証までは進める。
+  if (checkExpiry) await page.clock.install();
   await page.route("**/api/me", (route) =>
     route.fulfill({ json: { id: ownerId } }),
   );
