@@ -6,6 +6,11 @@ import {
   showdownIdSchema,
 } from "../../../packages/domain/src/index";
 import { exportHistoryCsv } from "../../../packages/history/src/export-csv.ts";
+import { exportHistoryJson } from "../../../packages/history/src/export-json.ts";
+import {
+  HISTORY_JSON_MAX_BYTES,
+  parseHistoryJson,
+} from "../../../packages/history/src/import-json.ts";
 import type { SyncSession } from "../../../packages/sync/src/session.mjs";
 import { historyAnalysisBattles } from "../../../tests/fixtures/history-analysis.mjs";
 import catalogFixture from "../../../tests/fixtures/m04-catalog.json";
@@ -1150,7 +1155,49 @@ function csvDownloadHarness() {
   return { blob: () => blob, link, page, revokeObjectURL, url };
 }
 
-it("履歴CSVは絞り込んだ本人の検索結果をBlobにして一時リンクから保存し、Blob URLを解放する", async () => {
+type HistoryJsonFile = {
+  size?: number;
+  arrayBuffer: () => Promise<ArrayBuffer>;
+};
+
+function historyJsonBytes(content: string) {
+  return new TextEncoder().encode(content);
+}
+
+function historyJsonInput(tree: unknown) {
+  return descendants(tree).find(
+    (child) =>
+      child.type === "input" &&
+      (child.props as { type?: string }).type === "file",
+  ) as
+    | ReactElement<{
+        accept?: string;
+        onChange?: (event: {
+          target: { files: HistoryJsonFile[] };
+          currentTarget: { files: HistoryJsonFile[] };
+        }) => void;
+      }>
+    | undefined;
+}
+
+function selectHistoryJson(tree: unknown, file: HistoryJsonFile) {
+  const input = historyJsonInput(tree);
+  if (!input?.props.onChange) throw new Error("Missing history JSON input");
+  const files = [file];
+  input.props.onChange({
+    target: { files },
+    currentTarget: { files },
+  });
+}
+
+function alertMarkup(tree: unknown) {
+  return descendants(tree)
+    .filter((node) => (node.props as { role?: string }).role === "alert")
+    .map((node) => renderToStaticMarkup(node))
+    .join("");
+}
+
+it("履歴CSVとJSONは絞り込んだ本人の検索結果をBlobにして一時リンクから保存し、Blob URLを解放する", async () => {
   harness.slots = [];
   const download = csvDownloadHarness();
   const fetchMock = vi.fn();
@@ -1226,12 +1273,28 @@ it("履歴CSVは絞り込んだ本人の検索結果をBlobにして一時リン
   expect(download.page.createElement).toHaveBeenCalledWith("a");
   expect(download.link.click).toHaveBeenCalledTimes(1);
   expect(download.revokeObjectURL).toHaveBeenCalledWith(download.url);
+  download.link.click.mockClear();
+  download.link.click.mockImplementation(() => {
+    expect(download.link.href).toBe(download.url);
+    expect(download.link.download).toBe("battle-history.json");
+    expect(download.revokeObjectURL).toHaveBeenCalledTimes(1);
+  });
+  buttonByText(view(), "JSONをダウンロード")?.props.onClick?.();
+
+  const jsonBlob = download.blob();
+  if (!jsonBlob) throw new Error("JSON Blob was not created");
+  expect(jsonBlob.type).toBe("application/json;charset=utf-8");
+  expect(await jsonBlob.text()).toBe(exportHistoryJson([matching]));
+  expect(await jsonBlob.text()).not.toContain("除外メモ");
+  expect(download.page.createElement).toHaveBeenCalledTimes(2);
+  expect(download.link.click).toHaveBeenCalledTimes(1);
+  expect(download.revokeObjectURL).toHaveBeenCalledTimes(2);
   expect(searchHistory).toHaveBeenCalledTimes(2);
   expect(fetchMock).not.toHaveBeenCalled();
   cleanupFiltered();
 });
 
-it("履歴CSVは空結果でもヘッダーのみのCSVを保存できる", async () => {
+it("履歴CSVとJSONは空結果でもヘッダーのみのCSVと版付きの空JSONを保存できる", async () => {
   harness.slots = [];
   const download = csvDownloadHarness();
   const searchHistory = vi.fn().mockResolvedValue([]);
@@ -1252,10 +1315,17 @@ it("履歴CSVは空結果でもヘッダーのみのCSVを保存できる", asyn
   expect(await blob.text()).toBe(exportHistoryCsv([]));
   expect(download.link.click).toHaveBeenCalledTimes(1);
   expect(download.revokeObjectURL).toHaveBeenCalledWith(download.url);
+  buttonByText(view(), "JSONをダウンロード")?.props.onClick?.();
+  const jsonBlob = download.blob();
+  if (!jsonBlob) throw new Error("JSON Blob was not created");
+  expect(jsonBlob.type).toBe("application/json;charset=utf-8");
+  expect(await jsonBlob.text()).toBe(exportHistoryJson([]));
+  expect(download.link.click).toHaveBeenCalledTimes(2);
+  expect(download.revokeObjectURL).toHaveBeenCalledTimes(2);
   cleanup();
 });
 
-it("履歴検索の取得中と失敗時にはCSVダウンロード操作を表示しない", async () => {
+it("履歴検索の取得中と失敗時にはCSV・JSONダウンロード操作を表示しない", async () => {
   harness.slots = [];
   const page = Object.assign(new EventTarget(), { hidden: false });
   vi.stubGlobal("document", page);
@@ -1272,11 +1342,226 @@ it("履歴検索の取得中と失敗時にはCSVダウンロード操作を表�
   view();
   const cleanup = harness.effect?.() as () => void;
   expect(buttonByText(view(), "CSVをダウンロード")).toBeUndefined();
+  expect(buttonByText(view(), "JSONをダウンロード")).toBeUndefined();
   page.dispatchEvent(new Event("visibilitychange"));
   await vi.waitFor(() =>
     expect(renderToStaticMarkup(view())).toContain("取得できません"),
   );
   expect(buttonByText(view(), "CSVをダウンロード")).toBeUndefined();
+  expect(buttonByText(view(), "JSONをダウンロード")).toBeUndefined();
+  cleanup();
+});
+
+it("履歴JSONの取込プレビューで候補件数を表示し、境界サイズと正当な置換文字を受理し、取消で候補を消去して書込要求を行わない", async () => {
+  harness.slots = [];
+  const page = Object.assign(new EventTarget(), { hidden: false });
+  vi.stubGlobal("document", page);
+  const fetchMock = vi.fn();
+  vi.stubGlobal("fetch", fetchMock);
+  const rows = historyAnalysisBattles().slice(0, 2);
+  const exported = exportHistoryJson(rows);
+  const parsed = parseHistoryJson(exported);
+  const searchHistory = vi.fn().mockResolvedValue(rows);
+  const session = { generation: 0, searchHistory } as unknown as SyncSession;
+  const view = () => {
+    harness.cursor = 0;
+    return BattleHistory({ session, visible: true });
+  };
+  view();
+  const cleanup = harness.effect?.() as () => void;
+  await vi.waitFor(() =>
+    expect(buttonByText(view(), "JSONをダウンロード")).toBeDefined(),
+  );
+  const input = historyJsonInput(view());
+  expect(input).toBeDefined();
+  expect(input?.props.accept).toContain(".json");
+  const file = {
+    size: historyJsonBytes(exported).byteLength,
+    arrayBuffer: vi.fn().mockResolvedValue(historyJsonBytes(exported).buffer),
+  };
+  selectHistoryJson(view(), file);
+  await vi.waitFor(() =>
+    expect(renderToStaticMarkup(view())).toContain(
+      `取込候補: ${parsed.battles.length}件`,
+    ),
+  );
+  expect(file.arrayBuffer).toHaveBeenCalledTimes(1);
+  expect(alertMarkup(view())).not.toContain("履歴JSONを読み込めません。");
+  expect(fetchMock).not.toHaveBeenCalled();
+  buttonByText(view(), "取消")?.props.onClick?.();
+  expect(renderToStaticMarkup(view())).not.toContain("取込候補:");
+  const emptyJson = exportHistoryJson([]);
+  selectHistoryJson(view(), {
+    size: historyJsonBytes(emptyJson).byteLength,
+    arrayBuffer: vi.fn().mockResolvedValue(historyJsonBytes(emptyJson).buffer),
+  });
+  await vi.waitFor(() =>
+    expect(renderToStaticMarkup(view())).toContain("取込候補: 0件"),
+  );
+  expect(alertMarkup(view())).not.toContain("履歴JSONを読み込めません。");
+  expect(fetchMock).not.toHaveBeenCalled();
+  const limitRows = historyAnalysisBattles().slice(0, 1);
+  const limitJson = exportHistoryJson(limitRows);
+  const paddedLimitJson =
+    limitJson +
+    " ".repeat(HISTORY_JSON_MAX_BYTES - historyJsonBytes(limitJson).byteLength);
+  const limitRead = vi
+    .fn()
+    .mockResolvedValue(historyJsonBytes(paddedLimitJson).buffer);
+  selectHistoryJson(view(), {
+    size: HISTORY_JSON_MAX_BYTES,
+    arrayBuffer: limitRead,
+  });
+  await vi.waitFor(() =>
+    expect(renderToStaticMarkup(view())).toContain("取込候補: 1件"),
+  );
+  expect(limitRead).toHaveBeenCalledTimes(1);
+  expect(alertMarkup(view())).not.toContain("履歴JSONを読み込めません。");
+  const replacementRows = historyAnalysisBattles();
+  if (!replacementRows[0]?.result) throw new Error("missing history result");
+  replacementRows[0].result.memo = "正当な置換文字\uFFFDを含むメモ";
+  const replacementJson = exportHistoryJson(replacementRows);
+  selectHistoryJson(view(), {
+    size: historyJsonBytes(replacementJson).byteLength,
+    arrayBuffer: vi
+      .fn()
+      .mockResolvedValue(historyJsonBytes(replacementJson).buffer),
+  });
+  await vi.waitFor(() =>
+    expect(renderToStaticMarkup(view())).toContain("取込候補: 3件"),
+  );
+  expect(alertMarkup(view())).not.toContain("履歴JSONを読み込めません。");
+  expect(fetchMock).not.toHaveBeenCalled();
+  cleanup();
+});
+
+it("履歴JSONの取込に失敗した場合はエラーだけを表示し、容量超過は専用案内とし、取消でエラーを消去して書込要求を行わない", async () => {
+  harness.slots = [];
+  const page = Object.assign(new EventTarget(), { hidden: false });
+  vi.stubGlobal("document", page);
+  const fetchMock = vi.fn();
+  vi.stubGlobal("fetch", fetchMock);
+  const searchHistory = vi.fn().mockResolvedValue([]);
+  const session = { generation: 0, searchHistory } as unknown as SyncSession;
+  const view = () => {
+    harness.cursor = 0;
+    return BattleHistory({ session, visible: true });
+  };
+  view();
+  const cleanup = harness.effect?.() as () => void;
+  await vi.waitFor(() =>
+    expect(buttonByText(view(), "JSONをダウンロード")).toBeDefined(),
+  );
+  const invalid = JSON.stringify({
+    schemaVersion: 2,
+    kind: "history-export",
+    battles: [],
+  });
+  selectHistoryJson(view(), {
+    size: historyJsonBytes(invalid).byteLength,
+    arrayBuffer: vi.fn().mockResolvedValue(historyJsonBytes(invalid).buffer),
+  });
+  await vi.waitFor(() =>
+    expect(alertMarkup(view())).toContain("履歴JSONを読み込めません。"),
+  );
+  expect(renderToStaticMarkup(view())).not.toContain("取込候補:");
+  expect(fetchMock).not.toHaveBeenCalled();
+  buttonByText(view(), "取消")?.props.onClick?.();
+  expect(alertMarkup(view())).not.toContain("履歴JSONを読み込めません。");
+  const tooLarge = vi.fn();
+  selectHistoryJson(view(), {
+    size: HISTORY_JSON_MAX_BYTES + 1,
+    arrayBuffer: tooLarge,
+  });
+  await vi.waitFor(() =>
+    expect(alertMarkup(view())).toContain("履歴JSONが大きすぎます"),
+  );
+  const tooLargeMarkup = alertMarkup(view());
+  expect(tooLargeMarkup).toContain(`${HISTORY_JSON_MAX_BYTES}バイト`);
+  expect(tooLargeMarkup).toContain("検索条件を絞って出力し直してください");
+  expect(tooLargeMarkup).not.toContain("履歴JSONを読み込めません。");
+  expect(tooLarge).not.toHaveBeenCalled();
+  expect(renderToStaticMarkup(view())).not.toContain("取込候補:");
+  expect(fetchMock).not.toHaveBeenCalled();
+  const invalidRows = historyAnalysisBattles().slice(0, 1);
+  if (!invalidRows[0]?.result) throw new Error("missing history result");
+  invalidRows[0].result.memo = "invalid-utf8";
+  const invalidBytes = historyJsonBytes(exportHistoryJson(invalidRows));
+  const marker = historyJsonBytes("invalid-utf8");
+  const markerOffset = invalidBytes.findIndex((_, index) =>
+    marker.every(
+      (byte, markerIndex) => invalidBytes[index + markerIndex] === byte,
+    ),
+  );
+  expect(markerOffset).toBeGreaterThanOrEqual(0);
+  invalidBytes[markerOffset] = 0xff;
+  const invalidRead = vi.fn().mockResolvedValue(invalidBytes.buffer);
+  selectHistoryJson(view(), {
+    size: invalidBytes.byteLength,
+    arrayBuffer: invalidRead,
+  });
+  await vi.waitFor(() =>
+    expect(alertMarkup(view())).toContain("履歴JSONを読み込めません。"),
+  );
+  expect(alertMarkup(view())).not.toContain("履歴JSONが大きすぎます");
+  expect(renderToStaticMarkup(view())).not.toContain("取込候補:");
+  expect(invalidRead).toHaveBeenCalledTimes(1);
+  expect(fetchMock).not.toHaveBeenCalled();
+  cleanup();
+});
+
+it("履歴JSONの連続選択では古い非同期読み込みの結果が新しい候補を上書きしない", async () => {
+  harness.slots = [];
+  const page = Object.assign(new EventTarget(), { hidden: false });
+  vi.stubGlobal("document", page);
+  const fetchMock = vi.fn();
+  vi.stubGlobal("fetch", fetchMock);
+  const searchHistory = vi.fn().mockResolvedValue([]);
+  const session = { generation: 0, searchHistory } as unknown as SyncSession;
+  const view = () => {
+    harness.cursor = 0;
+    return BattleHistory({ session, visible: true });
+  };
+  view();
+  const cleanup = harness.effect?.() as () => void;
+  await vi.waitFor(() =>
+    expect(buttonByText(view(), "JSONをダウンロード")).toBeDefined(),
+  );
+  const oldRead = deferred<ArrayBuffer>();
+  const newRead = deferred<ArrayBuffer>();
+  const oldJson = exportHistoryJson(historyAnalysisBattles().slice(0, 1));
+  const newJson = exportHistoryJson(historyAnalysisBattles().slice(0, 2));
+  const oldCount = parseHistoryJson(oldJson).battles.length;
+  const newCount = parseHistoryJson(newJson).battles.length;
+  selectHistoryJson(view(), { arrayBuffer: () => oldRead.promise });
+  selectHistoryJson(view(), { arrayBuffer: () => newRead.promise });
+  newRead.resolve(historyJsonBytes(newJson).buffer);
+  await vi.waitFor(() =>
+    expect(renderToStaticMarkup(view())).toContain(`取込候補: ${newCount}件`),
+  );
+  oldRead.resolve(historyJsonBytes(oldJson).buffer);
+  await oldRead.promise;
+  await Promise.resolve();
+  const markup = renderToStaticMarkup(view());
+  expect(markup).toContain(`取込候補: ${newCount}件`);
+  expect(markup).not.toContain(`取込候補: ${oldCount}件`);
+  expect(alertMarkup(view())).not.toContain("履歴JSONを読み込めません。");
+  const failedRead = deferred<ArrayBuffer>();
+  const latestRead = deferred<ArrayBuffer>();
+  const latestJson = exportHistoryJson(historyAnalysisBattles());
+  selectHistoryJson(view(), { arrayBuffer: () => failedRead.promise });
+  selectHistoryJson(view(), { arrayBuffer: () => latestRead.promise });
+  latestRead.resolve(historyJsonBytes(latestJson).buffer);
+  await vi.waitFor(() =>
+    expect(renderToStaticMarkup(view())).toContain("取込候補: 3件"),
+  );
+  failedRead.reject(new Error("stale read failed"));
+  await failedRead.promise.catch(() => undefined);
+  await Promise.resolve();
+  const afterFailure = renderToStaticMarkup(view());
+  expect(afterFailure).toContain("取込候補: 3件");
+  expect(afterFailure).not.toContain("履歴JSONを読み込めません。");
+  expect(fetchMock).not.toHaveBeenCalled();
   cleanup();
 });
 
