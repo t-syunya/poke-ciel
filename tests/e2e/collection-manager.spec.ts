@@ -1840,10 +1840,36 @@ test("同期済みボックスをオフライン編集して再読込し、保�
   expect(new Set(sends).size).toBe(1);
 });
 
-test("種族・フォルムを変更すると特性候補を限定し、有効な特性の保持と無効な特性の解除を保存する", async ({
-  page,
-}) => {
-  const extended = abilityCatalog(["pressure"], true);
+for (const rule of ["", "synthetic"]) {
+  test(`種族変更後も特性を保持し、${rule ? "ルール違反の警告中" : "ルール未指定"}に全カタログからの選択を保存できる`, async ({
+    page,
+  }) => saveCatalogSelection(page, rule));
+}
+
+async function saveCatalogSelection(page: Page, rule: string) {
+  const extended = abilityCatalog(["pressure"]);
+  const item = extended.master.items[0];
+  const move = extended.master.moves[0];
+  if (!item || !move) throw new Error("fixture entries missing");
+  extended.master.items.push({
+    ...item,
+    id: "outsideitem",
+    nameJa: "試験外道具",
+  });
+  extended.master.moves.push({
+    ...move,
+    id: "outsidemove",
+    nameJa: "試験外技",
+  });
+  extended.master.items.sort((a, b) =>
+    a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
+  );
+  extended.master.moves.sort((a, b) =>
+    a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
+  );
+  extended.sha256 = createHash("sha256")
+    .update(encode(extended.master))
+    .digest("hex");
 
   let saved: { id: string; build: Record<string, unknown> } | undefined;
   await mockOwner(page, "m04-ability-candidates");
@@ -1869,6 +1895,12 @@ test("種族・フォルムを変更すると特性候補を限定し、有効�
   const speciesSearch = view.getByLabel("種族・フォルムを検索", {
     exact: true,
   });
+  await expect(speciesSearch).toBeVisible();
+  await expect(dialog).toBeHidden();
+  await speciesSearch.fill("試験甲");
+  await speciesSearch.press("Enter");
+  await expect(dialog).toBeVisible();
+
   const species = dialog.getByRole("combobox", {
     name: "種族・フォルム",
     exact: true,
@@ -1877,36 +1909,72 @@ test("種族・フォルムを変更すると特性候補を限定し、有効�
     name: "特性",
     exact: true,
   });
-  await speciesSearch.fill("試験甲");
-  await speciesSearch.press("Enter");
-  await expect(dialog).toBeVisible();
-
+  const itemChoice = dialog.getByRole("combobox", {
+    name: "持ち物",
+    exact: true,
+  });
+  const moveChoice = dialog.getByRole("combobox", {
+    name: "技1",
+    exact: true,
+  });
+  const memo = dialog.getByRole("textbox", { name: "メモ", exact: true });
   await expect(abilityChoice.locator("option")).toHaveText([
     "未選択",
     "試験特性",
     "試験粗皮",
   ]);
-  await abilityChoice.selectOption("pressure");
-  await species.selectOption("beta");
-  await expect(abilityChoice).toHaveValue("pressure");
-  await expect(abilityChoice.locator("option")).toHaveText([
+  await expect(itemChoice.locator("option")).toHaveText([
     "未選択",
-    "試験特性",
+    "試験道具",
+    "試験外道具",
   ]);
-  await species.selectOption("alphaform");
-  await expect(abilityChoice).toHaveValue("");
-  await expect(abilityChoice.locator("option")).toHaveText([
-    "未選択",
-    "試験粗皮",
+  await expect(moveChoice.locator("option")).toHaveText([
+    "空枠",
+    "試験技二",
+    "試験外技",
+    "試験技一",
   ]);
-  await species.selectOption("");
-  await expect(dialog).toBeHidden();
-  await expect(speciesSearch).toBeVisible();
-  await expect(abilityChoice).toBeHidden();
-  await speciesSearch.fill("試験甲");
-  await speciesSearch.press("Enter");
-  await expect(dialog).toBeVisible();
   await abilityChoice.selectOption("roughskin");
+  await itemChoice.selectOption("outsideitem");
+  await moveChoice.selectOption("outsidemove");
+  await memo.fill("未保存の入力");
+  await species.selectOption("beta");
+  await expect(abilityChoice).toHaveValue("roughskin");
+  await expect(abilityChoice.locator("option")).toHaveText([
+    "未選択",
+    "試験特性",
+    "試験粗皮",
+  ]);
+  await expect(itemChoice).toHaveValue("outsideitem");
+  await expect(moveChoice).toHaveValue("outsidemove");
+  await expect(memo).toHaveValue("未保存の入力");
+
+  const review = dialog.getByRole("region", {
+    name: "保存前の合法性検査",
+    exact: true,
+  });
+  const ruleset = dialog.getByLabel("検査ルールID", { exact: true });
+  const inspect = review.getByRole("button", {
+    name: "個体の合法性を検査",
+    exact: true,
+  });
+  await inspect.click();
+  await expect(review).toContainText("ルール未指定（合法性制約なし）");
+  if (rule) {
+    await ruleset.fill(rule);
+    await inspect.click();
+    await expect(review).toContainText("合法性: illegal");
+    await expect(review).toContainText("Ability unavailable");
+    await expect(review).toContainText("Item unavailable");
+    await expect(review).toContainText("Moves unavailable");
+    await expect(review).toContainText(
+      "ルール違反だけでは保存・同期を制限しません。",
+    );
+  }
+  await expect(abilityChoice).toHaveValue("roughskin");
+  await expect(itemChoice).toHaveValue("outsideitem");
+  await expect(moveChoice).toHaveValue("outsidemove");
+  await expect(memo).toHaveValue("未保存の入力");
 
   await dialog
     .getByRole("button", { name: "端末に保存して同期", exact: true })
@@ -1916,10 +1984,12 @@ test("種族・フォルムを変更すると特性候補を限定し、有効�
   await expect
     .poll(() => saved?.build)
     .toMatchObject({
-      speciesId: "alpha",
+      speciesId: "beta",
       abilityId: "roughskin",
+      itemId: "outsideitem",
+      moves: ["outsidemove"],
     });
-});
+}
 
 test("読込中は種族と特性を固定し、取得後も未保存のメモを保持する", async ({
   page,
@@ -2026,7 +2096,7 @@ test("カタログ取得失敗と未知IDでは入力を置換せず、内部ID�
   ).toHaveCount(0);
 });
 
-test("同じ種族を検索から再選択しても候補外の既存特性を保持し、別の種族への変更で解除する", async ({
+test("種族を検索・変更してもカタログ外の特性を名称不明のまま保持する", async ({
   page,
 }) => {
   const view = await openSavedIndividual(
@@ -2048,7 +2118,12 @@ test("同じ種族を検索から再選択しても候補外の既存特性を�
     .selectOption("beta");
   await expect(
     view.getByRole("combobox", { name: "特性", exact: true }),
-  ).toHaveValue("");
+  ).toHaveValue("futureability");
+  await expect(
+    view
+      .getByRole("combobox", { name: "特性", exact: true })
+      .locator("option:checked"),
+  ).toHaveText("名称不明");
 });
 
 const longMemo = `長文メモ${"あ".repeat(800)}${"A".repeat(80)}`;

@@ -20,11 +20,7 @@ import type {
 } from "../../../packages/sync/src/session.mjs";
 import { CatalogChoice, type NamedEntry } from "./CatalogChoice";
 import { CollectionReview } from "./CollectionReview";
-import {
-  catalogDisplayName,
-  rulesetDisplayName,
-  statLabels,
-} from "./freeCalculationPresentation";
+import { rulesetDisplayName, statLabels } from "./freeCalculationPresentation";
 import { NatureChoice } from "./NatureChoice";
 import { assertOwnStatPoints } from "./ownStatPoints";
 
@@ -145,34 +141,30 @@ export type CollectionCatalog = {
   rulesets: NamedEntry[];
 };
 
-export function abilityChoicesForSpecies(
+function abilityChoicesForSpecies(
   speciesId: string,
   catalog: Pick<CollectionCatalog, "species" | "abilities">,
 ) {
-  const allowed = catalog.species.find(
-    (entry) => entry.id === speciesId,
+  const preferred = catalog.species.find(
+    ({ id }) => id === speciesId,
   )?.abilities;
-  if (!allowed?.length) return [];
-  return catalog.abilities.filter((entry) => allowed.includes(entry.id));
+  if (!preferred?.length) return catalog.abilities;
+  return [
+    ...catalog.abilities.filter(({ id }) => preferred.includes(id)),
+    ...catalog.abilities.filter(({ id }) => !preferred.includes(id)),
+  ];
 }
 
 export function changeSpecies(
   value: Extract<CollectionResource, { kind: "individual" }>,
   speciesId: string,
-  catalog: Pick<CollectionCatalog, "species" | "abilities">,
 ) {
   if (value.build.speciesId === speciesId) return value;
-  const abilityChoices = abilityChoicesForSpecies(speciesId, catalog);
   return {
     ...value,
     build: {
       ...value.build,
       speciesId: speciesId as typeof value.build.speciesId,
-      abilityId: abilityChoices.some(
-        (entry) => entry.id === value.build.abilityId,
-      )
-        ? value.build.abilityId
-        : null,
     },
   };
 }
@@ -184,7 +176,6 @@ export function CollectionFields({
   copyMember,
   showInputGuide = true,
   speciesSearchOnly = false,
-  speciesSearchFirst = false,
 }: {
   value: CollectionResource;
   change: (value: CollectionResource) => void;
@@ -192,21 +183,12 @@ export function CollectionFields({
   copyMember?: ((slot: number) => void) | undefined;
   showInputGuide?: boolean | undefined;
   speciesSearchOnly?: boolean;
-  speciesSearchFirst?: boolean;
 }) {
   const memoId = useId();
   const abilityChoices =
     value.kind === "individual" && catalog
       ? abilityChoicesForSpecies(value.build.speciesId, catalog)
       : [];
-  const abilityName =
-    value.kind === "individual" && catalog && value.build.abilityId
-      ? catalogDisplayName(catalog.abilities, value.build.abilityId)
-      : undefined;
-  const abilityKnown =
-    value.kind === "individual" &&
-    !!catalog &&
-    catalog.abilities.some((entry) => entry.id === value.build.abilityId);
   const partyRulesets =
     catalog?.rulesets.map((rule, index) => ({
       ...rule,
@@ -229,7 +211,7 @@ export function CollectionFields({
         value={value.build.speciesId}
         empty="未選択"
         searchOnly
-        onChange={(selected) => change(changeSpecies(value, selected, catalog))}
+        onChange={(selected) => change(changeSpecies(value, selected))}
       />
     );
   }
@@ -285,25 +267,10 @@ export function CollectionFields({
                   value={value.build[key] ?? ""}
                   empty="未選択"
                   missingNameLabel="名称不明"
-                  unknownValueLabel={
-                    key === "abilityId" && abilityKnown
-                      ? `${abilityName ?? "名称不明"}${abilityChoices.some((entry) => entry.id === value.build.abilityId) ? "" : "（選択対象外）"}`
-                      : "名称不明"
-                  }
+                  unknownValueLabel="名称不明"
                   onChange={(selected) => {
                     if (key === "speciesId") {
-                      const changed = changeSpecies(value, selected, catalog);
-                      change(
-                        speciesSearchFirst && selected === ""
-                          ? {
-                              ...changed,
-                              build: {
-                                ...changed.build,
-                                abilityId: value.build.abilityId,
-                              },
-                            }
-                          : changed,
-                      );
+                      change(changeSpecies(value, selected));
                       return;
                     }
                     change({
@@ -996,7 +963,6 @@ export function CollectionManager({
               value={value}
               change={setValue}
               speciesSearchOnly={searchingSpecies && !individualDialogFlow}
-              speciesSearchFirst={speciesSearchFirst}
               registrationDialog={
                 individualDialogFlow
                   ? {
@@ -1138,7 +1104,6 @@ export function CollectionCatalogEditor({
   change,
   copyMember,
   speciesSearchOnly = false,
-  speciesSearchFirst = false,
   registrationDialog,
 }: {
   session: Pick<SyncSession, "loadCatalog">;
@@ -1146,7 +1111,6 @@ export function CollectionCatalogEditor({
   change: (value: CollectionResource) => void;
   copyMember?: ((slot: number) => void) | undefined;
   speciesSearchOnly?: boolean;
-  speciesSearchFirst?: boolean;
   registrationDialog?:
     | {
         open: boolean;
@@ -1282,7 +1246,6 @@ export function CollectionCatalogEditor({
             catalog={catalog}
             copyMember={copyMember}
             speciesSearchOnly
-            speciesSearchFirst={speciesSearchFirst}
           />
         </div>
         {registrationDialog.open &&
@@ -1311,7 +1274,6 @@ export function CollectionCatalogEditor({
                 change={changeDetail}
                 catalog={catalog}
                 copyMember={copyMember}
-                speciesSearchFirst={speciesSearchFirst}
               />
               {registrationDialog.content}
             </dialog>
@@ -1327,7 +1289,6 @@ export function CollectionCatalogEditor({
         catalog={catalog}
         copyMember={copyMember}
         speciesSearchOnly={speciesSearchOnly}
-        speciesSearchFirst={speciesSearchFirst}
       />
     </>
   );
