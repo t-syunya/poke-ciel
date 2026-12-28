@@ -43,7 +43,7 @@ API・DB・依存関係・計算式・行動候補・公開は変更しない。
 
 ## 検証
 
-- 関連単体: `node_modules/.bin/vitest run apps/web/src/BattleWorkspace.test.tsx apps/web/src/battleCalculationModel.test.ts --coverage.enabled=false` は2ファイル58件成功。明示開閉、選出保持、先発・選出順の射影と表示、開始一回、Undo、計算対象変更の非更新を含む。
+- 関連単体: `node_modules/.bin/vitest run apps/web/src/BattleWorkspace.test.tsx apps/web/src/battleCalculationModel.test.ts --coverage.enabled=false` は2ファイル59件成功。明示開閉、選出保持、先発・選出順の射影と表示、開始一回、Undo、計算対象変更の非更新を含む。
 - 整形・型: 変更した TypeScript 6ファイルの `biome check` と `node --run typecheck` は成功。`node --run build` も成功した（既存の500kB超チャンク警告あり）。
 - Chromium 試験: `tests/e2e/battle-workspace.spec.ts` に、選出中計算の開閉と計算対象切替、選出と相手枠の保持、開始一回の保存通知・書込み、開始後と再読込後の先発表示を追加した。`playwright test --list` は10件を認識した。
 - Chromium 実行: 該当試験を実行したが、プレビューサーバー起動時に `listen EPERM 127.0.0.1` となり、ブラウザ試験開始前に停止した。未実行を成功扱いにはせず、TCP待受けが許可される PR の `make check-browser`（CI の `Checks / check`）へ委託する。実ブラウザでの画面差分、操作回帰、取得画像は未確認である。
@@ -52,7 +52,7 @@ API・DB・依存関係・計算式・行動候補・公開は変更しない。
 
 ## 差分内訳
 
-比較元は `5012a7d` とする。追加と削除の合計は536行で、実装136行、試験299行、
+比較元は `e59b793` とする。追加と削除の合計は536行で、実装136行、試験299行、
 文書101行である。文書101行はタスク記録64行、仕様更新8行、Backlog記録29行の合計
 である。内訳は、実装が
 `BattleWorkspace.tsx` 71行、`BattleCalculation.tsx` 26行、
