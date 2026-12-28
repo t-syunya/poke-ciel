@@ -135,3 +135,18 @@ Run 164 の検索部分のみを移植。`battleSchema` で検証・複製し、
 `{ kind: "unknown" }` なら `unrecorded.items`、値があれば `items` に数える。
 
 集計は同期済みの長期対戦だけを対象にし、一時推定、7日削除、原本保持、DB・公開APIには触れない。
+
+## TASK-49 履歴の検索結果をCSVに変換する（FR-21/22/25）
+
+`exportHistoryCsv(input, filter)` は、呼び出し側で本人分に限定した検証済み `Battle` を
+`searchHistory` と同じ条件・順序で絞り込み、1対戦1行のCSV文字列を返す。未終了の対戦と
+条件不一致は含めず、入力は変更しない。該当がなければヘッダーだけを返す。
+
+列は `id`、`startedAt`、`finishedAt`、`outcome`、`partyId`、`partyRevision`、`rulesetId`、
+`dataVersion`、`engineVersion`、`own`、`opponent`、`tags`、`reason`、`memo` の順とする。
+`own`・`opponent` は6枠の種族IDを `|` で連結し、空枠は空欄にする。`tags` は各タグ内の `\` と
+`|` をそれぞれ `\\` と `\|` に置換してから `|` で連結する。
+レコードの区切りはCRLFとし、セルに引用符・カンマ・改行を含む場合はRFC 4180に従って引用する。
+数式として解釈され得る先頭文字のセルは先頭に `'` を付けて無効化し、日本語はそのまま保持する。
+CSVは本人向けの出力に限定し、保存・共有同意・集計・7日削除対象の一時情報には触れず、
+DB・公開API・権限境界を変更しない。
