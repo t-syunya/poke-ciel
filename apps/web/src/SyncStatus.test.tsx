@@ -1,7 +1,10 @@
 import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
-import { buildSchema } from "../../../packages/domain/src/index";
+import {
+  buildSchema,
+  showdownIdSchema,
+} from "../../../packages/domain/src/index";
 import type { SyncSession } from "../../../packages/sync/src/session.mjs";
 import { historyAnalysisBattles } from "../../../tests/fixtures/history-analysis.mjs";
 import catalogFixture from "../../../tests/fixtures/m04-catalog.json";
@@ -17,6 +20,7 @@ import {
 } from "./freeCalculationModel";
 import { HistoryAnalysis } from "./HistoryAnalysis";
 import { HistoryCalculation } from "./HistoryCalculation";
+import { MetaLookup } from "./MetaStatistics";
 import { SyncStatus } from "./SyncStatus";
 import { TemporaryInfo } from "./TemporaryInfo";
 import { WorkspaceNavigation } from "./WorkspaceNavigation";
@@ -1217,6 +1221,7 @@ it("履歴が空でも本人の対戦分析と分析・遭遇記録なしを表�
   expect(html).toContain('aria-label="本人の対戦分析"');
   expect(html).toContain("構築版の分析: 記録なし");
   expect(html).toContain("遭遇なし（6枠構築の記録なし）");
+  expect(html).toContain("比較できる種族がありません。");
   cleanup?.();
 });
 
@@ -1256,6 +1261,215 @@ it("本人の対戦分析を構築版で切り替え、勝率・選出率・遭�
   expect(html).toContain("第1枠: 100%（1/1）");
   expect(html).toContain("第1枠・第2枠: 1回、100%（1/1）");
   expect(html).toContain("squirtle：2件");
+});
+
+it("本人の対戦分析と最新環境の比較候補を構築版に合わせて更新する", () => {
+  harness.slots = [];
+  const battles = historyAnalysisBattles();
+  const later = battles.find((battle) => battle.partyRevision === 1);
+  const laterSlot = later?.own[0];
+  if (!laterSlot) throw new Error("Missing later build slot");
+  laterSlot.speciesId = showdownIdSchema.parse("own3");
+  if (laterSlot.startBuild)
+    laterSlot.startBuild.speciesId = laterSlot.speciesId;
+  const view = () => {
+    harness.cursor = 0;
+    return HistoryAnalysis({ battles });
+  };
+  const selectByLabel = (tree: unknown, label: string) =>
+    descendants(tree).find(
+      (element) =>
+        element.type === "select" &&
+        (element.props as { "aria-label"?: string })["aria-label"] === label,
+    ) as
+      | ReactElement<{
+          value?: string;
+          onChange?: (event: { target: { value: string } }) => void;
+        }>
+      | undefined;
+
+  let tree = view();
+  const html = renderToStaticMarkup(tree);
+  expect(html).toContain("最新環境との比較");
+  expect(html).toContain("環境統計を取得中");
+  const build = selectByLabel(tree, "構築版");
+  const initialCandidate = selectByLabel(tree, "環境比較対象");
+  if (!build || !initialCandidate)
+    throw new Error("Missing history comparison selectors");
+  const buildOptions = descendants(build).filter(
+    (element) => element.type === "option",
+  ) as ReactElement<{ value?: string }>[];
+  const initialOptions = descendants(initialCandidate).filter(
+    (element) => element.type === "option",
+  ) as ReactElement<{ value?: string; children?: unknown }>[];
+  expect(initialCandidate.props.value).toBe("own1");
+  expect(initialOptions[0]?.props.children).toBe("第1枠: own1");
+  expect(renderToStaticMarkup(initialCandidate)).toContain("bulbasaur");
+
+  initialCandidate.props.onChange?.({ target: { value: "bulbasaur" } });
+  tree = view();
+  const sharedCandidate = selectByLabel(tree, "環境比較対象");
+  if (!sharedCandidate)
+    throw new Error("Missing shared history comparison selector");
+  expect(sharedCandidate.props.value).toBe("bulbasaur");
+
+  const buildBefore = selectByLabel(tree, "構築版");
+  if (!buildBefore) throw new Error("Missing build selector");
+  buildBefore.props.onChange?.({
+    target: { value: buildOptions[1]?.props.value ?? "" },
+  });
+  tree = view();
+  const retainedCandidate = selectByLabel(tree, "環境比較対象");
+  if (!retainedCandidate)
+    throw new Error("Missing retained history comparison selector");
+  expect(retainedCandidate.props.value).toBe("bulbasaur");
+
+  const switchedBuild = selectByLabel(tree, "構築版");
+  if (!switchedBuild) throw new Error("Missing switched build selector");
+  switchedBuild.props.onChange?.({
+    target: { value: buildOptions[0]?.props.value ?? "" },
+  });
+  tree = view();
+  const restoredCandidate = selectByLabel(tree, "環境比較対象");
+  if (!restoredCandidate)
+    throw new Error("Missing restored history comparison selector");
+  restoredCandidate.props.onChange?.({ target: { value: "own1" } });
+  tree = view();
+  const removedCandidate = selectByLabel(tree, "環境比較対象");
+  if (!removedCandidate)
+    throw new Error("Missing removed history comparison selector");
+  expect(removedCandidate.props.value).toBe("own1");
+
+  const finalBuild = selectByLabel(tree, "構築版");
+  if (!finalBuild) throw new Error("Missing final build selector");
+  finalBuild.props.onChange?.({
+    target: { value: buildOptions[1]?.props.value ?? "" },
+  });
+  tree = view();
+  const updatedCandidate = selectByLabel(tree, "環境比較対象");
+  if (!updatedCandidate)
+    throw new Error("Missing updated history comparison selector");
+  const updatedOptions = descendants(updatedCandidate).filter(
+    (element) => element.type === "option",
+  ) as ReactElement<{ children?: unknown }>[];
+  expect(updatedCandidate.props.value).toBe("own3");
+  expect(updatedOptions[0]?.props.children).toBe("第1枠: own3");
+  expect(renderToStaticMarkup(updatedCandidate)).toContain("bulbasaur");
+});
+
+it("履歴の環境統計が認証失効を返した場合だけセッションを隠し、統計取得の失敗では本人の対戦分析を保持する", async () => {
+  const page = Object.assign(new EventTarget(), { hidden: false });
+  vi.stubGlobal("document", page);
+  vi.stubGlobal("window", { addEventListener() {}, removeEventListener() {} });
+  const battles = historyAnalysisBattles();
+  for (const { status, hidden } of [
+    { status: 401, hidden: true },
+    { status: 403, hidden: true },
+    { status: 503, hidden: false },
+    { status: 200, hidden: false },
+  ]) {
+    harness.slots = [];
+    const session = {
+      generation: 0,
+      hide: vi.fn(),
+      searchHistory: vi.fn().mockResolvedValue(battles),
+    } as unknown as SyncSession & { hide: ReturnType<typeof vi.fn> };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(
+        status === 200 ? Response.json({}) : new Response(null, { status }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+    const view = () => {
+      harness.cursor = 0;
+      return renderToStaticMarkup(BattleHistory({ session, visible: true }));
+    };
+    expect(view()).toContain("対戦履歴を取得中");
+    const cleanupSearch = harness.effect?.() as () => void;
+    await vi.waitFor(() => expect(view()).toContain("本人の対戦分析"));
+    const cleanupMeta = harness.effect?.() as () => void;
+    if (hidden)
+      await vi.waitFor(() => expect(session.hide).toHaveBeenCalledTimes(1));
+    else
+      await vi.waitFor(() =>
+        expect(view()).toContain("環境統計は利用できません"),
+      );
+    expect(view()).toContain("勝率: 50%（1/2）");
+    if (!hidden) expect(session.hide).not.toHaveBeenCalled();
+    cleanupMeta();
+    cleanupSearch();
+  }
+});
+
+it("履歴の環境統計はセッション世代が変わった後の認証失効ではセッションを隠さない", async () => {
+  harness.slots = [];
+  const page = Object.assign(new EventTarget(), { hidden: false });
+  vi.stubGlobal("document", page);
+  vi.stubGlobal("window", { addEventListener() {}, removeEventListener() {} });
+  let resolve!: (response: Response) => void;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockReturnValue(
+      new Promise<Response>((finish) => {
+        resolve = finish;
+      }),
+    ),
+  );
+  const sessionState = {
+    generation: 0,
+    hide: vi.fn(),
+    searchHistory: vi.fn().mockResolvedValue(historyAnalysisBattles()),
+  };
+  const session = sessionState as unknown as SyncSession;
+  const view = () => {
+    harness.cursor = 0;
+    return renderToStaticMarkup(BattleHistory({ session, visible: true }));
+  };
+  view();
+  const cleanupSearch = harness.effect?.() as () => void;
+  await vi.waitFor(() => expect(view()).toContain("本人の対戦分析"));
+  const cleanupMeta = harness.effect?.() as () => void;
+  sessionState.generation++;
+  resolve(new Response(null, { status: 403 }));
+  await vi.waitFor(() => expect(view()).toContain("環境統計は利用できません"));
+  expect(sessionState.hide).not.toHaveBeenCalled();
+  cleanupMeta();
+  cleanupSearch();
+});
+
+it("履歴の環境統計は種族を切り替える前の要求が返した認証失効を無視する", async () => {
+  harness.slots = [];
+  const first = deferred<Response>();
+  const second = deferred<Response>();
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise),
+  );
+  const lost = vi.fn();
+  const view = (speciesId: string) => {
+    harness.cursor = 0;
+    return MetaLookup({ speciesId, onAuthenticationLost: lost });
+  };
+  view("own1");
+  const cleanupFirst = harness.effect?.() as () => void;
+  cleanupFirst();
+  view("bulbasaur");
+  const cleanupSecond = harness.effect?.() as () => void;
+  first.resolve(new Response(null, { status: 401 }));
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(lost).not.toHaveBeenCalled();
+  second.resolve(new Response(null, { status: 503 }));
+  await vi.waitFor(() =>
+    expect(renderToStaticMarkup(view("bulbasaur"))).toContain(
+      "環境統計は利用できません",
+    ),
+  );
+  expect(lost).not.toHaveBeenCalled();
+  cleanupSecond();
 });
 
 it("競合・保存停止をデータ管理の非表示領域から分離して通知する", () => {

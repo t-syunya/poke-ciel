@@ -11,6 +11,7 @@ import {
   partySchema,
 } from "../../packages/domain/src/index";
 import { encode } from "../../packages/master/src/catalog.mjs";
+import { normalizeSynthetic } from "../../packages/meta/src/index";
 import { battleResource } from "../fixtures/battle-resource.mjs";
 import { historyAnalysisBattles } from "../fixtures/history-analysis.mjs";
 import rawCatalog from "../fixtures/m04-catalog.json";
@@ -108,6 +109,40 @@ const analysisItems = historyAnalysisBattles().map((payload) => ({
   revision: payload.revision,
   payload,
 }));
+
+function staleMeta(speciesId: string) {
+  return {
+    status: "stale",
+    version: "a".repeat(64),
+    data: normalizeSynthetic(
+      {
+        showdownId: speciesId,
+        format: "Singles",
+        season: "Current",
+        date: "2026-12-06",
+        rows: [
+          {
+            category: "move",
+            name: "syntheticmove",
+            rank: 1,
+            percentage: "",
+            percentage_value: null,
+          },
+        ],
+      },
+      speciesId,
+      {
+        species: { [speciesId]: speciesId },
+        move: { syntheticmove: "合成技" },
+        held_item: {},
+        ability: {},
+        stat_alignment: {},
+        teammate: {},
+      },
+      Date.parse("2026-12-06T00:00:00.000Z"),
+    ),
+  };
+}
 
 test.beforeEach(async ({ page }) => {
   await page.route("**/api/me", (route) =>
@@ -234,6 +269,183 @@ test("本人の対戦分析を構築版で切り替え、記録なしと本人�
   await expect(
     page.getByText("本人確認ができるまで対戦履歴は表示されません。"),
   ).toBeVisible();
+});
+
+test("履歴の本人分析は環境統計の旧版・欠損・利用不可でも保持される", async ({
+  page,
+}) => {
+  const metaRequests: string[] = [];
+  await page.route("**/api/meta?*", (route) => {
+    const speciesId = new URL(route.request().url()).searchParams.get(
+      "speciesId",
+    );
+    if (!speciesId) return route.fulfill({ status: 400, json: {} });
+    metaRequests.push(speciesId);
+    if (speciesId === "own2") return route.fulfill({ status: 503, json: {} });
+    return route.fulfill({ json: staleMeta(speciesId) });
+  });
+  await page.route("**/api/resources?kind=battle", (route) =>
+    route.fulfill({
+      json: { items: analysisItems, nextCursor: null },
+    }),
+  );
+  await page.goto(url);
+  await page.getByRole("button", { name: "対戦履歴" }).click();
+  const history = page.locator("#workspace-history");
+  await history.getByRole("button", { name: "履歴を検索" }).click();
+  const analysis = history.getByRole("region", {
+    name: "本人の対戦分析",
+    exact: true,
+  });
+  const environment = history.getByRole("region", {
+    name: "最新環境との比較",
+    exact: true,
+  });
+  const candidate = history.getByLabel("環境比較対象", { exact: true });
+  await expect(analysis).toBeVisible();
+  await expect(environment).toBeVisible();
+  await expect(candidate.locator("option:checked")).toHaveText("第1枠: own1");
+  await expect(candidate).toContainText("bulbasaur");
+  await expect(environment).toContainText("旧正常版");
+  await expect(environment).toContainText("欠損あり");
+  await expect(environment).toContainText("割合不明");
+  await expect(
+    environment.locator("section li", { hasText: "0%" }),
+  ).toHaveCount(0);
+  await expect(environment.locator("section p", { hasText: "0%" })).toHaveCount(
+    0,
+  );
+  await expect(analysis).toContainText(/勝率[\s\S]*50(?:\.0+)?%/);
+  await expect(analysis).toContainText(/選出率[\s\S]*50(?:\.0+)?%/);
+  const encounters = analysis.getByRole("region", {
+    name: "遭遇結果",
+    exact: true,
+  });
+  await expect(encounters).toContainText("bulbasaur");
+  await expect(encounters).toContainText("squirtle");
+  expect(metaRequests[0]).toBe("own1");
+
+  const own2 = candidate.locator("option").filter({ hasText: "own2" }).first();
+  const own2Value = await own2.getAttribute("value");
+  if (own2Value === null) throw new Error("Missing own2 environment target");
+  await candidate.selectOption(own2Value);
+  await expect(environment).toContainText("環境統計は利用できません");
+  await expect(environment).not.toContainText("旧正常版");
+  await expect(analysis).toContainText(/勝率[\s\S]*50(?:\.0+)?%/);
+  await expect(analysis).toContainText(/選出率[\s\S]*50(?:\.0+)?%/);
+  await expect(encounters).toContainText("bulbasaur");
+  await expect(encounters).toContainText("squirtle");
+  expect(metaRequests).toContain("own2");
+});
+
+test("履歴の環境統計は取得中の種族切替と画面離脱後に届いた遅延応答を表示しない", async ({
+  page,
+}) => {
+  const metaResponses = Object.fromEntries(
+    [
+      "own1",
+      "own2",
+      "bulbasaur",
+      "charizard",
+      "mew",
+      "pikachu",
+      "snorlax",
+      "squirtle",
+    ].map((speciesId) => [speciesId, staleMeta(speciesId)]),
+  );
+  await page.addInitScript((responses: Record<string, unknown>) => {
+    const nativeFetch = window.fetch;
+    const heldOnce = new Set<string>();
+    const pending = new Map<string, (response: Response) => void>();
+    const state = {
+      aborted: [] as string[],
+      finish(speciesId: string) {
+        const resolve = pending.get(speciesId);
+        if (!resolve) throw new Error(`No pending meta request: ${speciesId}`);
+        pending.delete(speciesId);
+        resolve(Response.json(responses[speciesId]));
+      },
+    };
+    Object.assign(window, { metaLookupState: state });
+    window.fetch = (input, init) => {
+      const requestUrl = input instanceof Request ? input.url : String(input);
+      const request = new URL(requestUrl, window.location.href);
+      if (request.pathname !== "/api/meta") return nativeFetch(input, init);
+      const speciesId = request.searchParams.get("speciesId") ?? "";
+      if (
+        (speciesId !== "own1" && speciesId !== "own2") ||
+        heldOnce.has(speciesId)
+      )
+        return Promise.resolve(Response.json(responses[speciesId]));
+      heldOnce.add(speciesId);
+      return new Promise<Response>((resolve) => {
+        pending.set(speciesId, resolve);
+        init?.signal?.addEventListener(
+          "abort",
+          () => state.aborted.push(speciesId),
+          { once: true },
+        );
+      });
+    };
+  }, metaResponses);
+  await page.route("**/api/resources?kind=battle", (route) =>
+    route.fulfill({ json: { items: analysisItems, nextCursor: null } }),
+  );
+  const finishMeta = (speciesId: string) =>
+    page.evaluate((id) => {
+      (
+        window as unknown as {
+          metaLookupState: { finish: (speciesId: string) => void };
+        }
+      ).metaLookupState.finish(id);
+    }, speciesId);
+  await page.goto(url);
+  await page.getByRole("button", { name: "対戦履歴", exact: true }).click();
+  const history = page.locator("#workspace-history");
+  const analysis = history.getByRole("region", {
+    name: "本人の対戦分析",
+    exact: true,
+  });
+  const environment = history.getByRole("region", {
+    name: "最新環境との比較",
+    exact: true,
+  });
+  const candidate = history.getByLabel("環境比較対象", { exact: true });
+  await expect(analysis).toBeVisible();
+  await expect(candidate).toHaveValue("own1");
+  await expect(environment).toContainText("環境統計を取得中");
+
+  await candidate.selectOption("bulbasaur");
+  await expect(candidate).toHaveValue("bulbasaur");
+  await expect(environment).toContainText("種族・フォルム: bulbasaur");
+  await finishMeta("own1");
+  await expect(candidate).toHaveValue("bulbasaur");
+  await expect(environment).toContainText("種族・フォルム: bulbasaur");
+  await expect(environment).not.toContainText("種族・フォルム: own1");
+  await expect(analysis).toContainText(/勝率[\s\S]*50(?:\.0+)?%/);
+
+  await candidate.selectOption("own2");
+  await expect(environment).toContainText("環境統計を取得中");
+  await page.getByRole("button", { name: "環境統計", exact: true }).click();
+  await expect(history).toBeHidden();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (
+            window as unknown as {
+              metaLookupState: { aborted: string[] };
+            }
+          ).metaLookupState.aborted,
+      ),
+    )
+    .toContain("own2");
+  await finishMeta("own2");
+  await page.getByRole("button", { name: "対戦履歴", exact: true }).click();
+  await expect(analysis).toBeVisible();
+  await expect(candidate).toHaveValue("own1");
+  await expect(environment).toContainText("種族・フォルム: own1");
+  await expect(environment).not.toContainText("種族・フォルム: own2");
 });
 
 test("履歴の当時版と最新版を独立した仮想下書きで比較する", async ({ page }) => {

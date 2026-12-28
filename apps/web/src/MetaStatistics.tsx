@@ -68,6 +68,61 @@ export function MetaContent({
   );
 }
 
+export function MetaLookup({
+  speciesId,
+  speciesName,
+  onAuthenticationLost,
+}: {
+  speciesId: string;
+  speciesName?: string;
+  onAuthenticationLost?: () => void;
+}) {
+  const [response, setResponse] = useState<{
+    speciesId: string;
+    result: MetaResult;
+  } | null>(null);
+  // Generation changes replace this callback and cancel requests from the old session.
+  useEffect(() => {
+    let active = true;
+    const controller = new AbortController();
+    setResponse(null);
+    void fetch(`/api/meta?speciesId=${encodeURIComponent(speciesId)}`, {
+      credentials: "same-origin",
+      cache: "no-store",
+      signal: controller.signal,
+    })
+      .then(async (result) => {
+        if (result.status === 401 || result.status === 403) {
+          if (active) onAuthenticationLost?.();
+          throw new Error("unavailable");
+        }
+        if (!result.ok) throw new Error("unavailable");
+        return parseMetaResponse(await result.json(), speciesId);
+      })
+      .then((result) => {
+        if (active) setResponse({ speciesId, result });
+      })
+      .catch(() => {
+        if (active)
+          setResponse({
+            speciesId,
+            result: { status: "unavailable", version: null, data: null },
+          });
+      });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [speciesId, onAuthenticationLost]);
+  if (response?.speciesId !== speciesId) return <p>環境統計を取得中</p>;
+  return (
+    <MetaContent
+      result={response.result}
+      {...(speciesName === undefined ? {} : { speciesName })}
+    />
+  );
+}
+
 // Request identity and cleanup prevent a slow previous-form response from being
 // rendered after switching species or signing out. Nothing is persisted offline.
 export function MetaStatistics({ authenticated }: { authenticated: boolean }) {
