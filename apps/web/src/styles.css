@@ -133,6 +133,19 @@ textarea:disabled {
   box-shadow: var(--ui-shadow);
   padding: 15px;
 }
+.battle-preparation-guide {
+  display: grid;
+  min-width: 0;
+  max-width: 100%;
+  gap: 0.5rem;
+  margin-block: 1rem;
+  border-left: 4px solid var(--ui-accent);
+  overflow-wrap: anywhere;
+}
+.battle-preparation-guide h3,
+.battle-preparation-guide p {
+  margin: 0;
+}
 .workspace-notice {
   grid-column: 1 / -1;
 }
