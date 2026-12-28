@@ -9,6 +9,7 @@ import {
 import {
   activateBattle,
   type Battle,
+  type BattleMember,
   type BattleResult,
   type BattleState,
   battleSchema,
@@ -43,6 +44,7 @@ import {
   PokemonFrame,
   pokemonName,
 } from "./BattlePresentation";
+import { battleSelectionEntries } from "./battleCalculationModel";
 import {
   type BattleLocal,
   type LocalBattle,
@@ -61,6 +63,35 @@ const battleStatusLabels: Record<Battle["status"], string> = {
   active: "対戦中",
   finished: "終了済み",
 };
+
+function BattleSelectionSummary({
+  members,
+  species,
+}: {
+  members: (BattleMember | null)[];
+  species: NamedEntry[];
+}) {
+  const selected = battleSelectionEntries(members).filter(
+    (entry) => entry.member.selection.status === "selected",
+  );
+  const lead = selected.find((entry) => entry.lead);
+  const orderText = selected.length
+    ? selected
+        .map((entry) => {
+          const name = pokemonName(species, entry.member.speciesId);
+          return entry.order === null
+            ? `${name}（順序未指定）`
+            : `${entry.order}. ${name}`;
+        })
+        .join("、")
+    : "未指定";
+  return (
+    <p className="battle-selection-summary">
+      先発: {lead ? pokemonName(species, lead.member.speciesId) : "未指定"} /
+      選出順: {orderText}
+    </p>
+  );
+}
 
 function StateInput({
   value,
@@ -508,6 +539,8 @@ export function BattleEditorView({
 }) {
   const battle = editor.battle;
   const workspaceId = useId();
+  const [selectionCalculationsOpen, setSelectionCalculationsOpen] =
+    useState(false);
   const [error, setError] = useState("");
   const [outcome, setOutcome] = useState<BattleResult["outcome"]>("unknown");
   const [reason, setReason] = useState("");
@@ -540,6 +573,7 @@ export function BattleEditorView({
             ? "選出を確認し、場に出すポケモンを選びます。"
             : "確認できた情報だけを手動で記録します。推定とは別に保存されます。"}
         </p>
+        <BattleSelectionSummary members={battle[side]} species={species} />
         {battle[side].map((member, slot) => (
           <fieldset key={member?.id ?? `empty-${slot}`}>
             <legend>枠{slot + 1}</legend>
@@ -741,18 +775,17 @@ export function BattleEditorView({
   return (
     <section aria-label="対戦編集" data-phase={battle.status}>
       <style>{`
-        [data-phase="preparing"] .battle-center,
         [data-phase="preparing"] .battle-layout-controls,
         [data-phase="preparing"] .battle-mock { display: none; }
         [data-phase="preparing"] .battle-columns { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
         [data-phase="preparing"] .battle-known { grid-column: 2; grid-row: 1; }
-        [data-phase="preparing"]:has(.selection-calculations[open]) .battle-center {
-          display: block; grid-column: 1 / -1; grid-row: 2;
-        }
+        [data-phase="preparing"] .battle-center { grid-column: 1 / -1; grid-row: 2; }
+        .battle-selection-summary { margin: 0 0 12px; padding: 8px 10px; border-left: 3px solid #5750c7; border-radius: 6px; background: #eef1fa; color: #27324a; font-size: .9rem; line-height: 1.6; overflow-wrap: anywhere; }
+        .battle-known > .battle-selection-summary { flex-basis: 100%; margin: 0; }
         @media (max-width: 650px) {
           [data-phase="preparing"] .battle-columns { grid-template-columns: minmax(0, 1fr) !important; }
           [data-phase="preparing"] .battle-known { grid-column: 1; grid-row: 2; }
-          [data-phase="preparing"]:has(.selection-calculations[open]) .battle-center { grid-row: 3; }
+          [data-phase="preparing"] .battle-center { grid-row: 3; }
         }
       `}</style>
       <h2>
@@ -767,8 +800,16 @@ export function BattleEditorView({
           <p>
             ゲームで相手のパーティが見えたら入力し、自分の選出を指定してください。入力は保存され、「対戦開始」で引き継ぎます。
           </p>
-          <details className="selection-calculations">
-            <summary>選出中の計算を表示</summary>
+          <details
+            className="selection-calculations"
+            open={selectionCalculationsOpen}
+            onToggle={(event) =>
+              setSelectionCalculationsOpen(event.currentTarget.open)
+            }
+          >
+            <summary aria-controls={`${workspaceId}-center`}>
+              選出中の計算を表示
+            </summary>
             <p>パーティ入力の下で、実際と仮想を区別して比較できます。</p>
           </details>
         </>
@@ -816,6 +857,9 @@ export function BattleEditorView({
             <section
               id={`${workspaceId}-center`}
               tabIndex={-1}
+              hidden={
+                battle.status === "preparing" && !selectionCalculationsOpen
+              }
               className="battle-center"
               aria-label="実際と仮想の手動状態"
             >
@@ -1017,7 +1061,9 @@ export function BattleWorkspace({
     abilities: NamedEntry[];
     items: NamedEntry[];
   }>();
-  const [message, setMessage] = useState("");
+  const [message, setMessageState] = useState({ text: "", version: 0 });
+  const setMessage = (text: string) =>
+    setMessageState((current) => ({ text, version: current.version + 1 }));
   const [busy, setBusy] = useState(false);
   const [candidate, setCandidate] = useState<BattleEditor | null>(null);
   const [localReview, setLocalReview] = useState<LocalBattle | null>(null);
@@ -1054,7 +1100,10 @@ export function BattleWorkspace({
       })
       .catch(() => {
         if (active)
-          setMessage("端末保存を開けません。対戦操作は開始していません。");
+          setMessageState((current) => ({
+            text: "端末保存を開けません。対戦操作は開始していません。",
+            version: current.version + 1,
+          }));
       });
     return () => {
       active = false;
@@ -1672,7 +1721,9 @@ export function BattleWorkspace({
           </button>
         )}
       </fieldset>
-      <output>{message}</output>
+      <output>
+        <span key={message.version}>{message.text}</span>
+      </output>
       {candidate && localConflict && !busy && (
         <section aria-label="別タブとの保存競合">
           <p>

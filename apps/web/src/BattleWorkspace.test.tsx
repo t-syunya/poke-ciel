@@ -61,7 +61,10 @@ vi.mock("react", async (original) => ({
     return [
       hooks.values[index],
       (value: unknown) => {
-        hooks.values[index] = value;
+        hooks.values[index] =
+          typeof value === "function"
+            ? (value as (current: unknown) => unknown)(hooks.values[index])
+            : value;
       },
     ];
   },
@@ -72,8 +75,11 @@ type Node = ReactElement<{
   label?: string;
   onClick?: () => void;
   onChange?: (event: { target: { value: string } }) => void;
+  onToggle?: (event: { currentTarget: { open: boolean } }) => void;
   value?: unknown;
   disabled?: boolean;
+  hidden?: boolean;
+  open?: boolean;
   form?: string;
   name?: string;
   editor?: BattleEditor;
@@ -342,9 +348,9 @@ it("端末保存の初期化中・失敗時は準備案内を表示せず、成�
   expect(preparationGuide(render())).toBeUndefined();
   hooks.effects[0]?.();
   await vi.waitFor(() =>
-    expect(hooks.values[10]).toBe(
-      "端末保存を開けません。対戦操作は開始していません。",
-    ),
+    expect(hooks.values[10]).toMatchObject({
+      text: "端末保存を開けません。対戦操作は開始していません。",
+    }),
   );
   expect(preparationGuide(render())).toBeUndefined();
 
@@ -353,19 +359,33 @@ it("端末保存の初期化中・失敗時は準備案内を表示せず、成�
   expectPreparation(render(), "build-unselected", "構築未選択", nextBuild);
 });
 
-it("保存した対戦の段階を表示し、明示開始で相手入力と選出を引き継ぐ", () => {
+it("選出中の計算を開閉しても入力を保ち、明示開始1回で相手枠と選出順を引き継ぐ", () => {
   let editor = initial();
-  const opponent = editor.battle.opponent;
-  const own = editor.battle.own;
+  const own = editor.battle.own[0];
+  const opponent = editor.battle.opponent[0];
+  if (!own || !opponent) throw new Error("Missing members");
+  editor = createBattleEditor(
+    setSelection(
+      setSelection(editor.battle, "own", own.id, {
+        status: "selected",
+        order: 1,
+      }),
+      "opponent",
+      opponent.id,
+      { status: "selected", order: 1 },
+    ),
+  );
+  const before = structuredClone(editor);
+  const change = vi.fn((next: BattleEditor) => {
+    editor = next;
+  });
   const markup = () => {
     hooks.cursor = 0;
     return renderToStaticMarkup(
       <BattleEditorView
         editor={editor}
-        change={(next) => {
-          editor = next;
-        }}
-        species={[]}
+        change={change}
+        species={[{ id: build.speciesId, nameJa: "試験甲" }]}
       />,
     );
   };
@@ -373,26 +393,53 @@ it("保存した対戦の段階を表示し、明示開始で相手入力と選�
     hooks.cursor = 0;
     return BattleEditorView({
       editor,
-      change: (next) => {
-        editor = next;
-      },
-      species: [],
+      change,
+      species: [{ id: build.speciesId, nameJa: "試験甲" }],
     });
   }
   expect(render().props["data-phase"]).toBe("preparing");
-  expect(markup()).toContain("/ 選出中");
-  expect(markup()).not.toContain("/ preparing");
+  const initialMarkup = markup();
+  expect(initialMarkup).toContain("/ 選出中");
+  expect(initialMarkup).not.toContain("/ preparing");
+  expect(initialMarkup).toContain("先発: 試験甲");
+  expect(initialMarkup.match(/選出順: 1\. 試験甲/g)).toHaveLength(2);
+  const details = () =>
+    elements(render()).find((element) => element.type === "details");
+  const center = () =>
+    elements(render()).find(
+      (element) => element.props.className === "battle-center",
+    );
+  expect(details()?.props.open).toBe(false);
+  expect(center()?.props.hidden).toBe(true);
+  details()?.props.onToggle?.({ currentTarget: { open: true } });
+  expect(details()?.props.open).toBe(true);
+  expect(center()?.props.hidden).toBe(false);
+  details()?.props.onToggle?.({ currentTarget: { open: false } });
+  expect(details()?.props.open).toBe(false);
+  expect(center()?.props.hidden).toBe(true);
+  expect(editor).toEqual(before);
+  expect(change).not.toHaveBeenCalled();
   button(render(), "対戦開始").props.onClick?.();
+  expect(change).toHaveBeenCalledTimes(1);
   expect(editor.battle.status).toBe("active");
-  expect(editor.battle.opponent).toEqual(opponent);
-  expect(editor.battle.own).toEqual(own);
-  expect(editor.battle).toEqual(activateBattle(initial().battle));
+  expect(editor.battle.opponent).toEqual(before.battle.opponent);
+  expect(editor.battle.own).toEqual(before.battle.own);
+  expect(editor.battle).toEqual(activateBattle(before.battle));
   expect(render().props["data-phase"]).toBe("active");
   expect(markup()).toContain("/ 対戦中");
   expect(markup()).not.toContain("/ active");
+  expect(center()?.props.hidden).toBe(false);
   button(render(), "Undo").props.onClick?.();
   expect(render().props["data-phase"]).toBe("preparing");
   expect(markup()).toContain("/ 選出中");
+  expect(editor.battle.own[0]?.selection).toEqual({
+    status: "selected",
+    order: 1,
+  });
+  expect(editor.battle.opponent[0]?.selection).toEqual({
+    status: "selected",
+    order: 1,
+  });
 });
 
 it("配置と全画像枠を表示し、場のHPを数値とゲージで併記する", () => {
@@ -569,13 +616,13 @@ it("1051px以上は3列、651〜1050pxは2列、650px以下は1列へ折り返�
     '[data-phase="preparing"] .battle-known { grid-column: 2; grid-row: 1; }',
   );
   expect(preparing).toContain(
-    "display: block; grid-column: 1 / -1; grid-row: 2;",
+    '[data-phase="preparing"] .battle-center { grid-column: 1 / -1; grid-row: 2; }',
   );
   expect(preparing).toContain(
     '[data-phase="preparing"] .battle-known { grid-column: 1; grid-row: 2; }',
   );
   expect(preparing).toContain(
-    '[data-phase="preparing"]:has(.selection-calculations[open]) .battle-center { grid-row: 3; }',
+    '[data-phase="preparing"] .battle-center { grid-row: 3; }',
   );
 });
 
