@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useId, useRef, useState } from "react";
 import {
   duplicateIndividual,
   moveIndividual,
@@ -163,23 +163,35 @@ export function CollectionFields({
   change,
   catalog,
   copyMember,
+  showInputGuide = true,
 }: {
   value: CollectionResource;
   change: (value: CollectionResource) => void;
   catalog?: CollectionCatalog | undefined;
   copyMember?: ((slot: number) => void) | undefined;
+  showInputGuide?: boolean | undefined;
 }) {
+  const memoId = useId();
   const abilityChoices =
     value.kind === "individual" && catalog
       ? abilityChoicesForSpecies(value.build.speciesId, catalog)
       : [];
+  const abilityName =
+    value.kind === "individual" && catalog && value.build.abilityId
+      ? catalogDisplayName(catalog.abilities, value.build.abilityId)
+      : undefined;
+  const abilityKnown =
+    value.kind === "individual" &&
+    !!catalog &&
+    catalog.abilities.some((entry) => entry.id === value.build.abilityId);
   if (value.kind === "individual")
     return (
       <>
         <p>
-          {catalog
-            ? "日本語の候補から選択してください。"
-            : "種族・フォルムと特性はカタログを取得するまで変更できず、保存済みIDを保持します。持ち物と技はIDで手入力できます。新規登録で種族を選ぶにはカタログの取得が必要です。"}
+          {showInputGuide &&
+            (catalog
+              ? "日本語の候補から選択してください。"
+              : "種族・フォルムと特性はカタログを取得するまで変更できず、保存済みIDを保持します。持ち物と技はIDで手入力できます。新規登録で種族を選ぶにはカタログの取得が必要です。")}
           形式検査は合法性の保証ではありません。
         </p>
         {(["speciesId", "natureId", "abilityId", "itemId"] as const).map(
@@ -225,11 +237,8 @@ export function CollectionFields({
                   empty="未選択"
                   missingNameLabel="名称不明"
                   unknownValueLabel={
-                    key === "abilityId"
-                      ? catalogDisplayName(
-                          catalog.abilities,
-                          value.build.abilityId,
-                        )
+                    key === "abilityId" && abilityKnown
+                      ? `${abilityName ?? "名称不明"}${abilityChoices.some((entry) => entry.id === value.build.abilityId) ? "" : "（選択対象外）"}`
                       : "名称不明"
                   }
                   onChange={(selected) => {
@@ -387,14 +396,13 @@ export function CollectionFields({
             </label>
           ),
         )}
-        <label>
-          メモ
-          <textarea
-            maxLength={2000}
-            value={value.memo}
-            onChange={(event) => change({ ...value, memo: event.target.value })}
-          />
-        </label>
+        <label htmlFor={memoId}>メモ</label>
+        <textarea
+          id={memoId}
+          maxLength={2000}
+          value={value.memo}
+          onChange={(event) => change({ ...value, memo: event.target.value })}
+        />
       </>
     );
   return (
@@ -668,7 +676,11 @@ export function CollectionManager({
             </p>
             <fieldset disabled>
               <legend>端末に保存した入力</legend>
-              <CollectionFields value={item.payload} change={() => {}} />
+              <CollectionFields
+                value={item.payload}
+                change={() => {}}
+                showInputGuide={false}
+              />
             </fieldset>
             {item.status === "synced" && (
               <button

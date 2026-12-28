@@ -232,6 +232,15 @@ it("個体の全計算項目と4技枠を原本を変更せず表示する", () 
     "種族・フォルムと特性はカタログを取得するまで変更できず、保存済みIDを保持します。持ち物と技はIDで手入力できます。新規登録で種族を選ぶにはカタログの取得が必要です。",
   );
   expect(html).toContain("合法性の保証ではありません");
+  const viewOnly = renderToStaticMarkup(
+    createElement(CollectionFields, {
+      value,
+      change: () => {},
+      showInputGuide: false,
+    }),
+  );
+  expect(viewOnly).not.toContain("持ち物と技はIDで手入力できます。");
+  expect(viewOnly).toContain("形式検査は合法性の保証ではありません。");
   expect(value).toEqual(original);
 });
 
@@ -363,6 +372,64 @@ it("登録編集に日本語の種族・特性・道具・4技検索を表示し
     expect(html).toContain(label);
   expect(html).not.toContain("不明・選択対象外");
   expect(value).toEqual(original);
+});
+
+it("種族候補外の既知特性は日本語名と選択対象外を表示し、名称欠損・未知IDを名称不明のまま保持する", () => {
+  const catalog: CollectionCatalog = {
+    species: [{ id: "synthetic", abilities: ["roughskin"] }],
+    abilities: [
+      { id: "roughskin", nameJa: "試験粗皮" },
+      { id: "pressure", nameJa: "試験特性" },
+      { id: "nameless" },
+      { id: "blank", nameJa: "   " },
+    ],
+    items: [],
+    moves: [],
+    rulesets: [],
+  };
+  const make = (abilityId: string) =>
+    collectionResourceSchema.parse({
+      schemaVersion: 1,
+      revision: 0,
+      id: build.id,
+      kind: "individual",
+      build: { ...build, abilityId },
+      memo: "",
+      boxId: null,
+    });
+  const outside = renderToStaticMarkup(
+    createElement(CollectionFields, {
+      value: make("pressure"),
+      catalog,
+      change: () => {},
+    }),
+  );
+  expect(outside).toContain('value="pressure" selected=""');
+  expect(outside).toContain("試験特性（選択対象外）");
+  expect(outside).not.toContain("不明・選択対象外");
+  for (const abilityId of ["nameless", "blank"]) {
+    const missingName = renderToStaticMarkup(
+      createElement(CollectionFields, {
+        value: make(abilityId),
+        catalog,
+        change: () => {},
+      }),
+    );
+    expect(missingName).toContain(`value="${abilityId}" selected=""`);
+    expect(missingName).toContain(">名称不明（選択対象外）</option>");
+  }
+  const unknown = renderToStaticMarkup(
+    createElement(CollectionFields, {
+      value: make("futureability"),
+      catalog,
+      change: () => {},
+    }),
+  );
+  expect(unknown).toContain('value="futureability" selected=""');
+  expect(unknown).toContain("名称不明");
+  expect(unknown).not.toContain("名称不明（選択対象外）");
+  expect(unknown).not.toContain("futureability（選択対象外）");
+  expect(unknown).not.toContain("不明・選択対象外");
 });
 
 it("選択した種族のabilitiesだけをカタログ順で特性候補として返す", () => {

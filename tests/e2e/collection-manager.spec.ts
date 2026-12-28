@@ -1308,6 +1308,12 @@ for (const [label, width, height] of [
     await switchWorkspace(page, "個体・パーティ管理");
     await view.getByRole("button", { name: /端末の保存内容/ }).click();
     await view.locator("details summary").click();
+    await expect(view.locator("details[open]")).not.toContainText(
+      "持ち物と技はIDで手入力できます。",
+    );
+    await expect(view.locator("details[open]")).toContainText(
+      "形式検査は合法性の保証ではありません。",
+    );
     await view.getByRole("button", { name: /端末の保存版を編集/ }).click();
     await expect(enabledField(page, "種族・フォルムを検索")).toBeVisible();
     await view.locator("details[open] > summary").click();
