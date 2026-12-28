@@ -39,6 +39,8 @@ session、OAuth account/token、verification、招待、リース、独立一時
 冪等記録の所有者は参照先resourceの所有者と一致する必要がある。
 別所有者の有効なID同士でも拒否し、保存先への書込み・復元先batch・世代削除へ進まない。
 この検査はDB制約や復元時のtransaction検査を置き換えない。
+テーブル間の参照と冪等記録の所有者に加え、payload内の個体 `boxId` とパーティ `slots` を、存在・所有者・kind・生存条件で検査する。削除済みresource自身の参照先には墓標も許す。`resources.last_mutation` の参照先は検査しない。
+各resourceのpayload.idとrevisionは行のidとrevisionに一致する。冪等記録のrequest.resourceIdと通常更新のpayload.idは行のresource_idに一致し、ライフサイクル記録のrequest.resourceIdも行のresource_idに一致する。不一致は `backup_reference_invalid` として保存・復元・清掃の前に拒否する。
 さらに新規DDLのNOT NULL、emailの一意性、承認状態とrole、revisionの範囲、
 payload/冪等応答のJSONを保存・読取・清掃前に共通検査する。
 不正な復旧用世代を残して他世代を削除しない。nullable列と
@@ -58,6 +60,8 @@ SQLiteの型変換を全て再現する検査ではなく、数値文字列のre
 同一batch内の空DB検査とINSERTにより、非空DBやFK/unique/CHECK違反では
 全体rollbackする。認証アカウントの再接続は別途レビューが必要で、
 復元先を製品公開する機能ではない。hashは破損検出であり署名ではない。
+復元対象はarchive全体で、本人IDを指定した抽出・選択復元は行わない。
+`scripts/capacity/model.mjs` の `restoreSnapshot` は合成snapshot用の候補除外モデルであり、この復元経路へ接続しない。
 
 `restoreDatabaseAgainstAuthority(bucket, generationId, quarantineDb, now, currentDb)`
 は現行DBの墓標を読取り、同じIDの保存行について所有者・revision・削除時刻が
