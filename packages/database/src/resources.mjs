@@ -185,6 +185,57 @@ export class Resources {
     if (!result) reject(409, "already_exists");
     return { resourceId: id, revision: 0 };
   }
+  async importHistory(owner, battles) {
+    if (!Array.isArray(battles)) throw new TypeError("invalid history import");
+    const payloads = Array.from(battles, (input) => {
+      const payload = longTermResourceSchema.parse(input);
+      if (payload.kind !== "battle" || payload.status !== "finished")
+        throw new TypeError("invalid history battle");
+      return atRevision(payload, 0);
+    });
+    const resourceIds = payloads.map(({ id }) => id);
+    if (
+      new Set(resourceIds.map((id) => id.toLowerCase())).size !==
+      resourceIds.length
+    )
+      throw new TypeError("duplicate history battle ID");
+    const encodedPayloads = payloads.map(canonical);
+    if (
+      encodedPayloads.some(
+        (payload) =>
+          new TextEncoder().encode(payload).byteLength > PAYLOAD_BYTES,
+      )
+    )
+      reject(400, "invalid_input");
+    if (payloads.length === 0) {
+      await this.approved(owner);
+      return { imported: 0, resourceIds: [] };
+    }
+    const results = await this.db.batch([
+      this.statement(
+        `INSERT INTO resources(id,owner_id,revision,payload)
+        SELECT json_extract(value,'$.id'),?,0,value
+        FROM json_each(?)
+        WHERE EXISTS(SELECT 1 FROM resource_access WHERE user_id=? AND status='approved')`,
+        owner,
+        canonical(payloads),
+        owner,
+      ),
+    ]);
+    if (
+      !Array.isArray(results) ||
+      results.length !== 1 ||
+      results[0]?.success !== true ||
+      !Array.isArray(results[0].results)
+    )
+      throw new Error("invalid history import batch result");
+    const changes = results[0].meta?.changes;
+    if (changes !== payloads.length) {
+      await this.approved(owner);
+      throw new Error("incomplete history import");
+    }
+    return { imported: changes, resourceIds };
+  }
   // Validate the detached start copy against owned, live source bytes. Repeat
   // those byte comparisons in INSERT so edits/trash during preflight cannot
   // authorize a snapshot which was never accepted together.
