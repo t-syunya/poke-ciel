@@ -15,7 +15,7 @@ import { battleResource } from "../fixtures/battle-resource.mjs";
 import rawCatalog from "../fixtures/m04-catalog.json";
 
 const owner = "poke-ciel-private-trial";
-const url = "http://127.0.0.1:45174/";
+const url = String(process.env.PC_TRIAL_URL);
 const payload = finishBattle(
   setOpponent(battleResource(), 5, "ditto", crypto.randomUUID()),
   {
