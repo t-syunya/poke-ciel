@@ -9,6 +9,7 @@ import { individualSchema, partySchema } from "../../packages/domain/src/index";
 import { encode } from "../../packages/master/src/catalog.mjs";
 import raw from "../fixtures/domain/build-v1.json";
 import catalog from "../fixtures/m04-catalog.json";
+import { mockOwner } from "./helpers/workspace";
 
 test("保存中も入力欄へ移動でき、直後のUndoと終了を順に実行する", async ({
   page,
@@ -1017,9 +1018,7 @@ test("手持ちと対面の画像を使い分け、対象切替と画像404で�
       ),
   );
   let cloud = structuredClone(battle);
-  await page.route("**/api/me", (route) =>
-    route.fulfill({ json: { id: "m05-images-e2e" } }),
-  );
+  await mockOwner(page, "m05-images-e2e");
   await page.route("**/api/catalog**", (route) =>
     route.fulfill({ json: battleCatalog }),
   );
