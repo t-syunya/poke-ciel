@@ -94,12 +94,20 @@ const build = JSON.parse(
     "utf8",
   ),
 );
+const activeId = build.id;
+const absentId = "00000000-0000-4000-8000-000000000008";
+const deletedId = "00000000-0000-4000-8000-000000000009";
+const resourcePayload = (id, revision) =>
+  JSON.stringify({ ...build, id, revision });
 const buildJson = JSON.stringify(build);
+const activePayloadJson = resourcePayload(activeId, 2);
+const deletedPayloadJson = resourcePayload(deletedId, 3);
+const mutationId = "00000000-0000-4000-8000-000000000002";
 const requestJson = JSON.stringify({
   schemaVersion: 1,
   resourceId: build.id,
   baseRevision: 0,
-  mutationId: "00000000-0000-4000-8000-000000000002",
+  mutationId,
   leaseToken: "00000000-0000-4000-8000-000000000003",
   payload: build,
 });
@@ -107,9 +115,9 @@ const responseJson = JSON.stringify({ resourceId: build.id, revision: 1 });
 function seed(sql) {
   sql.exec(`INSERT INTO user VALUES ('u','name','email',1,NULL,1,1);
     INSERT INTO resource_access VALUES ('u','approved','member');
-    INSERT INTO resources VALUES ('r','u',2,'${buildJson}',NULL,NULL);
-    INSERT INTO resources VALUES ('deleted','u',3,'${buildJson}',5,NULL);
-    INSERT INTO resource_mutations(owner_id,mutation_id,resource_id,request,response,created_at) VALUES ('u','m','r','${requestJson}','${responseJson}',4);
+    INSERT INTO resources VALUES ('${activeId}','u',2,'${activePayloadJson}',NULL,NULL);
+    INSERT INTO resources VALUES ('${deletedId}','u',3,'${deletedPayloadJson}',5,NULL);
+    INSERT INTO resource_mutations(owner_id,mutation_id,resource_id,request,response,created_at) VALUES ('u','${mutationId}','${activeId}','${requestJson}','${responseJson}',4);
     INSERT INTO session VALUES ('s',999,'secret',1,1,NULL,NULL,'u');`);
 }
 
@@ -400,9 +408,10 @@ test("cutover checks the restored SQLite database after draining a final deletio
           stop: async () => true,
           async drain() {
             // A request admitted before maintenance completes while draining.
-            source.sql.exec(
-              "UPDATE resources SET deleted_at=12,revision=3 WHERE id='r'",
-            );
+            source.sql.exec(`UPDATE resources
+              SET deleted_at=12,revision=3,
+                payload=json_set(payload,'$.revision',3)
+              WHERE id='${activeId}'`);
             return true;
           },
           assertStopped: async () => true,
@@ -425,13 +434,15 @@ test("cutover checks the restored SQLite database after draining a final deletio
   );
   assert.deepEqual(calls, ["release"]);
   assert.equal(
-    target.sql.prepare("SELECT deleted_at FROM resources WHERE id='r'").get()
-      .deleted_at,
+    target.sql
+      .prepare(`SELECT deleted_at FROM resources WHERE id='${activeId}'`)
+      .get().deleted_at,
     null,
   );
   assert.equal(
-    source.sql.prepare("SELECT deleted_at FROM resources WHERE id='r'").get()
-      .deleted_at,
+    source.sql
+      .prepare(`SELECT deleted_at FROM resources WHERE id='${activeId}'`)
+      .get().deleted_at,
     12,
   );
 });
@@ -776,8 +787,8 @@ test("schema preflight preserves nullable fields, build payloads and revision bo
   const source = fixture(t);
   const target = fixture(t);
   seed(source.sql);
-  source.sql.exec(`UPDATE resources SET revision=0 WHERE id='r';
-    UPDATE resources SET revision=9007199254740991 WHERE id='deleted';
+  source.sql.exec(`UPDATE resources SET revision=0,payload=json_set(payload,'$.revision',0) WHERE id='${activeId}';
+    UPDATE resources SET revision=9007199254740991,payload=json_set(payload,'$.revision',9007199254740991) WHERE id='${deletedId}';
 `);
   const store = bucket();
   await backupDatabase(source.db, store, "protected", 10, 30);
@@ -788,8 +799,11 @@ test("schema preflight preserves nullable fields, build payloads and revision bo
       .all()
       .map((row) => ({ ...row })),
     [
-      { revision: Number.MAX_SAFE_INTEGER, payload: buildJson },
       { revision: 0, payload: buildJson },
+      {
+        revision: Number.MAX_SAFE_INTEGER,
+        payload: resourcePayload(deletedId, Number.MAX_SAFE_INTEGER),
+      },
     ],
   );
   const managed = retentionBucket(store);
@@ -970,29 +984,551 @@ function rewrite(store, edit) {
   store.data.set("database/g1.json", JSON.stringify(envelope));
 }
 
+test("payload collection references require live same-owner targets while tombstones remain restorable", async (t) => {
+  const rows = (sql) =>
+    Object.fromEntries(
+      ["user", "resource_access", "resources", "resource_mutations"].map(
+        (table) => [
+          table,
+          sql.prepare(`SELECT * FROM ${table} ORDER BY 1,2`).all(),
+        ],
+      ),
+    );
+  const source = fixture(t);
+  seed(source.sql);
+  source.sql.exec(`INSERT INTO user VALUES ('other','other','other@example.test',1,NULL,1,1);
+    INSERT INTO resource_access VALUES ('other','approved','member');`);
+  const boxId = "00000000-0000-4000-8000-000000000010";
+  const otherBoxId = "00000000-0000-4000-8000-000000000011";
+  const deletedBoxId = "00000000-0000-4000-8000-000000000012";
+  const individualId = "00000000-0000-4000-8000-000000000013";
+  const otherIndividualId = "00000000-0000-4000-8000-000000000014";
+  const deletedIndividualId = "00000000-0000-4000-8000-000000000015";
+  const partyId = "00000000-0000-4000-8000-000000000016";
+  const deletedPartyId = "00000000-0000-4000-8000-000000000017";
+  const secondIndividualId = "00000000-0000-4000-8000-000000000018";
+  const box = (id, name) => ({
+    schemaVersion: 1,
+    revision: 0,
+    id,
+    kind: "box",
+    name,
+  });
+  const individual = (id, boxId, deletedAt = null) => ({
+    schemaVersion: 1,
+    revision: deletedAt === null ? 0 : 1,
+    id,
+    kind: "individual",
+    build: {
+      ...build,
+      id,
+      revision: deletedAt === null ? 0 : 1,
+    },
+    memo: "",
+    boxId,
+  });
+  const party = (id, slots, deletedAt = null) => ({
+    schemaVersion: 1,
+    revision: deletedAt === null ? 0 : 1,
+    id,
+    kind: "party",
+    name: "party",
+    rulesetId: "test",
+    dataVersion: "test",
+    engineVersion: "test",
+    slots,
+  });
+  const slots = (first, last = null) => [first, null, null, null, null, last];
+  const collectionRows = [
+    [boxId, "u", box(boxId, "box"), null],
+    [otherBoxId, "other", box(otherBoxId, "other"), null],
+    [deletedBoxId, "u", box(deletedBoxId, "deleted"), 5],
+    [individualId, "u", individual(individualId, boxId), null],
+    [
+      otherIndividualId,
+      "other",
+      individual(otherIndividualId, otherBoxId),
+      null,
+    ],
+    [
+      deletedIndividualId,
+      "u",
+      individual(deletedIndividualId, deletedBoxId, 5),
+      5,
+    ],
+    [
+      partyId,
+      "u",
+      party(partyId, slots(individualId, secondIndividualId)),
+      null,
+    ],
+    [secondIndividualId, "u", individual(secondIndividualId, boxId), null],
+    [deletedPartyId, "u", party(deletedPartyId, slots(deletedIndividualId)), 5],
+  ];
+  const insert = source.sql.prepare(
+    "INSERT INTO resources (id,owner_id,revision,payload,deleted_at,last_mutation) VALUES (?,?,?,?,?,NULL)",
+  );
+  for (const [id, owner, payload, deletedAt] of collectionRows)
+    insert.run(id, owner, payload.revision, JSON.stringify(payload), deletedAt);
+  const store = bucket();
+  await backupDatabase(source.db, store, "g1", 10, 20);
+  const original = store.data.get("database/g1.json");
+  const setPayload = (id, edit) => (snapshot) => {
+    const row = snapshot.data.resources.find(
+      (candidate) => candidate.id === id,
+    );
+    const payload = JSON.parse(row.payload);
+    edit(payload);
+    row.payload = JSON.stringify(payload);
+  };
+  const missing = "00000000-0000-4000-8000-000000000099";
+  const setField = (id, field, value) =>
+    setPayload(id, (payload) => {
+      payload[field] = value;
+    });
+  const setSlot = (id, value) =>
+    setPayload(id, (payload) => {
+      payload.slots[5] = value;
+    });
+  const replacePayload = (id, sourceId) => (snapshot) => {
+    const row = snapshot.data.resources.find(
+      (candidate) => candidate.id === id,
+    );
+    row.payload = snapshot.data.resources.find(
+      (candidate) => candidate.id === sourceId,
+    ).payload;
+  };
+  const cases = [
+    ["box payload id differs from row", setField(boxId, "id", otherBoxId)],
+    ["box payload revision differs from row", setField(boxId, "revision", 1)],
+    [
+      "box row contains another owner's payload",
+      replacePayload(boxId, otherBoxId),
+    ],
+    [
+      "box row contains another same-owner payload",
+      replacePayload(boxId, deletedBoxId),
+    ],
+    [
+      "individual payload identity differs from row",
+      setPayload(individualId, (payload) => {
+        payload.id = missing;
+        payload.build.id = missing;
+      }),
+    ],
+    [
+      "individual payload revision differs from row",
+      setPayload(individualId, (payload) => {
+        payload.revision = 1;
+        payload.build.revision = 1;
+      }),
+    ],
+    [
+      "individual row contains another same-owner payload",
+      replacePayload(individualId, secondIndividualId),
+    ],
+    [
+      "individual row contains another owner's payload",
+      replacePayload(individualId, otherIndividualId),
+    ],
+    ["party payload id differs from row", setField(partyId, "id", missing)],
+    [
+      "party payload revision differs from row",
+      setField(partyId, "revision", 1),
+    ],
+    ["individual box missing", setField(individualId, "boxId", missing)],
+    [
+      "individual box owned by another user",
+      setField(individualId, "boxId", otherBoxId),
+    ],
+    [
+      "individual box reference has another kind",
+      setField(individualId, "boxId", partyId),
+    ],
+    [
+      "individual box reference is tombstoned",
+      setField(individualId, "boxId", deletedBoxId),
+    ],
+    ["party slot missing", setSlot(partyId, missing)],
+    [
+      "party slot individual owned by another user",
+      setSlot(partyId, otherIndividualId),
+    ],
+    ["party slot reference has another kind", setSlot(partyId, boxId)],
+    [
+      "party slot reference is tombstoned",
+      setSlot(partyId, deletedIndividualId),
+    ],
+  ];
+  for (const [label, edit] of cases) {
+    await t.test(label, async (t) => {
+      store.data.set("database/g1.json", original);
+      rewrite(store, edit);
+      const archive = store.data.get("database/g1.json");
+      const sourceBefore = rows(source.sql);
+      const target = fixture(t);
+      await assert.rejects(
+        restoreDatabase(store, "g1", target.db, 10),
+        /backup_reference_invalid/,
+      );
+      assert.deepEqual(rows(source.sql), sourceBefore);
+      assert.equal(store.data.get("database/g1.json"), archive);
+      assert.deepEqual(rows(target.sql), {
+        user: [],
+        resource_access: [],
+        resources: [],
+        resource_mutations: [],
+      });
+    });
+  }
+  store.data.set("database/g1.json", original);
+  const target = fixture(t);
+  await restoreDatabase(store, "g1", target.db, 10);
+  assert.deepEqual(rows(target.sql), rows(source.sql));
+});
+
+test("mutation replay identities must match the stored resource before restore", async (t) => {
+  const rows = (sql) =>
+    Object.fromEntries(
+      ["user", "resource_access", "resources", "resource_mutations"].map(
+        (table) => [
+          table,
+          sql.prepare(`SELECT * FROM ${table} ORDER BY 1,2`).all(),
+        ],
+      ),
+    );
+  const source = fixture(t);
+  seed(source.sql);
+  const otherId = "00000000-0000-4000-8000-000000000040";
+  source.sql.exec(`INSERT INTO user VALUES ('other','other','other@example.test',1,NULL,1,1);
+    INSERT INTO resource_access VALUES ('other','approved','member');`);
+  source.sql
+    .prepare(
+      "INSERT INTO resources(id,owner_id,revision,payload) VALUES (?,?,?,?)",
+    )
+    .run(otherId, "other", 0, resourcePayload(otherId, 0));
+  const store = bucket();
+  await backupDatabase(source.db, store, "g1", 10, 20);
+  const original = store.data.get("database/g1.json");
+  const editRecord = (edit) => (snapshot) => {
+    const row = snapshot.data.resource_mutations.find(
+      (candidate) => candidate.mutation_id === mutationId,
+    );
+    const request = JSON.parse(row.request);
+    const response = JSON.parse(row.response);
+    edit(request, response);
+    row.request = JSON.stringify(request);
+    row.response = JSON.stringify(response);
+  };
+  const lifecycle = JSON.parse(requestJson);
+  const cases = [
+    [
+      "normal request and response target another owner's resource",
+      editRecord((request, response) => {
+        request.resourceId = otherId;
+        response.resourceId = otherId;
+      }),
+    ],
+    [
+      "normal update payload identity differs from the resource row",
+      editRecord((request) => {
+        request.payload.id = otherId;
+      }),
+    ],
+    [
+      "lifecycle request and response target another owner's resource",
+      (snapshot) => {
+        const row = snapshot.data.resource_mutations.find(
+          (candidate) => candidate.mutation_id === mutationId,
+        );
+        row.request = JSON.stringify({
+          baseRevision: 0,
+          leaseToken: lifecycle.leaseToken,
+          mutationId: lifecycle.mutationId,
+          operation: "trash",
+          resourceId: otherId,
+        });
+        row.response = JSON.stringify({ resourceId: otherId, revision: 1 });
+      },
+    ],
+  ];
+  for (const [label, edit] of cases) {
+    await t.test(label, async (t) => {
+      store.data.set("database/g1.json", original);
+      rewrite(store, edit);
+      const archive = store.data.get("database/g1.json");
+      const sourceBefore = rows(source.sql);
+      const target = fixture(t);
+      await assert.rejects(
+        restoreDatabase(store, "g1", target.db, 10),
+        /backup_reference_invalid/,
+      );
+      assert.deepEqual(rows(source.sql), sourceBefore);
+      assert.equal(store.data.get("database/g1.json"), archive);
+      assert.deepEqual(rows(target.sql), {
+        user: [],
+        resource_access: [],
+        resources: [],
+        resource_mutations: [],
+      });
+    });
+  }
+});
+
+test("mutation replay keys must match stored keys before backup, restore and pruning", async (t) => {
+  const rows = (sql) =>
+    Object.fromEntries(
+      ["user", "resource_access", "resources", "resource_mutations"].map(
+        (table) => [
+          table,
+          sql.prepare(`SELECT * FROM ${table} ORDER BY 1,2`).all(),
+        ],
+      ),
+    );
+  const otherMutationId = "00000000-0000-4000-8000-000000000001";
+  const lifecycle = JSON.parse(requestJson);
+  const cases = [
+    [
+      "normal update stored key differs from request",
+      (data) => {
+        data.resource_mutations[0].mutation_id = otherMutationId;
+      },
+    ],
+    [
+      "lifecycle request key differs from stored key",
+      (data) => {
+        const row = data.resource_mutations[0];
+        row.request = JSON.stringify({
+          baseRevision: 0,
+          leaseToken: lifecycle.leaseToken,
+          mutationId: otherMutationId,
+          operation: "trash",
+          resourceId: activeId,
+        });
+      },
+    ],
+  ];
+  for (const [label, edit] of cases) {
+    await t.test(label, async (t) => {
+      const source = fixture(t);
+      const target = fixture(t);
+      seed(source.sql);
+      const store = bucket();
+      await backupDatabase(source.db, store, "g1", 10, 20);
+      await backupDatabase(source.db, store, "protected", 10, 30);
+      const original = source.sql
+        .prepare("SELECT * FROM resource_mutations")
+        .get();
+      const changed = { resource_mutations: [{ ...original }] };
+      edit(changed);
+      const row = changed.resource_mutations[0];
+      source.sql
+        .prepare(
+          "UPDATE resource_mutations SET mutation_id=?,resource_id=?,request=?,response=?,created_at=? WHERE owner_id=? AND mutation_id=?",
+        )
+        .run(
+          row.mutation_id,
+          row.resource_id,
+          row.request,
+          row.response,
+          row.created_at,
+          original.owner_id,
+          original.mutation_id,
+        );
+      const sourceBefore = rows(source.sql);
+      await assert.rejects(
+        backupDatabase(source.db, store, "new", 10, 30),
+        /backup_reference_invalid/,
+      );
+      assert.deepEqual(rows(source.sql), sourceBefore);
+      assert.equal(store.data.has("database/new.json"), false);
+      rewrite(store, (snapshot) => edit(snapshot.data));
+      const archive = store.data.get("database/g1.json");
+      const archiveEntries = [...store.data];
+      await assert.rejects(
+        restoreDatabase(store, "g1", target.db, 10),
+        /backup_reference_invalid/,
+      );
+      assert.equal(store.data.get("database/g1.json"), archive);
+      assert.deepEqual(rows(target.sql), {
+        user: [],
+        resource_access: [],
+        resources: [],
+        resource_mutations: [],
+      });
+      const managed = retentionBucket(store);
+      await assert.rejects(
+        pruneExpiredDatabaseBackups(managed, "protected", 20),
+        /backup_reference_invalid/,
+      );
+      assert.deepEqual(managed.deleted, []);
+      assert.deepEqual([...store.data], archiveEntries);
+    });
+  }
+});
+
+test("battle replay records must reference matching battles before backup, restore and pruning", async (t) => {
+  const rows = (sql) =>
+    Object.fromEntries(
+      ["user", "resource_access", "resources", "resource_mutations"].map(
+        (table) => [
+          table,
+          sql.prepare(`SELECT * FROM ${table} ORDER BY 1,2`).all(),
+        ],
+      ),
+    );
+  const battleId = "00000000-0000-4000-8000-000000000050";
+  const start = { ...battleResource(), id: battleId };
+  const finished = finishBattle(start, {
+    outcome: "unknown",
+    reason: "",
+    tags: [],
+    memo: "",
+    finishedAt: "2026-12-06T01:00:00.000Z",
+  });
+  const makeSource = (t, form) => {
+    const source = fixture(t);
+    source.sql.exec(`INSERT INTO user VALUES ('u','name','email',1,NULL,1,1);
+      INSERT INTO resource_access VALUES ('u','approved','member');`);
+    const revision = form === "create" ? 0 : 1;
+    const payload = revision === 0 ? finished : { ...finished, revision };
+    const request =
+      form === "create"
+        ? { operation: "create", payload: finished }
+        : {
+            baseRevision: 0,
+            payload: { kind: "battle", status: "finished" },
+            requestHash: "a".repeat(64),
+            resourceId: battleId,
+          };
+    source.sql
+      .prepare(
+        "INSERT INTO resources(id,owner_id,revision,payload) VALUES (?,?,?,?)",
+      )
+      .run(battleId, "u", revision, JSON.stringify(payload));
+    source.sql
+      .prepare(
+        "INSERT INTO resource_mutations(owner_id,mutation_id,resource_id,request,response,created_at) VALUES (?,?,?,?,?,?)",
+      )
+      .run(
+        "u",
+        crypto.randomUUID(),
+        battleId,
+        JSON.stringify(request),
+        JSON.stringify({ resourceId: battleId, revision }),
+        4,
+      );
+    return { source, revision };
+  };
+  for (const form of ["create", "update"]) {
+    for (const targetKind of ["non-battle", "active battle"]) {
+      await t.test(`${form} targeting ${targetKind}`, async (t) => {
+        const { source, revision } = makeSource(t, form);
+        const target = fixture(t);
+        const store = bucket();
+        await backupDatabase(source.db, store, "g1", 10, 20);
+        await backupDatabase(source.db, store, "protected", 10, 30);
+        const payload =
+          targetKind === "non-battle"
+            ? { ...build, id: battleId, revision }
+            : { ...start, revision, status: "active" };
+        const invalidPayload = JSON.stringify(payload);
+        source.sql
+          .prepare("UPDATE resources SET payload=? WHERE id=?")
+          .run(invalidPayload, battleId);
+        const sourceBefore = rows(source.sql);
+        await assert.rejects(
+          backupDatabase(source.db, store, "new", 10, 30),
+          /backup_reference_invalid/,
+        );
+        assert.deepEqual(rows(source.sql), sourceBefore);
+        assert.equal(store.data.has("database/new.json"), false);
+        rewrite(store, (snapshot) => {
+          snapshot.data.resources.find((row) => row.id === battleId).payload =
+            invalidPayload;
+        });
+        const archive = store.data.get("database/g1.json");
+        const archiveEntries = [...store.data];
+        await assert.rejects(
+          restoreDatabase(store, "g1", target.db, 10),
+          /backup_reference_invalid/,
+        );
+        assert.equal(store.data.get("database/g1.json"), archive);
+        assert.deepEqual(rows(target.sql), {
+          user: [],
+          resource_access: [],
+          resources: [],
+          resource_mutations: [],
+        });
+        const managed = retentionBucket(store);
+        await assert.rejects(
+          pruneExpiredDatabaseBackups(managed, "protected", 20),
+          /backup_reference_invalid/,
+        );
+        assert.deepEqual(managed.deleted, []);
+        assert.deepEqual([...store.data], archiveEntries);
+      });
+    }
+  }
+  await t.test("past active replay may target a finished battle", async (t) => {
+    const source = fixture(t);
+    source.sql.exec(`INSERT INTO user VALUES ('u','name','email',1,NULL,1,1);
+      INSERT INTO resource_access VALUES ('u','approved','member');`);
+    source.sql
+      .prepare(
+        "INSERT INTO resources(id,owner_id,revision,payload) VALUES (?,?,?,?)",
+      )
+      .run(battleId, "u", 2, JSON.stringify({ ...finished, revision: 2 }));
+    source.sql
+      .prepare(
+        "INSERT INTO resource_mutations(owner_id,mutation_id,resource_id,request,response,created_at) VALUES (?,?,?,?,?,?)",
+      )
+      .run(
+        "u",
+        crypto.randomUUID(),
+        battleId,
+        JSON.stringify({
+          baseRevision: 0,
+          payload: { kind: "battle", status: "active" },
+          requestHash: "b".repeat(64),
+          resourceId: battleId,
+        }),
+        JSON.stringify({ resourceId: battleId, revision: 1 }),
+        4,
+      );
+    const store = bucket();
+    await backupDatabase(source.db, store, "g1", 10, 20);
+    assert.ok(store.data.has("database/g1.json"));
+  });
+});
+
 test("quarantine restore rejects newer live tombstones before writing any rows", async (t) => {
   const source = fixture(t);
   const target = fixture(t);
   seed(source.sql);
   const store = bucket();
   await backupDatabase(source.db, store, "g1", 10, 20);
-  source.sql.exec("UPDATE resources SET revision=3,deleted_at=12 WHERE id='r'");
+  source.sql.exec(`UPDATE resources
+    SET revision=3,deleted_at=12,payload=json_set(payload,'$.revision',3)
+    WHERE id='${activeId}'`);
   await assert.rejects(
     restoreDatabaseAgainstAuthority(store, "g1", target.db, 13, source.db),
     /restore_tombstone_conflict/,
   );
   assert.equal(target.sql.prepare("SELECT count(*) AS n FROM user").get().n, 0);
   assert.equal(
-    source.sql.prepare("SELECT deleted_at FROM resources WHERE id='r'").get()
-      .deleted_at,
+    source.sql
+      .prepare(`SELECT deleted_at FROM resources WHERE id='${activeId}'`)
+      .get().deleted_at,
     12,
   );
   // A fresh generation containing the exact tombstone is accepted.
   await backupDatabase(source.db, store, "g2", 13, 20);
   await restoreDatabaseAgainstAuthority(store, "g2", target.db, 13, source.db);
   assert.equal(
-    target.sql.prepare("SELECT deleted_at FROM resources WHERE id='r'").get()
-      .deleted_at,
+    target.sql
+      .prepare(`SELECT deleted_at FROM resources WHERE id='${activeId}'`)
+      .get().deleted_at,
     12,
   );
 });
@@ -1003,7 +1539,7 @@ test("restore authority failures and tombstone identity changes fail closed", as
   const store = bucket();
   await backupDatabase(source.db, store, "g1", 10, 20);
   const tombstone = {
-    id: "deleted",
+    id: deletedId,
     owner_id: "u",
     revision: 3,
     deleted_at: 5,
@@ -1058,13 +1594,15 @@ test("restore authority failures and tombstone identity changes fail closed", as
     /authority_unavailable/,
   );
   // A deletion of an ID absent from this archive does not resurrect that ID.
-  source.sql.exec(
-    `INSERT INTO resources VALUES ('absent','u',1,'${buildJson}',9,NULL)`,
-  );
+  source.sql
+    .prepare(
+      "INSERT INTO resources(id,owner_id,revision,payload,deleted_at) VALUES (?,?,?,?,?)",
+    )
+    .run(absentId, "u", 1, resourcePayload(absentId, 1), 9);
   await restoreDatabaseAgainstAuthority(store, "g1", target.db, 10, source.db);
   assert.equal(
     target.sql
-      .prepare("SELECT count(*) AS n FROM resources WHERE id='absent'")
+      .prepare(`SELECT count(*) AS n FROM resources WHERE id='${absentId}'`)
       .get().n,
     0,
   );
@@ -1078,7 +1616,9 @@ test("cutover rechecks live tombstones after quarantine restore without changing
   await backupDatabase(source.db, store, "g1", 10, 20);
   await restoreDatabaseAgainstAuthority(store, "g1", target.db, 10, source.db);
   assert.equal(await verifyRestoredTombstones(target.db, source.db), undefined);
-  source.sql.exec("UPDATE resources SET revision=3,deleted_at=12 WHERE id='r'");
+  source.sql.exec(`UPDATE resources
+    SET revision=3,deleted_at=12,payload=json_set(payload,'$.revision',3)
+    WHERE id='${activeId}'`);
   const before = target.sql
     .prepare("SELECT * FROM resources ORDER BY id")
     .all();
@@ -1091,8 +1631,9 @@ test("cutover rechecks live tombstones after quarantine restore without changing
     before,
   );
   assert.equal(
-    source.sql.prepare("SELECT deleted_at FROM resources WHERE id='r'").get()
-      .deleted_at,
+    source.sql
+      .prepare(`SELECT deleted_at FROM resources WHERE id='${activeId}'`)
+      .get().deleted_at,
     12,
   );
   // Explicitly restoring a newer generation allows another preflight.
@@ -1100,9 +1641,11 @@ test("cutover rechecks live tombstones after quarantine restore without changing
   await backupDatabase(source.db, store, "g2", 13, 20);
   await restoreDatabaseAgainstAuthority(store, "g2", fresh.db, 13, source.db);
   await verifyRestoredTombstones(fresh.db, source.db);
-  source.sql.exec(
-    `INSERT INTO resources VALUES ('absent','u',1,'${buildJson}',14,NULL)`,
-  );
+  source.sql
+    .prepare(
+      "INSERT INTO resources(id,owner_id,revision,payload,deleted_at) VALUES (?,?,?,?,?)",
+    )
+    .run(absentId, "u", 1, resourcePayload(absentId, 1), 14);
   await assert.rejects(
     verifyRestoredTombstones(fresh.db, source.db),
     /restore_tombstone_missing/,
@@ -1129,7 +1672,7 @@ test("restore and cutover reject malformed authoritative tombstones without writ
   seed(source.sql);
   const store = bucket();
   await backupDatabase(source.db, store, "g1", 10, 20);
-  const row = { id: "deleted", owner_id: "u", revision: 3, deleted_at: 5 };
+  const row = { id: deletedId, owner_id: "u", revision: 3, deleted_at: 5 };
   for (const rows of [
     [null],
     [{ ...row, id: "" }],
@@ -1174,7 +1717,7 @@ test("cutover preflight rejects invalid target reads and independent binding fai
       verifyRestoredTombstones(target.db, authority),
       /independent_restore_authority_required/,
     );
-  const row = { id: "r", owner_id: "u", revision: 0, deleted_at: null };
+  const row = { id: activeId, owner_id: "u", revision: 0, deleted_at: null };
   let authorityCalls = 0;
   const authority = {
     ...source.db,
@@ -1248,7 +1791,9 @@ test("scheduled backup uses explicit isolated bindings, fixed expiry and immutab
   assert.deepEqual(await runDatabaseBackup(env, event, 109), saved);
   assert.equal(saved.expiresAt, 110);
   await assert.rejects(runDatabaseBackup(env, event, 110), /expired/);
-  source.sql.exec("UPDATE resources SET revision=revision+1");
+  source.sql.exec(`UPDATE resources
+    SET revision=revision+1,
+      payload=json_set(payload,'$.revision',revision+1)`);
   await assert.rejects(runDatabaseBackup(env, event, 11), /backup_id_used/);
   assert.equal(store.data.size, 1);
   for (const change of [
@@ -1293,14 +1838,19 @@ test("Worker routes only the explicitly selected backup cron without touching te
 test("mutation insertion order preserves the same generation", async (t) => {
   const source = fixture(t);
   seed(source.sql);
+  const earlierId = "00000000-0000-4000-8000-000000000001";
+  const earlierRequest = JSON.stringify({
+    ...JSON.parse(requestJson),
+    mutationId: earlierId,
+  });
   source.sql.exec(
-    `INSERT INTO resource_mutations(owner_id,mutation_id,resource_id,request,response,created_at) VALUES ('u','a','r','${requestJson}','${responseJson}',4)`,
+    `INSERT INTO resource_mutations(owner_id,mutation_id,resource_id,request,response,created_at) VALUES ('u','${earlierId}','${activeId}','${earlierRequest}','${responseJson}',4)`,
   );
   const store = bucket();
   const first = await backupDatabase(source.db, store, "g1", 10, 20);
   source.sql.exec(`DELETE FROM resource_mutations;
-    INSERT INTO resource_mutations(owner_id,mutation_id,resource_id,request,response,created_at) VALUES ('u','a','r','${requestJson}','${responseJson}',4);
-    INSERT INTO resource_mutations(owner_id,mutation_id,resource_id,request,response,created_at) VALUES ('u','m','r','${requestJson}','${responseJson}',4);`);
+    INSERT INTO resource_mutations(owner_id,mutation_id,resource_id,request,response,created_at) VALUES ('u','${mutationId}','${activeId}','${requestJson}','${responseJson}',4);
+    INSERT INTO resource_mutations(owner_id,mutation_id,resource_id,request,response,created_at) VALUES ('u','${earlierId}','${activeId}','${earlierRequest}','${responseJson}',4);`);
   assert.deepEqual(await backupDatabase(source.db, store, "g1", 10, 20), first);
 });
 
@@ -1461,6 +2011,52 @@ test("failed and incomplete batch results never report success", async (t) => {
   }
 });
 
+test("mid-batch restore failure rolls back every allowlisted table and preserves source and archive bytes", async (t) => {
+  const allowlisted = [
+    "user",
+    "resource_access",
+    "resources",
+    "resource_mutations",
+  ];
+  const snapshot = (sql, tables) =>
+    Object.fromEntries(
+      tables.map((table) => [
+        table,
+        sql.prepare(`SELECT * FROM ${table} ORDER BY 1,2`).all(),
+      ]),
+    );
+  const source = fixture(t);
+  const target = fixture(t);
+  seed(source.sql);
+  const store = bucket();
+  await backupDatabase(source.db, store, "g1", 10, 20);
+  const sourceBefore = snapshot(source.sql, [...allowlisted, "session"]);
+  const archive = store.data.get("database/g1.json");
+  target.sql.exec(`CREATE TRIGGER fail_restore BEFORE INSERT ON resource_mutations
+    BEGIN SELECT RAISE(ABORT, 'synthetic_restore_failure'); END;`);
+  await assert.rejects(
+    restoreDatabase(store, "g1", target.db, 10),
+    /synthetic_restore_failure/,
+  );
+  assert.deepEqual(snapshot(target.sql, allowlisted), {
+    user: [],
+    resource_access: [],
+    resources: [],
+    resource_mutations: [],
+  });
+  assert.deepEqual(
+    snapshot(source.sql, [...allowlisted, "session"]),
+    sourceBefore,
+  );
+  assert.equal(store.data.get("database/g1.json"), archive);
+  target.sql.exec("DROP TRIGGER fail_restore");
+  await restoreDatabase(store, "g1", target.db, 10);
+  assert.deepEqual(
+    snapshot(target.sql, allowlisted),
+    snapshot(source.sql, allowlisted),
+  );
+});
+
 test("allowlisted consistent backup restores into empty quarantine, retry preserves generation", async (t) => {
   const source = fixture(t);
   const target = fixture(t);
@@ -1474,20 +2070,21 @@ test("allowlisted consistent backup restores into empty quarantine, retry preser
     rows: 5,
   });
   assert.equal(
-    target.sql.prepare("SELECT revision FROM resources WHERE id='r'").get()
-      .revision,
+    target.sql
+      .prepare(`SELECT revision FROM resources WHERE id='${activeId}'`)
+      .get().revision,
     2,
   );
   assert.equal(
     target.sql
-      .prepare("SELECT deleted_at FROM resources WHERE id='deleted'")
+      .prepare(`SELECT deleted_at FROM resources WHERE id='${deletedId}'`)
       .get().deleted_at,
     5,
   );
   assert.equal(
     target.sql.prepare("SELECT mutation_id FROM resource_mutations").get()
       .mutation_id,
-    "m",
+    mutationId,
   );
   assert.equal(
     target.sql.prepare("SELECT count(*) AS n FROM session").get().n,

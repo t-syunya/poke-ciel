@@ -276,6 +276,71 @@ function validateArchiveReferences({ data }) {
     throw new Error("backup_reference_invalid");
   validateArchiveConstraints(data);
   validateLongTermPayloads(data);
+  validateResourceReferences(data);
+}
+
+function validateResourceReferences(data) {
+  // Payload identities and collection references live outside database
+  // foreign keys. Check them before accepting an archive.
+  const resources = new Map();
+  for (const row of data.resources) {
+    const payload = longTermResourceSchema.parse(JSON.parse(row.payload));
+    if (payload.id !== row.id || payload.revision !== row.revision)
+      throw new Error("backup_reference_invalid");
+    resources.set(row.id, { row, payload });
+  }
+  for (const { row, payload } of resources.values()) {
+    const references =
+      payload.kind === "individual" && payload.boxId !== null
+        ? [[payload.boxId, "box"]]
+        : payload.kind === "party"
+          ? payload.slots
+              .filter((id) => id !== null)
+              .map((id) => [id, "individual"])
+          : [];
+    for (const [id, kind] of references) {
+      const target = resources.get(id);
+      if (
+        !target ||
+        target.row.owner_id !== row.owner_id ||
+        target.payload.kind !== kind ||
+        (row.deleted_at === null && target.row.deleted_at !== null)
+      )
+        throw new Error("backup_reference_invalid");
+    }
+  }
+  for (const row of data.resource_mutations) {
+    const raw = JSON.parse(row.request);
+    if (raw?.requestHash !== undefined || raw?.operation === "create") {
+      const target = resources.get(row.resource_id);
+      if (
+        !target ||
+        target.payload.kind !== "battle" ||
+        (raw.payload?.status === "finished" &&
+          target.payload.status !== "finished")
+      )
+        throw new Error("backup_reference_invalid");
+      continue;
+    }
+    let request;
+    if (["trash", "restore"].includes(raw?.operation)) {
+      request = raw;
+    } else {
+      request = compatibleMutationSchema.parse(raw);
+      const payload = longTermResourceSchema.parse(
+        request.payload.schemaVersion === 0
+          ? migrateBuild(request.payload)
+          : request.payload,
+      );
+      if (payload.id !== row.resource_id)
+        throw new Error("backup_reference_invalid");
+    }
+    if (
+      request.resourceId !== row.resource_id ||
+      request.mutationId !== row.mutation_id
+    )
+      throw new Error("backup_reference_invalid");
+  }
 }
 
 // A table allowlist is insufficient: older resources and replay requests can
