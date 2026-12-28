@@ -54,6 +54,7 @@ export function BattleHistory({
     let request: AbortController | undefined;
     function search() {
       request?.abort();
+      setRows(null);
       if (!visible || document.hidden || !filter) return;
       request = new AbortController();
       const { signal } = request;
@@ -66,14 +67,10 @@ export function BattleHistory({
         .searchHistory(filter, signal)
         .then(publish, () => publish("failed"));
     }
-    function refresh() {
-      search();
-      if (visible) setRows(null);
-    }
-    document.addEventListener("visibilitychange", refresh);
+    document.addEventListener("visibilitychange", search);
     search();
     return () => {
-      document.removeEventListener("visibilitychange", refresh);
+      document.removeEventListener("visibilitychange", search);
       request?.abort();
     };
   }, [session, filter, visible]);

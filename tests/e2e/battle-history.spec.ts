@@ -310,6 +310,9 @@ test("履歴の当時版と最新版を独立した仮想下書きで比較す�
   });
   await page.getByRole("button", { name: "環境統計", exact: true }).click();
   await expect(history).toBeHidden();
+  await expect(
+    history.locator("summary").filter({ hasText: battle.startedAt }),
+  ).toHaveCount(0);
   failHistoryRefresh = true;
   await page.getByRole("button", { name: "対戦履歴", exact: true }).click();
   await historyRefresh;
