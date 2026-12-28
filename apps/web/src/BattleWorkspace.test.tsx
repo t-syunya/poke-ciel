@@ -89,11 +89,11 @@ function elements(input: unknown): Node[] {
   }
   return [];
 }
-function button(tree: unknown, text: string) {
+function button(tree: unknown, label: string) {
   const result = elements(tree).find(
-    (e) => e.type === "button" && e.props.children === text,
+    (e) => e.type === "button" && text(e.props.children) === label,
   );
-  if (!result) throw new Error(`Missing button: ${text}`);
+  if (!result) throw new Error(`Missing button: ${label}`);
   return result;
 }
 function field(tree: unknown, label: string) {
@@ -112,6 +112,25 @@ function field(tree: unknown, label: string) {
   );
   if (!input) throw new Error(`Missing field: ${label}`);
   return input;
+}
+function fieldsByLabelAll(tree: unknown, label: string) {
+  return elements(tree)
+    .filter(
+      (e) =>
+        e.type === "label" &&
+        Array.isArray(e.props.children) &&
+        e.props.children[0] === label,
+    )
+    .map((parent) =>
+      elements(parent.props.children).find(
+        (e) =>
+          e.type === "input" ||
+          e.type === "select" ||
+          e.type === "textarea" ||
+          (typeof e.type === "function" && e.type.name === "StateInput"),
+      ),
+    )
+    .filter((e): e is Node => !!e);
 }
 function openFieldset(tree: unknown) {
   const result = elements(tree).find(
@@ -204,6 +223,57 @@ function initial(speciesId = build.speciesId) {
       0,
       speciesId,
       id(23),
+    ),
+  );
+}
+function twoOwnMembers() {
+  const versions = {
+    rulesetId: "r",
+    dataVersion: "v",
+    engineVersion: "m02-v2",
+  };
+  const first = individualSchema.parse({
+    schemaVersion: 1,
+    revision: 0,
+    id: build.id,
+    kind: "individual",
+    build,
+    boxId: null,
+    memo: "",
+  });
+  const second = individualSchema.parse({
+    schemaVersion: 1,
+    revision: 0,
+    id: id(31),
+    kind: "individual",
+    build: { ...build, id: id(31), speciesId: "garchomp" },
+    boxId: null,
+    memo: "",
+  });
+  const party = partySchema.parse({
+    schemaVersion: 1,
+    revision: 0,
+    kind: "party",
+    id: id(20),
+    name: "構築",
+    ...versions,
+    slots: [first.id, second.id, null, null, null, null],
+  });
+  const ownIds = [id(22), id(40)];
+  let next = 0;
+  return createBattleEditor(
+    activateBattle(
+      prepareBattle(
+        party,
+        [first, second],
+        versions,
+        () => ({ status: "legal", reasons: [] }),
+        {
+          id: id(21),
+          startedAt: "2026-12-06T00:00:00.000Z",
+          nextPokemonId: () => ownIds[next++] as ReturnType<typeof id>,
+        },
+      ),
     ),
   );
 }
@@ -533,6 +603,112 @@ it("手持ちと対面は同じカタログ名を使い、対面切替で旧画�
   expect(switched).toContain("/other/official-artwork/10324.png");
   expect(switched).not.toContain("試験甲");
   expect(switched).not.toContain("/other/official-artwork/10009.png");
+});
+
+it("手持ちと対面の名前・HP・画像は選択切替、訂正、Undoに追従する", () => {
+  let editor = twoOwnMembers();
+  editor.battle = setOpponent(
+    editor.battle,
+    0,
+    showdownIdSchema.parse("rotomwash"),
+    id(41),
+  );
+  const latest = structuredClone(editor.battle.latest);
+  if (!latest) throw new Error("Missing latest state");
+  const first = latest.pokemon.find((row) => row.pokemonId === id(22));
+  const secondRow = latest.pokemon.find((row) => row.pokemonId === id(40));
+  if (!first || !secondRow) throw new Error("Missing own state rows");
+  first.maxHp = 200;
+  first.state.currentHp = {
+    kind: "exact",
+    value: 0,
+    full: false,
+    fainted: true,
+  };
+  secondRow.maxHp = 180;
+  secondRow.state.currentHp = {
+    kind: "exact",
+    value: 180,
+    full: true,
+    fainted: false,
+  };
+  latest.activeSlots.own = [secondRow.pokemonId];
+  editor = { ...editor, battle: { ...editor.battle, latest } };
+  const species = [
+    { id: "synthetic", nameJa: "試験甲" },
+    { id: "garchomp", nameJa: "試験乙" },
+    { id: "rotomwash", nameJa: "試験丙" },
+  ];
+  const render = () => {
+    hooks.cursor = 0;
+    return BattleEditorView({
+      editor,
+      change: (next) => {
+        editor = next;
+      },
+      species,
+    });
+  };
+  const ownFrame = (tree: unknown, form: string) =>
+    elements(
+      elements(tree).find((e) => e.props.className === "battle-own"),
+    ).find((e) => e.type === PokemonFrame && e.props.form === form);
+  const fieldFrame = (tree: unknown) => {
+    const preview = elements(tree).find((e) => e.type === BattlefieldPreview);
+    if (!preview) throw new Error("Missing battlefield preview");
+    return elements(
+      BattlefieldPreview(
+        preview.props as Parameters<typeof BattlefieldPreview>[0],
+      ),
+    ).find((e) => e.type === PokemonFrame);
+  };
+  const frameText = (frame: Node | undefined) => {
+    if (!frame) throw new Error("Missing pokemon frame");
+    hooks.cursor = 0;
+    hooks.values = [];
+    return renderToStaticMarkup(frame);
+  };
+  const expectSame = (form: string, name: string, hp: string) => {
+    const tree = render();
+    const card = frameText(ownFrame(tree, form));
+    const field = frameText(fieldFrame(tree));
+    expect(card).toContain(name);
+    expect(card).toContain(hp);
+    expect(field).toContain(name);
+    expect(field).toContain(hp);
+    return { card, field };
+  };
+
+  expectSame("garchomp", "試験乙", "HP: 180 / 180");
+  expect(frameText(ownFrame(render(), "synthetic"))).toContain("HP: 0 / 200");
+
+  button(render(), "試験甲を場に出す").props.onClick?.();
+  const missing = expectSame("synthetic", "試験甲", "HP: 0 / 200");
+  expect(missing.card).toContain("画像未提供");
+  expect(missing.field).toContain("画像未提供");
+  expect(missing.field).not.toContain("<img");
+
+  button(render(), "試験乙を場に出す").props.onClick?.();
+  const second = expectSame("garchomp", "試験乙", "HP: 180 / 180");
+  expect(second.field).toContain("/other/official-artwork/445.png");
+
+  const stateFields = elements(render()).find(
+    (e) => e.type === BattleStateFields,
+  );
+  if (!stateFields) throw new Error("Missing state fields");
+  const exact = fieldsByLabelAll(
+    BattleStateFields(
+      stateFields.props as Parameters<typeof BattleStateFields>[0],
+    ),
+    "正確HP",
+  )[1];
+  exact?.props.onChange?.({ target: { value: "90" } });
+  expectSame("garchomp", "試験乙", "HP: 90 / 180");
+
+  button(render(), "Undo").props.onClick?.();
+  expectSame("garchomp", "試験乙", "HP: 180 / 180");
+  button(render(), "Redo").props.onClick?.();
+  expectSame("garchomp", "試験乙", "HP: 90 / 180");
 });
 
 it("1051px以上は3列、651〜1050pxは2列、650px以下は1列へ折り返し、かつての1000px以下の並べ替えを行わない", () => {
