@@ -77,4 +77,75 @@ describe("共通CSS", () => {
     expect(workspaceStyles).not.toContain("button:disabled");
     expect(workspaceStyles).not.toContain("cursor:");
   });
+
+  it("自由計算のクラス・利用可能幅に応じた3列から2列・1列への切り替え・表の折り返しを定義する", () => {
+    for (const className of [
+      "free-calculation",
+      "free-calculation-toolbar",
+      "free-calculation-actions",
+      "free-calculation-layout",
+      "free-calculation-panel",
+      "free-calculation-attacker",
+      "free-calculation-defender",
+      "free-calculation-results",
+      "free-calculation-planning",
+    ]) {
+      expect(stylesheet).toMatch(new RegExp(`\\.${className}(?=[\\s,{])`));
+    }
+    expect(stylesheet).toContain(
+      ".free-calculation { min-width: 0; overflow-wrap: anywhere; container-type: inline-size; }",
+    );
+    expect(stylesheet).toMatch(
+      /\.free-calculation-layout \{ display: grid; grid-template-columns: minmax\(0, 1fr\) minmax\(0, 1fr\) minmax\(0, 1\.15fr\); gap: 1rem; align-items: start; min-width: 0; \}/,
+    );
+    expect(stylesheet).toMatch(
+      /\.free-calculation-panel \{ min-width: 0; [^}]*background: var\(--ui-card\);/,
+    );
+    for (const [className, column] of [
+      ["attacker", "1"],
+      ["defender", "2"],
+      ["results", "3"],
+      ["planning", "1 / -1"],
+    ] as const) {
+      expect(stylesheet).toContain(
+        `.free-calculation-${className} { grid-column: ${column}; }`,
+      );
+    }
+    const twoColumns = stylesheet.slice(
+      stylesheet.indexOf("@container (max-width: 1100px)"),
+      stylesheet.lastIndexOf("@container (max-width: 800px)"),
+    );
+    expect(twoColumns).toContain(
+      ".free-calculation-layout { grid-template-columns: repeat(2, minmax(0, 1fr)); }",
+    );
+    expect(twoColumns).toContain(
+      ".free-calculation-results, .free-calculation-planning { grid-column: 1 / -1; }",
+    );
+    const oneColumn = stylesheet.slice(
+      stylesheet.lastIndexOf("@container (max-width: 800px)"),
+    );
+    expect(oneColumn).toMatch(
+      /\.free-calculation-toolbar, \.free-calculation-layout \{ grid-template-columns: minmax\(0, 1fr\); \}/,
+    );
+    expect(oneColumn).toContain(
+      ".free-calculation-attacker, .free-calculation-defender, .free-calculation-results, .free-calculation-planning { grid-column: 1 / -1; }",
+    );
+    expect(stylesheet).toMatch(
+      /\.free-calculation table \{ width: 100%; table-layout: fixed; border-collapse: collapse; overflow-wrap: anywhere; \}/,
+    );
+    expect(stylesheet).toMatch(
+      /\.free-calculation th, \.free-calculation td \{ [^}]*overflow-wrap: anywhere;/,
+    );
+  });
+
+  it("自由計算の個別規則が共通のフォーカスと無効表示を上書きしない", () => {
+    const rules = [...stylesheet.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(
+      (match) => match[1]?.includes(".free-calculation"),
+    );
+    expect(rules).not.toHaveLength(0);
+    const declarations = rules.map((match) => match[2]).join(" ");
+    expect(declarations).not.toMatch(
+      /:focus\b|:disabled\b|\[disabled\]|cursor:/,
+    );
+  });
 });
