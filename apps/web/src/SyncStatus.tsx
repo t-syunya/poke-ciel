@@ -433,6 +433,7 @@ export function SyncStatus({
               owner={current.current.owner}
               onEditing={onBattleEditing}
               onBattleState={onWorkspaceBattleState}
+              visible={workspacePage === "battle"}
             />
           )
         }
