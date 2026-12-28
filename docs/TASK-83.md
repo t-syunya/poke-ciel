@@ -15,13 +15,17 @@ PCIEL-48 の先行作業として、対戦画面の右列を固定モックか�
 ## 表示契約
 
 - 右列は `OpponentInference` として、表示中のactiveな対戦で現在の対戦IDの一時保存を
-  `session.loadTemporary` から取得する。直接保存された `InferenceResult` と Observationの
-  `savedInference` を扱い、対戦と同じ版の結果を表示する。対象個体が対戦の相手に
-  存在しない結果は表示しない。
+  `session.loadTemporary` から取得する。表示中の対戦は `candidate ?? saved.editor` を
+  優先し、取得結果はこのeditorの対戦状態がactiveで、版・対象個体・種族に一致する場合だけ
+  表示する。直接保存された `InferenceResult` と Observationの `savedInference` を扱う。
 - 取得は表示専用とし、手動操作・保存・Undo・判明情報の編集状態を変更しない。対戦切替・
-  アンマウント・遅延応答は世代管理で破棄する。対戦ページへ戻ったときは再取得する。
+  アンマウント・遅延応答は世代管理で破棄する。5秒ごとの再確認は同じ表示世代内で前回が
+  終わるまで次を開始しない。非表示・復帰では表示世代を切り替え、旧世代の完了が新しい
+  世代の再確認を抑止しないようにする。対戦ページへ戻ったときは再取得する。
 - 取得失敗時は「未保存、期限切れ、または取得できませんでした。」と再確認ボタンを表示し、
-  判明情報と手動操作を継続できる。推定結果がない場合はその旨を表示して0%へ読み替えない。
+  判明情報と手動操作を継続できる。推定結果がない場合や表示中の対戦と一致しない場合は
+  「推定結果なし。現在の対戦に表示できる推定結果はありません。」と表示し、保存の有無を
+  断定せず、0%へ読み替えない。
 - 推定候補と判明済み情報を見出しで分ける。候補には「推定」を付け、日本語名を優先し、
   名称欠損は「名称不明」と表示して内部IDを出さない。重みは探索済み候補内の近似スコアと
   して表示し、0%は0のまま、欠損を0%や100%へ補完しない。未掲載の環境確率は
@@ -44,19 +48,22 @@ PCIEL-48 の先行作業として、対戦画面の右列を固定モックか�
 
 ## 検証
 
-- 対象単体・CSS: `node_modules/.bin/vitest run apps/web/src/BattlePresentation.test.tsx apps/web/src/BattleWorkspace.test.tsx apps/web/src/styles.test.ts --coverage.enabled=false` は3ファイル83件成功。直接結果とObservationの両形式、版・対象個体の不一致、取得失敗と再確認、遅延応答の破棄、表示中とactiveの条件、推定候補と判明情報の分離、名称欠損、0%と未掲載、未探索と矛盾、狭幅CSSを確認した。
-- 整形・型・ビルド: 変更したTypeScript/TSX 7ファイルの `biome check`、`node --run typecheck`、`node --run build`、`git diff --check` は成功した。ビルドには既存の500kB超チャンク警告がある。
-- Chromium一覧: `playwright test tests/e2e/battle-workspace.spec.ts --list` は13件を認識した。新規2件で直接結果、Observationの保存結果、取得失敗後の手動編集と再確認、1440px・390pxの長文折り返しとスクリーンショット保存を検証する。
-- Chromium実行: 新規2件を指定して実行したが、プレビューサーバー起動時に上記の `listen EPERM` で停止し、試験本体は未実行である。この環境制限のため、PRのCIにある `make check-browser` へ委託する。実ブラウザでの表示・操作・画面差分は未確認であり、成功扱いにはしない。
-- D1: API・DBを変更していないため対象外とする。`make check` 全体は親Runnerの標準検証に委ねる。
+- レビュー修正前: 親Runnerの `make check` は成功した。対象3ファイルは83件成功だった。Chromiumはプレビューサーバーの待受けが `listen EPERM` で停止したため未実行だった。
+- 再レビュー修正後の対象単体・CSS: `node_modules/.bin/vitest run apps/web/src/BattlePresentation.test.tsx apps/web/src/BattleWorkspace.test.tsx apps/web/src/styles.test.ts --coverage.enabled=false` は3ファイル92件成功（`BattlePresentation` 8件、`BattleWorkspace` 78件、CSS 6件）。直接結果とObservationの両形式、版・対象個体・種族の不一致、相手変更・削除・Undoの保存待ちと保存失敗、取得失敗と再確認、5秒を超える再確認の直列化と再開、非表示・復帰後の新世代照合と旧要求完了の非干渉、遅延応答の破棄、表示中とactiveの条件、推定候補と判明情報の分離、名称欠損、0%と未掲載、未探索と矛盾、狭幅CSSを確認した。
+- 同期ストア: `node --experimental-strip-types --test scripts/sync/temporary-local.test.mjs` は100件成功。外側のrevision更新と同一revisionの内容競合を確認した。
+- 整形・型・ビルド: 変更したTypeScript/TSX 5ファイルの `biome check`、`node --run typecheck`、`node --run build` は成功した。ビルドには既存の500kB超チャンク警告がある。
+- Chromium一覧: `playwright test tests/e2e/battle-workspace.spec.ts --list` は14件を認識した。今回追加した3件は「右列で推定候補と判明済みの情報を区別し、欠損を補完しない」「種族が異なる保存済み推定候補を右列に表示しない」「Observationの保存済み推定を表示し、取得失敗後も手動編集と再確認を継続できる」であり、直接結果、Observationの保存結果、種族不一致、取得失敗後の手動編集と再確認、1440px・390pxの長文折り返しとスクリーンショット保存を検証する。
+- Chromium実行: 追加した3件を指定して実行したが、プレビューサーバー起動時に上記の `listen EPERM` で停止し、試験本体は未実行である。この環境制限のため、PRのCIにある `make check-browser` へ委託する。実ブラウザでの表示・操作・画面差分は未確認であり、成功扱いにはしない。
+- D1: API・DBを変更していないため対象外とする。レビュー修正後の `make check` 全体は親Runnerの標準検証に委ねる。
 
 ## 変更規模
 
-比較元は `origin/main` の `ebc7690` とする。追加・削除合計は実装418行
-（`BattlePresentation` 246、`BattleWorkspace` 158、CSS 13、`SyncStatus` 1）、
-試験959行（`BattlePresentation.test` 223、`BattleWorkspace.test` 375、
-Chromium 361）、仕様と本記録である。実装は候補情報の描画、保存結果の取得と世代管理、
-既存判明情報の統合を一つの右列表示責務として追加したため300行を超えるが、
-別責務へ切ると表示契約が重複するため分割しない。試験は保存形式・版・対象・再取得・
-狭幅の各境界を単体とChromiumへ分けたため増えている。既存の未追跡Backlogタスク票は
-変更していない。
+比較元は main の `5f9e668` とする。追加・削除合計は実装521行
+（`BattlePresentation` 246、`BattleWorkspace` 261、CSS 13、`SyncStatus` 1）、
+試験1,690行（`BattlePresentation.test` 225、`BattleWorkspace.test` 1,045、
+Chromium 420）、文書125行（Backlogタスク票29、本記録69、画面仕様27）である。
+実装は候補情報の描画、保存結果の取得・照合・期限管理・再確認制御、既存判明情報の
+統合を一つの右列責務として追加したため300行を超えるが、別責務へ切ると表示契約が
+重複するため分割しない。レビュー修正で表示世代ごとの再確認制御と回帰試験を追加し、
+版・対象個体・種族不一致、保存待ち・失敗、Undo、遅延応答、非表示・復帰、狭幅を確認した。
+Backlogタスク票は本タスク分のみ変更した。

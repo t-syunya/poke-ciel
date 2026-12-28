@@ -610,6 +610,32 @@ function currentOpponent(battle: Battle) {
   );
 }
 
+function opponentIdentity(battle: Battle) {
+  return battle.opponent
+    .flatMap((member) => (member ? [`${member.id}:${member.speciesId}`] : []))
+    .join(",");
+}
+
+function inferenceResultMatchesBattle(
+  result: InferenceResult,
+  versions: Battle["versions"],
+  opponents: string,
+) {
+  const targetSpecies = opponents
+    .split(",")
+    .map((entry) => entry.split(":"))
+    .find(([id]) => id === result.targetPokemonId)?.[1];
+  return (
+    !!targetSpecies &&
+    result.versions.rulesetId === versions.rulesetId &&
+    result.versions.dataVersion === versions.dataVersion &&
+    result.versions.engineVersion === versions.engineVersion &&
+    result.candidates.every(
+      (candidate) => candidate.build.speciesId === targetSpecies,
+    )
+  );
+}
+
 function battleInferenceResult(
   envelope: TemporaryEnvelope,
   versions: Battle["versions"],
@@ -625,21 +651,9 @@ function battleInferenceResult(
   } else if ("targetPokemonId" in payload) {
     result = payload;
   }
-  if (!result) return null;
-  const { targetPokemonId, candidates } = result;
-  const targetSpecies = opponents
-    .split(",")
-    .map((entry) => entry.split(":"))
-    .find(([id]) => id === targetPokemonId)?.[1];
-  if (
-    result.versions.rulesetId !== versions.rulesetId ||
-    result.versions.dataVersion !== versions.dataVersion ||
-    result.versions.engineVersion !== versions.engineVersion ||
-    !targetSpecies ||
-    candidates.some((candidate) => candidate.build.speciesId !== targetSpecies)
-  )
-    return null;
-  return result;
+  return result && inferenceResultMatchesBattle(result, versions, opponents)
+    ? result
+    : null;
 }
 
 export function BattleEditorView({
@@ -664,11 +678,22 @@ export function BattleEditorView({
   onInferenceRetry?: () => void;
 }) {
   const battle = editor.battle;
+  const displayedInference =
+    inference?.result &&
+    (battle.status !== "active" ||
+      !inferenceResultMatchesBattle(
+        inference.result,
+        battle.versions,
+        opponentIdentity(battle),
+      ))
+      ? { ...inference, result: null }
+      : inference;
   const inferenceOpponent =
-    inference?.result === null || inference?.result === undefined
+    displayedInference?.result === null ||
+    displayedInference?.result === undefined
       ? currentOpponent(battle)
       : (battle.opponent.find(
-          (member) => member?.id === inference.result?.targetPokemonId,
+          (member) => member?.id === displayedInference.result?.targetPokemonId,
         ) ?? null);
   const workspaceId = useId();
   const [selectionCalculationsOpen, setSelectionCalculationsOpen] =
@@ -1136,7 +1161,7 @@ export function BattleEditorView({
             </section>
             <OpponentInference
               id={`${workspaceId}-mock`}
-              {...(inference ? { inference } : {})}
+              {...(displayedInference ? { inference: displayedInference } : {})}
               opponent={inferenceOpponent}
               species={species}
               {...(facts ? { facts } : {})}
@@ -1406,17 +1431,19 @@ export function BattleWorkspace({
     };
   }, [saved, session, db]);
   const activeInferenceBattle =
-    visible && !saved?.recoveredAs && saved?.editor.battle.status === "active"
-      ? saved.editor.battle
+    visible &&
+    saved &&
+    !saved.recoveredAs &&
+    displayedEditor.current?.battle.status === "active"
+      ? displayedEditor.current.battle
       : null;
   const inferenceBattleId = activeInferenceBattle?.id;
   const inferenceRulesetId = activeInferenceBattle?.versions.rulesetId;
   const inferenceDataVersion = activeInferenceBattle?.versions.dataVersion;
   const inferenceEngineVersion = activeInferenceBattle?.versions.engineVersion;
-  const inferenceOpponents =
-    activeInferenceBattle?.opponent
-      .flatMap((member) => (member ? [`${member.id}:${member.speciesId}`] : []))
-      .join(",") ?? "";
+  const inferenceOpponents = activeInferenceBattle
+    ? opponentIdentity(activeInferenceBattle)
+    : "";
   useEffect(() => {
     const generation = `${reopenVersion}:${inferenceAttempt}:${++inferenceGeneration.current}`;
     const current = () =>
@@ -1480,10 +1507,26 @@ export function BattleWorkspace({
     const allowed = () =>
       (typeof navigator === "undefined" || navigator.onLine !== false) &&
       !page?.hidden;
-    const hide = () => view.hide();
+    let displayGeneration = 0;
+    let verifying: number | null = null;
+    const hide = () => {
+      displayGeneration++;
+      view.hide();
+    };
     const refresh = () => {
+      displayGeneration++;
       if (allowed()) void view.open(battleId);
       else view.hide();
+    };
+    const verify = async () => {
+      if (verifying === displayGeneration) return;
+      const displayAtStart = displayGeneration;
+      verifying = displayAtStart;
+      try {
+        await view.verify();
+      } finally {
+        if (verifying === displayAtStart) verifying = null;
+      }
     };
     setInference({
       status: "loading",
@@ -1493,11 +1536,11 @@ export function BattleWorkspace({
     refresh();
     const expiry = setInterval(() => {
       if (allowed()) view.check();
-      else view.hide();
+      else hide();
     }, 250);
     const authority = setInterval(() => {
-      if (allowed()) void view.verify();
-      else view.hide();
+      if (allowed()) void verify();
+      else hide();
     }, 5000);
     host?.addEventListener("offline", hide);
     host?.addEventListener("pagehide", hide);

@@ -275,7 +275,7 @@ export function OpponentInference({
       )}
       {(inference.status === "idle" ||
         (inference.status === "ready" && result === null)) && (
-        <p>推定結果なし。この対戦の保存済み推定はありません。</p>
+        <p>推定結果なし。現在の対戦に表示できる推定結果はありません。</p>
       )}
       {result && (
         <>

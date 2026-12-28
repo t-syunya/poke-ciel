@@ -1765,6 +1765,8 @@ it("activeで表示中の対戦だけ現在IDの保存済み推定を読み、�
   );
   const mismatchHtml = inferenceHtml(render(true));
   expect(mismatchHtml).toContain("推定結果なし");
+  expect(mismatchHtml).toContain("現在の対戦に表示できる推定結果はありません");
+  expect(mismatchHtml).not.toContain("保存済み推定はありません");
   expect(mismatchHtml).not.toContain("探索済み候補内の近似スコア");
   mismatchRun.cleanup?.();
 
@@ -1812,6 +1814,8 @@ it("activeで表示中の対戦だけ現在IDの保存済み推定を読み、�
     expect(inferenceState(render(true))?.result).toBeNull();
     const html = inferenceHtml(render(true));
     expect(html).toContain("推定結果なし");
+    expect(html).toContain("現在の対戦に表示できる推定結果はありません");
+    expect(html).not.toContain("保存済み推定はありません");
     expect(html).not.toContain("探索済み候補内の近似スコア");
     wrongSpeciesRun.cleanup?.();
   }
@@ -1828,6 +1832,122 @@ it("activeで表示中の対戦だけ現在IDの保存済み推定を読み、�
   );
   expect(inferenceState(render(true))?.result).toBeNull();
   unknownTargetRun.cleanup?.();
+});
+
+it.each([
+  "変更",
+  "削除",
+  "Undo",
+] as const)("推定表示は相手の%s後に保存済み対戦ではなく表示中のeditorへ照合する", async (operation) => {
+  hooks.values = [];
+  hooks.effects = [];
+  hooks.dependencies = [];
+  hooks.cursor = 0;
+  let saved = activeSavedBattle(
+    "v",
+    operation === "変更" ? 140 : operation === "削除" ? 141 : 142,
+  );
+  if (operation === "Undo") {
+    const changed = createBattleEditor(
+      setOpponent(saved.editor.battle, 0, "garchomp", id(24)),
+    );
+    saved = {
+      ...saved,
+      editor: editBattle(
+        changed,
+        setOpponent(changed.battle, 0, "synthetic", id(23)),
+      ),
+    };
+  }
+  const result = inferenceResultFor("v");
+  const loadTemporary = vi
+    .fn()
+    .mockResolvedValue(inferenceEnvelope(saved.id, result));
+  let rejectSave!: (reason?: unknown) => void;
+  const save = vi.fn(
+    () =>
+      new Promise((_, reject) => {
+        rejectSave = reject;
+      }),
+  );
+  const session = {
+    owner: "owner",
+    generation: 1,
+    loadTemporary,
+  } as unknown as SyncSession;
+  const render = () => {
+    hooks.cursor = 0;
+    return BattleWorkspace({
+      session,
+      owner: "owner",
+      onEditing: vi.fn(),
+      onBattleState: vi.fn(),
+    });
+  };
+  render();
+  hooks.values[0] = { load: vi.fn().mockResolvedValue(saved), save };
+  hooks.values[1] = saved;
+  hooks.values[7] = [
+    { id: "synthetic", nameJa: "試験甲" },
+    { id: "garchomp", nameJa: "試験ガブ" },
+  ];
+  hooks.effects = [];
+  hooks.dependencies = [];
+  render();
+  expect(hooks.values[1]).toBe(saved);
+  let cleanup = runInferenceEffect();
+  await vi.waitFor(() =>
+    expect(inferenceState(render())?.result?.candidates[0]?.weight).toBe(0.5),
+  );
+
+  if (operation === "Undo") {
+    const view = elements(render()).find(
+      (element) => element.type === BattleEditorView,
+    );
+    const props = view?.props as
+      | { dispatch?: (action: (editor: BattleEditor) => BattleEditor) => void }
+      | undefined;
+    if (!props?.dispatch) throw new Error("Missing battle dispatch");
+    props.dispatch((editor) => moveBattleHistory(editor, "undo"));
+  } else {
+    const view = elements(render()).find(
+      (element) => element.type === BattleEditorView,
+    );
+    const props = view?.props as
+      | { editor: BattleEditor; change: (editor: BattleEditor) => void }
+      | undefined;
+    if (!props) throw new Error("Missing battle editor");
+    const opponent = setOpponent(
+      props.editor.battle,
+      0,
+      operation === "削除" ? null : "garchomp",
+      id(24),
+    );
+    props.change(editBattle(props.editor, opponent));
+  }
+
+  expect(editor(render())).not.toEqual(saved.editor);
+  expect(editor(render()).battle.status).toBe("active");
+  expect(hooks.values[1]).toBe(saved);
+  expect(inferenceState(render())?.result).toBeNull();
+  expect(inferenceHtml(render())).not.toContain("探索済み候補内の近似スコア");
+  cleanup();
+  hooks.effects = [];
+  hooks.dependencies = [];
+  render();
+  cleanup = runInferenceEffect();
+  await vi.waitFor(() =>
+    expect(inferenceState(render())?.status).toBe("ready"),
+  );
+  expect(inferenceState(render())?.result).toBeNull();
+  await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+  rejectSave(new Error("disk full"));
+  await vi.waitFor(() =>
+    expect(text(render())).toContain("操作・保存に失敗しました"),
+  );
+  expect(button(render(), "端末保存を再試行")).toBeDefined();
+  expect(inferenceState(render())?.result).toBeNull();
+  cleanup();
 });
 
 it("推定取得の失敗でも判明情報と手動編集を維持し、再確認で再取得する", async () => {
@@ -2223,6 +2343,147 @@ it("表示中も定期照合し、非表示・オフラインから復帰時に�
     documentTarget.hidden = false;
     documentTarget.dispatchEvent(new Event("visibilitychange"));
     await vi.advanceTimersByTimeAsync(0);
+    expect(inferenceState(render())?.status).toBe("ready");
+  } finally {
+    cleanup?.();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+});
+
+it("推定再確認が5秒を超えた間は重ねて開始せず、完了後に定期照合を再開する", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(inferenceNow);
+  let cleanup: (() => void) | undefined;
+  try {
+    const saved = activeSavedBattle("v", 143);
+    const envelope = inferenceEnvelope(saved.id, inferenceResultFor("v"));
+    let resolveSlow!: (value: TemporaryEnvelope) => void;
+    const loadTemporary = vi
+      .fn()
+      .mockResolvedValueOnce(envelope)
+      .mockImplementationOnce(
+        () =>
+          new Promise<TemporaryEnvelope>((resolve) => {
+            resolveSlow = resolve;
+          }),
+      )
+      .mockResolvedValue(envelope);
+    const session = {
+      owner: "owner",
+      generation: 1,
+      loadTemporary,
+    } as unknown as SyncSession;
+    const render = () => {
+      hooks.cursor = 0;
+      return BattleWorkspace({
+        session,
+        owner: "owner",
+        onEditing: vi.fn(),
+        onBattleState: vi.fn(),
+      });
+    };
+    render();
+    hooks.values[0] = { load: vi.fn().mockResolvedValue(saved), save: vi.fn() };
+    hooks.values[1] = saved;
+    hooks.values[7] = [{ id: "synthetic", nameJa: "試験甲" }];
+    hooks.effects = [];
+    hooks.dependencies = [];
+    render();
+    cleanup = runInferenceEffect();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(inferenceState(render())?.status).toBe("ready");
+
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(loadTemporary).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(loadTemporary).toHaveBeenCalledTimes(2);
+
+    resolveSlow(envelope);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(loadTemporary).toHaveBeenCalledTimes(3);
+    expect(inferenceState(render())?.status).toBe("ready");
+  } finally {
+    cleanup?.();
+    vi.useRealTimers();
+  }
+});
+
+it("推定再確認中に非表示から復帰すると新しい表示世代の定期照合を開始する", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(inferenceNow);
+  let cleanup: (() => void) | undefined;
+  const windowTarget = new EventTarget();
+  const documentTarget = Object.assign(new EventTarget(), { hidden: false });
+  vi.stubGlobal("window", windowTarget);
+  vi.stubGlobal("document", documentTarget);
+  vi.stubGlobal("navigator", { onLine: true });
+  try {
+    const saved = activeSavedBattle("v", 144);
+    const envelope = inferenceEnvelope(saved.id, inferenceResultFor("v"));
+    let resolveOld!: (value: TemporaryEnvelope) => void;
+    let resolveNew!: (value: TemporaryEnvelope) => void;
+    const loadTemporary = vi
+      .fn()
+      .mockResolvedValueOnce(envelope)
+      .mockImplementationOnce(
+        () =>
+          new Promise<TemporaryEnvelope>((resolve) => {
+            resolveOld = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(envelope)
+      .mockImplementationOnce(
+        () =>
+          new Promise<TemporaryEnvelope>((resolve) => {
+            resolveNew = resolve;
+          }),
+      )
+      .mockResolvedValue(envelope);
+    const session = {
+      owner: "owner",
+      generation: 1,
+      loadTemporary,
+    } as unknown as SyncSession;
+    const render = () => {
+      hooks.cursor = 0;
+      return BattleWorkspace({
+        session,
+        owner: "owner",
+        onEditing: vi.fn(),
+        onBattleState: vi.fn(),
+      });
+    };
+    render();
+    hooks.values[0] = { load: vi.fn().mockResolvedValue(saved), save: vi.fn() };
+    hooks.values[1] = saved;
+    hooks.values[7] = [{ id: "synthetic", nameJa: "試験甲" }];
+    hooks.effects = [];
+    hooks.dependencies = [];
+    render();
+    cleanup = runInferenceEffect();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(inferenceState(render())?.status).toBe("ready");
+
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(loadTemporary).toHaveBeenCalledTimes(2);
+    documentTarget.hidden = true;
+    documentTarget.dispatchEvent(new Event("visibilitychange"));
+    documentTarget.hidden = false;
+    documentTarget.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(loadTemporary).toHaveBeenCalledTimes(3);
+    expect(inferenceState(render())?.status).toBe("ready");
+
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(loadTemporary).toHaveBeenCalledTimes(4);
+    resolveOld(envelope);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(loadTemporary).toHaveBeenCalledTimes(4);
+    resolveNew(envelope);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(loadTemporary).toHaveBeenCalledTimes(5);
     expect(inferenceState(render())?.status).toBe("ready");
   } finally {
     cleanup?.();

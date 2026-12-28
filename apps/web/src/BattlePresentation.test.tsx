@@ -323,6 +323,8 @@ it("読み込み中・結果なし・取得不可を表示し、失敗時に再�
   );
   expect(html[0]).toContain("読み込み中");
   expect(html[1]).toContain("推定結果なし");
+  expect(html[1]).toContain("現在の対戦に表示できる推定結果はありません");
+  expect(html[1]).not.toContain("保存済み推定はありません");
   expect(html[2]).toContain("未保存、期限切れ、または取得できませんでした");
   expect(html[2]).toContain("再確認");
 });

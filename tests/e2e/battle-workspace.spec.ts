@@ -2371,12 +2371,13 @@ function inferenceEnvelope(
   f: ReturnType<typeof inferencePresentationFixture>,
   owner: string,
   payload: unknown,
+  revision = 0,
 ) {
   return temporaryEnvelopeSchema.parse({
     schemaVersion: 1,
     battleId: f.battle.id,
     ownerId: owner,
-    revision: 0,
+    revision,
     lastAcceptedEditAt: f.now,
     finishedAt: null,
     deletedAt: null,
@@ -2545,11 +2546,16 @@ test("右列で推定候補と判明済みの情報を区別し、欠損を補�
     fullPage: true,
   });
 
-  currentEnvelope = inferenceEnvelope(f, owner, {
-    ...result,
-    revision: 1,
-    candidates: [{ build: f.builds[1], weight: 0.73, listed: true }],
-  });
+  currentEnvelope = inferenceEnvelope(
+    f,
+    owner,
+    {
+      ...result,
+      revision: 1,
+      candidates: [{ build: f.builds[1], weight: 0.73, listed: true }],
+    },
+    1,
+  );
   await open();
   await expect(candidates).toContainText("73%");
 });
