@@ -1,8 +1,15 @@
 import { useState } from "react";
-import type { Battle, BattleState } from "../../../packages/domain/src/battle";
+import type {
+  Battle,
+  BattleMember,
+  BattleState,
+} from "../../../packages/domain/src/battle";
+import type { InferenceResult } from "../../../packages/domain/src/index";
 import type { CalculationTargets } from "./battleCalculationModel";
 import { hpPresentation } from "./battleHpPresentation";
 import type { NamedEntry } from "./CatalogChoice";
+import { catalogDisplayName, statLabels } from "./freeCalculationPresentation";
+import { natureChoices } from "./NatureChoice";
 
 import { type ImageUse, pokemonImage } from "./pokemonImages";
 
@@ -131,32 +138,233 @@ export function BattlefieldPreview({
   );
 }
 
-export const opponentMockFixture = [
-  "耐久重視（合成候補）",
-  "攻撃重視（合成候補）",
-] as const;
+export type OpponentInferenceState = {
+  status: "idle" | "loading" | "ready" | "unavailable";
+  result: InferenceResult | null;
+  battleId?: string;
+};
 
-export function OpponentMock({ id }: { id?: string } = {}) {
+function approximateScore(weight: number) {
+  if (weight === 0) return "0%";
+  const percent = weight * 100;
+  if (percent < 0.01) return "<0.01%";
+  return `${Number(percent.toFixed(2))}%`;
+}
+
+function candidateStatPoints(
+  points: NonNullable<
+    InferenceResult["candidates"][number]["build"]["statPoints"]
+  > | null,
+) {
+  if (points === null) return "未指定";
+  return (Object.keys(statLabels) as (keyof typeof statLabels)[])
+    .map((stat) => `${statLabels[stat]} ${points[stat]}`)
+    .join(" / ");
+}
+
+function inferenceWarnings(result: InferenceResult) {
+  const warnings: string[] = [];
+  if (result.versions.metaVersion === null) warnings.push("環境参照なし");
+  if (result.search.unexplored > 0)
+    warnings.push(`未探索 ${result.search.unexplored} 件`);
+  if (result.search.cutoffReason !== null) warnings.push("探索打切り");
+  if (result.search.generation?.complete === false)
+    warnings.push("候補生成未完了");
+  return warnings;
+}
+
+function OpponentKnownInfo({
+  opponent,
+  species,
+  facts,
+}: {
+  opponent: BattleMember | null;
+  species: NamedEntry[];
+  facts?: { moves: NamedEntry[]; abilities: NamedEntry[]; items: NamedEntry[] };
+}) {
+  if (!opponent) return <p>現在の対面相手は未選択です。</p>;
+  const moves = opponent.revealed.moves.map((id) =>
+    catalogDisplayName(facts?.moves ?? [], id),
+  );
+  const known = <span className="battle-known-status">判明</span>;
+  const unknown = <span className="battle-unknown-status">未判明</span>;
+  return (
+    <div className="battle-inference-known">
+      <p>
+        <strong>{pokemonName(species, opponent.speciesId)}</strong>
+      </p>
+      <p>
+        <strong>技:</strong>{" "}
+        {moves.length ? (
+          <>
+            {known} {moves.join("、")}
+          </>
+        ) : (
+          unknown
+        )}
+      </p>
+      <p>
+        <strong>特性:</strong>{" "}
+        {opponent.revealed.abilityId ? (
+          <>
+            {known}{" "}
+            {catalogDisplayName(
+              facts?.abilities ?? [],
+              opponent.revealed.abilityId,
+            )}
+          </>
+        ) : (
+          unknown
+        )}
+      </p>
+      <p>
+        <strong>持ち物:</strong>{" "}
+        {opponent.revealed.itemId === null ? (
+          <>
+            {known}・<span>なし</span>
+          </>
+        ) : typeof opponent.revealed.itemId === "string" ? (
+          <>
+            {known}{" "}
+            {catalogDisplayName(facts?.items ?? [], opponent.revealed.itemId)}
+          </>
+        ) : (
+          unknown
+        )}
+      </p>
+    </div>
+  );
+}
+
+export function OpponentInference({
+  id,
+  inference = { status: "idle", result: null },
+  opponent = null,
+  species = [],
+  facts,
+  onRetry,
+}: {
+  id?: string;
+  inference?: OpponentInferenceState;
+  opponent?: BattleMember | null;
+  species?: NamedEntry[];
+  facts?: { moves: NamedEntry[]; abilities: NamedEntry[]; items: NamedEntry[] };
+  onRetry?: () => void;
+} = {}) {
+  const result = inference.status === "ready" ? inference.result : null;
+  const warnings = result ? inferenceWarnings(result) : [];
   return (
     <section
       id={id}
       tabIndex={-1}
       className="battle-mock"
-      aria-label="相手の型推定と環境統計モック"
+      aria-label="相手の型推定と判明済みの情報"
     >
       <h3>相手の型推定</h3>
-      <strong className="battle-mock-badge">モック・未接続</strong>
-      <p>配置確認用の仮データです。実際の候補・確率ではありません。</p>
-      <ul>
-        {opponentMockFixture.map((label) => (
-          <li key={label}>{label}</li>
-        ))}
-      </ul>
-      <h3>環境統計</h3>
-      <p>モック・未接続。使用率・母数・出典は未取得です。</p>
-      <p>
-        実データとの接続仕様が確定したら対応します。判明情報や計算には使用しません。
-      </p>
+      <h4>推定候補</h4>
+      {inference.status === "loading" && <p>推定結果を読み込み中です。</p>}
+      {inference.status === "unavailable" && (
+        <div className="battle-inference-status">
+          <p>
+            未保存、期限切れ、または取得できませんでした。再確認してください。
+          </p>
+          <button type="button" disabled={!onRetry} onClick={onRetry}>
+            再確認
+          </button>
+        </div>
+      )}
+      {(inference.status === "idle" ||
+        (inference.status === "ready" && result === null)) && (
+        <p>推定結果なし。この対戦の保存済み推定はありません。</p>
+      )}
+      {result && (
+        <>
+          {warnings.length > 0 && (
+            <p className="battle-inference-warning">
+              注意: {warnings.join("、")}
+              です。欠損した確率・候補は補完していません。
+            </p>
+          )}
+          {result.contradictions.map((text) => (
+            <p key={text} role="alert" className="battle-inference-warning">
+              矛盾: {text}
+            </p>
+          ))}
+          {result.candidates.length ? (
+            <ul className="battle-inference-candidates">
+              {result.candidates.map((candidate, index) => (
+                <li
+                  key={`${candidate.build.id}:${index}`}
+                  className="battle-inference-candidate"
+                >
+                  <p>
+                    <strong>
+                      {pokemonName(species, candidate.build.speciesId)}
+                    </strong>{" "}
+                    <span className="battle-inference-tag">推定</span>
+                  </p>
+                  <p>
+                    <strong>性格:</strong>{" "}
+                    {candidate.build.natureId === null
+                      ? "未指定"
+                      : catalogDisplayName(
+                          natureChoices,
+                          candidate.build.natureId,
+                        )}
+                  </p>
+                  <p>
+                    <strong>配分:</strong>{" "}
+                    {candidateStatPoints(candidate.build.statPoints)}
+                  </p>
+                  <p>
+                    <strong>特性:</strong>{" "}
+                    {candidate.build.abilityId === null
+                      ? "未指定"
+                      : catalogDisplayName(
+                          facts?.abilities ?? [],
+                          candidate.build.abilityId,
+                        )}
+                  </p>
+                  <p>
+                    <strong>持ち物:</strong>{" "}
+                    {candidate.build.itemId === null
+                      ? "なし"
+                      : catalogDisplayName(
+                          facts?.items ?? [],
+                          candidate.build.itemId,
+                        )}
+                  </p>
+                  <p>
+                    <strong>技:</strong>{" "}
+                    {candidate.build.moves.length
+                      ? candidate.build.moves
+                          .map((id) =>
+                            catalogDisplayName(facts?.moves ?? [], id),
+                          )
+                          .join("、")
+                      : "未指定"}
+                  </p>
+                  <p>
+                    探索済み候補内の近似スコア:{" "}
+                    {approximateScore(candidate.weight)}
+                  </p>
+                  <p>
+                    環境確率: {candidate.listed ? "未取得" : "なし（未掲載）"}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p>推定候補なし。</p>
+          )}
+        </>
+      )}
+      <h3>判明済みの情報</h3>
+      <OpponentKnownInfo
+        opponent={opponent}
+        species={species}
+        {...(facts ? { facts } : {})}
+      />
     </section>
   );
 }

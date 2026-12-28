@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 import {
   activateBattle,
   prepareBattle,
@@ -9,8 +9,11 @@ import {
 } from "../../packages/domain/src/battle";
 import {
   individualSchema,
+  inferenceResultSchema,
+  observationSchema,
   partySchema,
   showdownIdSchema,
+  temporaryEnvelopeSchema,
   uuidSchema,
 } from "../../packages/domain/src/index";
 import { encode } from "../../packages/master/src/catalog.mjs";
@@ -2025,7 +2028,7 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
   const navigationItems: [string, string][] = [
     ["own", "自分のパーティ"],
     ["center", "対面・HP・技比較"],
-    ["mock", "推定（モック）"],
+    ["mock", "推定"],
     ["known", "相手の判明情報"],
   ];
   const verifyNavigationOrder = async () => {
@@ -2147,8 +2150,12 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
   await expect(retainedHp).toBeFocused();
   await expect(retainedHp).toHaveValue("123");
   await expect(workspace.locator(".pokemon-frame")).toHaveCount(14);
+  await expect(workspace.locator(".battle-mock")).toHaveAttribute(
+    "aria-label",
+    "相手の型推定と判明済みの情報",
+  );
   await expect(workspace.locator(".battle-mock")).toContainText(
-    "モック・未接続",
+    "未保存、期限切れ、または取得できませんでした。",
   );
   await verifyColumnsFit(390, await measureColumns());
   await verifyNavigation();
@@ -2296,4 +2303,405 @@ test("保存対戦の旧版取得失敗で最新版を要求せず、入力を�
       (path) => path === `/api/catalog/${battle.versions.dataVersion}`,
     ),
   ).toBe(true);
+});
+
+function inferencePresentationFixture(itemId: null | { kind: "unknown" }) {
+  const longName =
+    "TASK-83 長文確認用の非常に長い表示名で横溢れを検出するための文字列 abcdefghijklmnopqrstuvwxyz0123456789";
+  const longMove = `${longName} 技`;
+  const longAbility = `${longName} 特性`;
+  const battleCatalog = structuredClone(catalog);
+  battleCatalog.dataVersion = "test";
+  battleCatalog.master.dataVersion = "test";
+  const move = battleCatalog.master.moves.find(
+    (entry) => entry.id === "tackle",
+  );
+  const ability = battleCatalog.master.abilities.find(
+    (entry) => entry.id === "pressure",
+  );
+  if (!move || !ability) throw new Error("Missing TASK-83 catalog fixture");
+  move.nameJa = longMove;
+  ability.nameJa = longAbility;
+  battleCatalog.sha256 = createHash("sha256")
+    .update(encode(battleCatalog.master))
+    .digest("hex");
+
+  const targetId = uuidSchema.parse(crypto.randomUUID());
+  let battle = setOpponent(fixture("alpha").battle, 0, "beta", targetId);
+  const revealed = {
+    schemaVersion: 1 as const,
+    revision: 0,
+    pokemonId: targetId,
+    moves: [showdownIdSchema.parse("tackle")],
+    abilityId: showdownIdSchema.parse("pressure"),
+    itemId,
+  };
+  battle = revealBattleInfo(battle, revealed);
+  const own = battle.own.find((member) => member !== null);
+  if (!battle.latest || !own) throw new Error("Missing TASK-83 battle fixture");
+  battle = setLatestState(battle, {
+    ...battle.latest,
+    activeSlots: { own: [own.id], opponent: [targetId] },
+  });
+
+  const candidateBuild = (natureId: "hardy" | "adamant") => ({
+    ...raw,
+    id: uuidSchema.parse(crypto.randomUUID()),
+    speciesId: showdownIdSchema.parse("beta"),
+    abilityId: showdownIdSchema.parse("pressure"),
+    itemId: showdownIdSchema.parse("choiceband"),
+    natureId: showdownIdSchema.parse(natureId),
+    moves: [showdownIdSchema.parse("tackle")],
+  });
+  const now = Date.now() - 1000;
+  return {
+    battle,
+    battleCatalog,
+    revealed,
+    targetId,
+    builds: [candidateBuild("hardy"), candidateBuild("adamant")] as const,
+    versions: battle.versions,
+    longNames: { move: longMove, ability: longAbility },
+    now,
+    expiresAt: new Date(now + 3_600_000).toISOString(),
+  };
+}
+
+function inferenceEnvelope(
+  f: ReturnType<typeof inferencePresentationFixture>,
+  owner: string,
+  payload: unknown,
+) {
+  return temporaryEnvelopeSchema.parse({
+    schemaVersion: 1,
+    battleId: f.battle.id,
+    ownerId: owner,
+    revision: 0,
+    lastAcceptedEditAt: f.now,
+    finishedAt: null,
+    deletedAt: null,
+    payload,
+  });
+}
+
+type TemporaryReply = { status?: number; body?: unknown };
+
+async function setupInferenceBattle(
+  page: Page,
+  owner: string,
+  f: ReturnType<typeof inferencePresentationFixture>,
+  reply: () => TemporaryReply,
+) {
+  const temporaryRequests: string[] = [];
+  await page.route("**/api/**", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/api/me") return route.fulfill({ json: { id: owner } });
+    if (path.startsWith("/api/catalog"))
+      return route.fulfill({ json: f.battleCatalog });
+    if (path === `/api/resources/${f.battle.id}`)
+      return route.fulfill({
+        json: {
+          resourceId: f.battle.id,
+          revision: f.battle.revision,
+          payload: f.battle,
+        },
+      });
+    if (path === `/api/resources/${f.battle.id}/lease`)
+      return route.fulfill({
+        json: { token: "10000000-0000-4000-8000-000000000002" },
+      });
+    if (path === `/api/temporary/${f.battle.id}`) {
+      temporaryRequests.push(path);
+      const response = reply();
+      return response.status
+        ? route.fulfill({ status: response.status, json: {} })
+        : route.fulfill({ json: response.body });
+    }
+    return route.fulfill({ status: 503, json: {} });
+  });
+  await page.goto("/");
+  const workspace = page.getByRole("region", {
+    name: "対戦ワークスペース",
+    exact: true,
+  });
+  return {
+    workspace,
+    right: workspace.locator(".battle-mock"),
+    temporaryRequests,
+    open: async () => {
+      await workspace
+        .getByLabel("保存対戦ID", { exact: true })
+        .fill(f.battle.id);
+      await workspace
+        .getByRole("button", { name: "開く", exact: true })
+        .click();
+      await expect(
+        workspace.getByRole("region", { name: "対戦編集" }),
+      ).toBeVisible();
+    },
+  };
+}
+
+test("右列で推定候補と判明済みの情報を区別し、欠損を補完しない", async ({
+  page,
+}) => {
+  const owner = "task-83-direct-e2e";
+  const f = inferencePresentationFixture({ kind: "unknown" });
+  const result = inferenceResultSchema.parse({
+    schemaVersion: 1,
+    revision: 0,
+    targetPokemonId: f.targetId,
+    candidates: [
+      { build: f.builds[0], weight: 0.37, listed: false },
+      { build: f.builds[1], weight: 0.21, listed: true },
+    ],
+    weightMeaning: "approximate",
+    contradictions: [],
+    observationIds: [],
+    observationHash: "task-83-direct",
+    search: {
+      explored: 4,
+      unexplored: 7,
+      cutoffReason: "candidate-generation",
+    },
+    versions: {
+      ...f.versions,
+      inferenceVersion: "m07-v1",
+      metaVersion: null,
+    },
+    calculatedAt: new Date(f.now - 1000).toISOString(),
+    expiresAt: f.expiresAt,
+  });
+  const envelope = inferenceEnvelope(f, owner, result);
+  let currentEnvelope = envelope;
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  const { right, temporaryRequests, open } = await setupInferenceBattle(
+    page,
+    owner,
+    f,
+    () => ({ body: currentEnvelope }),
+  );
+  await open();
+  await expect(right).toHaveAttribute(
+    "aria-label",
+    "相手の型推定と判明済みの情報",
+  );
+  await expect(
+    right.getByRole("heading", { name: "相手の型推定", exact: true }),
+  ).toBeVisible();
+  await expect(
+    right.getByRole("heading", { name: "判明済みの情報", exact: true }),
+  ).toBeVisible();
+  const candidates = right.locator(".battle-inference-candidates");
+  await expect(candidates).toBeVisible();
+  await expect(candidates).toContainText("37%");
+  await expect(candidates).toContainText("21%");
+  await expect(candidates).toContainText(f.longNames.move);
+  for (const expected of ["試験乙", f.longNames.move, f.longNames.ability])
+    await expect(right).toContainText(expected);
+  await expect(right.getByText("判明", { exact: true }).first()).toBeVisible();
+  await expect(
+    right.getByText("未判明", { exact: true }).first(),
+  ).toBeVisible();
+  await expect(right.getByText("推定", { exact: true }).first()).toBeVisible();
+
+  const text = await right.innerText();
+  expect(text).toMatch(/37(?:\.0+)?%|0\.37(?:0+)?/);
+  expect(text).toMatch(/21(?:\.0+)?%|0\.21(?:0+)?/);
+  expect(text).toContain("近似");
+  expect(text).toContain("未掲載");
+  expect(text).toContain("未探索");
+  expect(text).toMatch(/未算出|欠損/);
+  expect(text).not.toMatch(/(?:^|\D)42(?:\.0+)?%|(?:^|\D)0\.42(?:0+)?(?!\d)/);
+  expect(text).not.toMatch(/(?:^|\D)0(?:\.0+)?%/);
+  expect(text).not.toMatch(/(?:^|\D)100(?:\.0+)?%/);
+  expect(temporaryRequests.length).toBeGreaterThan(0);
+  expect(
+    temporaryRequests.every((path) => path === `/api/temporary/${f.battle.id}`),
+  ).toBe(true);
+
+  const verifyFit = async (width: number) => {
+    await expect
+      .poll(() =>
+        right.evaluate(
+          (element) => element.scrollWidth <= element.clientWidth + 1,
+        ),
+      )
+      .toBe(true);
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(width);
+  };
+  await verifyFit(1440);
+  await page.screenshot({
+    path: test.info().outputPath("task-83-inference-1440.png"),
+    fullPage: true,
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await verifyFit(390);
+  await expect(right).toBeVisible();
+  await page.screenshot({
+    path: test.info().outputPath("task-83-inference-390.png"),
+    fullPage: true,
+  });
+
+  currentEnvelope = inferenceEnvelope(f, owner, {
+    ...result,
+    revision: 1,
+    candidates: [{ build: f.builds[1], weight: 0.73, listed: true }],
+  });
+  await open();
+  await expect(candidates).toContainText("73%");
+});
+
+test("種族が異なる保存済み推定候補を右列に表示しない", async ({ page }) => {
+  const owner = "task-83-mismatch-e2e";
+  const f = inferencePresentationFixture(null);
+  const wrongBuild = {
+    ...f.builds[0],
+    id: uuidSchema.parse(crypto.randomUUID()),
+    speciesId: showdownIdSchema.parse("alpha"),
+  };
+  const result = inferenceResultSchema.parse({
+    schemaVersion: 1,
+    revision: 0,
+    targetPokemonId: f.targetId,
+    candidates: [{ build: wrongBuild, weight: 0.6, listed: true }],
+    weightMeaning: "approximate",
+    contradictions: [],
+    observationIds: [],
+    observationHash: "task-83-mismatch",
+    search: { explored: 1, unexplored: 0, cutoffReason: null },
+    versions: {
+      ...f.versions,
+      inferenceVersion: "m07-v1",
+      metaVersion: null,
+    },
+    calculatedAt: new Date(f.now - 1000).toISOString(),
+    expiresAt: f.expiresAt,
+  });
+  const { right, open } = await setupInferenceBattle(page, owner, f, () => ({
+    body: inferenceEnvelope(f, owner, result),
+  }));
+  await open();
+  await expect(right).toContainText("推定結果なし");
+  await expect(right.locator(".battle-inference-candidates")).toHaveCount(0);
+  await expect(right).not.toContainText("試験甲");
+  await expect(right).not.toContainText("近似スコア: 60%");
+});
+
+test("Observationの保存済み推定を表示し、取得失敗後も手動編集と再確認を継続できる", async ({
+  page,
+}) => {
+  const owner = "task-83-saved-e2e";
+  const f = inferencePresentationFixture(null);
+  const state = {
+    currentHp: null,
+    ranks: { atk: 0, def: 0, spa: 0, spd: 0, spe: 0, accuracy: 0, evasion: 0 },
+    status: "healthy",
+    abilityId: null,
+    itemId: null,
+  };
+  const screens = { reflect: false, lightScreen: false, auroraVeil: false };
+  const observation = observationSchema.parse({
+    schemaVersion: 1,
+    revision: 0,
+    id: uuidSchema.parse(crypto.randomUUID()),
+    battleId: f.battle.id,
+    targetPokemonId: f.targetId,
+    eventId: uuidSchema.parse(crypto.randomUUID()),
+    type: "damage",
+    payload: {
+      before: { kind: "exact", value: 100, full: null, fainted: null },
+      after: { kind: "exact", value: 50, full: null, fainted: null },
+    },
+    context: {
+      versions: f.versions,
+      attacker: f.builds[0],
+      defender: f.builds[1],
+      attackerState: state,
+      defenderState: state,
+      moveId: showdownIdSchema.parse("tackle"),
+      weather: null,
+      terrain: null,
+      attackerScreens: screens,
+      defenderScreens: screens,
+      critical: false,
+    },
+    reliability: "unverified",
+    enabled: true,
+    expiresAt: f.expiresAt,
+  });
+  const result = inferenceResultSchema.parse({
+    schemaVersion: 1,
+    revision: 0,
+    targetPokemonId: f.targetId,
+    candidates: [{ build: f.builds[0], weight: 0.6, listed: true }],
+    weightMeaning: "approximate",
+    contradictions: [],
+    observationIds: [observation.id],
+    observationHash: "task-83-saved",
+    search: { explored: 12, unexplored: 0, cutoffReason: null },
+    versions: {
+      ...f.versions,
+      inferenceVersion: "m07-v1",
+      metaVersion: "b".repeat(64),
+    },
+    calculatedAt: new Date(f.now - 1000).toISOString(),
+    expiresAt: f.expiresAt,
+  });
+  const envelope = inferenceEnvelope(f, owner, {
+    ...observation,
+    savedInference: {
+      source: JSON.stringify(observation),
+      revealedInfo: f.revealed,
+      result,
+    },
+  });
+  let failure = false;
+  await page.setViewportSize({ width: 390, height: 844 });
+  const { workspace, right, temporaryRequests, open } =
+    await setupInferenceBattle(page, owner, f, () =>
+      failure ? { status: 503 } : { body: envelope },
+    );
+  await open();
+  const candidates = right.locator(".battle-inference-candidates");
+  await expect(candidates).toContainText(f.longNames.move);
+  await expect(candidates).toContainText("探索済み候補内の近似スコア: 60%");
+  await expect(right).toContainText("判明済みの情報");
+  await expect(right.getByText("判明", { exact: true }).first()).toBeVisible();
+  await expect(right.getByText("なし", { exact: true }).first()).toBeVisible();
+  await expect(right).not.toContainText("未判明");
+
+  failure = true;
+  const beforeFailure = temporaryRequests.length;
+  await page.reload();
+  await open();
+  await expect(right).toContainText(
+    "未保存、期限切れ、または取得できませんでした。",
+  );
+  const retry = right.getByRole("button", { name: /再確認/ });
+  await expect(retry).toBeVisible();
+  const manual = workspace
+    .getByRole("button", { name: "持ち物なしを確認", exact: true })
+    .first();
+  await expect(manual).toBeEnabled();
+  await manual.click();
+  await expect(manual).toBeEnabled();
+  await page.screenshot({
+    path: test.info().outputPath("task-83-inference-error-390.png"),
+    fullPage: true,
+  });
+  failure = false;
+  await retry.click();
+  await expect(candidates).toContainText("探索済み候補内の近似スコア: 60%");
+  await expect(
+    right.getByText(
+      "未保存、期限切れ、または取得できませんでした。再確認してください。",
+    ),
+  ).toHaveCount(0);
+  await expect(right.getByText("推定結果を読み込み中です。")).toHaveCount(0);
+  await expect
+    .poll(() => temporaryRequests.length)
+    .toBeGreaterThan(beforeFailure + 1);
 });

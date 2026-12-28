@@ -37,9 +37,20 @@ export const workspaceStyles = `
 .battle-center > section[aria-label="対戦計算の比較"] { margin: 16px 0; border-top: 2px solid #a2bdd5; padding-top: 12px; }
 .battle-comparisons > section { min-width: 0; border: 1px solid #bdcddd; border-radius: 8px; background: #fff; padding: 8px; }
 .battle-columns .battle-state-heading, .battle-columns .battle-virtual-heading { margin: 20px 0 12px; border-top: 2px solid #a2bdd5; padding-top: 12px; }
-.battle-mock-badge { display: inline-block; border: 1px solid #8a7138; background: #fff2ce; color: #60480e; border-radius: 6px; padding: 4px 8px; }
 .battle-mock p, .battle-mock li { line-height: 1.6; }
 .battle-mock h3:not(:first-child) { border-top: 1px solid #bdcddd; padding-top: 16px; margin-top: 20px; }
+.battle-mock h4 { margin: 8px 0; font-size: 1rem; }
+.battle-inference-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.battle-inference-status p { margin: 0; }
+.battle-inference-candidates { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 0; list-style: none; }
+.battle-inference-candidate { min-width: 0; padding: 10px; border: 1px solid #a2bdd5; border-radius: 8px; background: #fff; overflow-wrap: anywhere; }
+.battle-inference-candidate p { min-width: 0; margin: 4px 0; overflow-wrap: anywhere; }
+.battle-inference-tag { display: inline-block; padding: 2px 6px; border: 1px solid #557da3; border-radius: 6px; background: #e7f2fc; color: #174b78; font-size: .8rem; font-weight: 700; }
+.battle-inference-warning { min-width: 0; margin: 8px 0; padding: 8px 10px; border-left: 3px solid #9a6b12; border-radius: 6px; background: #fff7df; color: #60480e; overflow-wrap: anywhere; }
+.battle-inference-known { min-width: 0; padding: 10px; border: 1px solid #bdcddd; border-radius: 8px; background: #fff; overflow-wrap: anywhere; }
+.battle-inference-known p { min-width: 0; margin: 4px 0; overflow-wrap: anywhere; }
+.battle-known-status, .battle-unknown-status { display: inline-block; padding: 2px 6px; border: 1px solid #6c9f7e; border-radius: 6px; background: #e5f5ec; color: #225b37; font-size: .8rem; font-weight: 700; }
+.battle-unknown-status { border-color: #909ca8; background: #f1f3f5; color: #405870; }
 @media (max-width: 1050px) {
 .battle-columns { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
 .battle-mock { grid-column: 1 / 3; grid-row: 2; }

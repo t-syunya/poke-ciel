@@ -1,8 +1,17 @@
 import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
-import type { BattleState } from "../../../packages/domain/src/battle";
-import { OpponentMock, PokemonFrame, pokemonName } from "./BattlePresentation";
+import type {
+  BattleMember,
+  BattleState,
+} from "../../../packages/domain/src/battle";
+import { inferenceResultSchema } from "../../../packages/domain/src/index";
+import {
+  OpponentInference,
+  type OpponentInferenceState,
+  PokemonFrame,
+  pokemonName,
+} from "./BattlePresentation";
 
 vi.mock("react", async (original) => ({
   ...(await original<typeof import("react")>()),
@@ -114,12 +123,206 @@ it("フォルム未指定で外部画像を生成しない", () => {
   }
 });
 
-it("右欄は合成候補・未接続と明示して実統計に見せない", () => {
-  const html = renderToStaticMarkup(<OpponentMock />);
-  expect(html).toContain("モック・未接続");
-  expect(html).toContain("配置確認用の仮データ");
-  expect(html).toContain("実際の候補・確率ではありません");
-  expect(html).not.toContain("fixture");
-  expect(html).not.toContain("M06/M07");
-  expect(html).toContain("使用率・母数・出典は未取得");
+const id = (n: number) =>
+  `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const versions = {
+  rulesetId: "r",
+  dataVersion: "v",
+  engineVersion: "m02-v2",
+  inferenceVersion: "m05",
+  metaVersion: "meta-2026-12-06",
+};
+function inferenceResult(overrides: Record<string, unknown> = {}) {
+  return inferenceResultSchema.parse({
+    schemaVersion: 1,
+    revision: 0,
+    targetPokemonId: id(201),
+    candidates: [
+      {
+        build: {
+          schemaVersion: 1,
+          revision: 0,
+          id: id(101),
+          speciesId: "garchomp",
+          level: 50,
+          stats: { hp: 215, atk: 182, def: 115, spa: 85, spd: 105, spe: 154 },
+          natureId: "jolly",
+          statPoints: { hp: 0, atk: 32, def: 0, spa: 0, spd: 0, spe: 32 },
+          abilityId: "roughskin",
+          itemId: "lifeorb",
+          moves: ["earthquake"],
+        },
+        weight: 0.75,
+        listed: true,
+      },
+    ],
+    weightMeaning: "approximate",
+    contradictions: [],
+    observationIds: [],
+    observationHash: "hash",
+    search: {
+      explored: 1,
+      unexplored: 0,
+      cutoffReason: null,
+      generation: {
+        kind: "finite-profiles",
+        visited: 1,
+        candidates: 1,
+        complete: true,
+      },
+    },
+    versions,
+    calculatedAt: "2026-12-06T00:00:00.000Z",
+    expiresAt: "2026-12-13T00:00:00.000Z",
+    ...overrides,
+  });
+}
+function opponent(
+  itemId: BattleMember["revealed"]["itemId"] = null,
+): BattleMember {
+  return {
+    id: id(202),
+    speciesId: "garchomp",
+    startBuild: null,
+    selection: { status: "unknown", order: null },
+    revealed: {
+      schemaVersion: 1,
+      revision: 0,
+      pokemonId: id(202),
+      moves: ["earthquake"],
+      abilityId: "roughskin",
+      itemId,
+    },
+  } as unknown as BattleMember;
+}
+const facts = {
+  moves: [{ id: "earthquake", nameJa: "じしん" }],
+  abilities: [{ id: "roughskin", nameJa: "さめはだ" }],
+  items: [{ id: "lifeorb", nameJa: "いのちのたま" }],
+};
+
+it("右欄は推定候補と判明済みの情報を分け、欠損名を内部IDなしで表示する", () => {
+  const baseCandidate = inferenceResult().candidates[0];
+  if (!baseCandidate) throw new Error("Missing candidate");
+  const result = inferenceResult({
+    candidates: [
+      baseCandidate,
+      {
+        build: {
+          ...baseCandidate.build,
+          id: id(102),
+          speciesId: "missingspecies",
+          natureId: "missingnature",
+          abilityId: "missingability",
+          itemId: "missingitem",
+          moves: ["missingmove"],
+        },
+        weight: 0.25,
+        listed: false,
+      },
+    ],
+  });
+  const html = renderToStaticMarkup(
+    <OpponentInference
+      inference={{ status: "ready", result }}
+      opponent={opponent()}
+      species={[{ id: "garchomp", nameJa: "ガブリアス" }]}
+      facts={facts}
+    />,
+  );
+  expect(html.indexOf(">推定候補<")).toBeLessThan(
+    html.indexOf(">判明済みの情報<"),
+  );
+  expect(html).toContain("ガブリアス");
+  expect(html).toContain("ようき");
+  expect(html).toContain("さめはだ");
+  expect(html).toContain("いのちのたま");
+  expect(html).toContain("じしん");
+  expect(html).toContain('class="battle-known-status">判明</span>・<span>なし');
+  expect(html).toContain("未掲載");
+  expect(html.match(/名称不明/g)?.length).toBeGreaterThanOrEqual(5);
+  for (const internalId of [
+    "missingspecies",
+    "missingnature",
+    "missingability",
+    "missingitem",
+    "missingmove",
+  ])
+    expect(html).not.toContain(internalId);
+  expect(html).not.toContain("モック");
+  expect(html).not.toContain("仮データ");
+  const unknownItem = renderToStaticMarkup(
+    <OpponentInference
+      opponent={opponent({ kind: "unknown" })}
+      species={[{ id: "garchomp", nameJa: "ガブリアス" }]}
+      facts={facts}
+    />,
+  );
+  expect(unknownItem).toContain('class="battle-unknown-status">未判明</span>');
+});
+
+it("近似スコアと環境確率を混同せず、未探索と矛盾を補完せずに警告する", () => {
+  const baseCandidate = inferenceResult().candidates[0];
+  if (!baseCandidate) throw new Error("Missing candidate");
+  const unlisted = inferenceResult({
+    candidates: [{ ...baseCandidate, weight: 0, listed: false }],
+  });
+  const unlistedHtml = renderToStaticMarkup(
+    <OpponentInference inference={{ status: "ready", result: unlisted }} />,
+  );
+  expect(unlistedHtml).toContain("探索済み候補内の近似スコア: 0%");
+  expect(unlistedHtml).toContain("環境確率: なし（未掲載）");
+
+  const incomplete = inferenceResult({
+    contradictions: ["矛盾する観測があります"],
+    search: {
+      explored: 2,
+      unexplored: 3,
+      cutoffReason: "visit-limit",
+      generation: {
+        kind: "finite-profiles",
+        visited: 2,
+        candidates: 5,
+        complete: false,
+      },
+    },
+    versions: { ...versions, metaVersion: null },
+  });
+  const html = renderToStaticMarkup(
+    <OpponentInference inference={{ status: "ready", result: incomplete }} />,
+  );
+  for (const text of [
+    "環境参照なし",
+    "未探索 3 件",
+    "探索打切り",
+    "候補生成未完了",
+    "補完していません",
+  ])
+    expect(html).toContain(text);
+  expect(html).toContain('role="alert"');
+  expect(html).toContain("矛盾する観測があります");
+
+  const empty = inferenceResult({ candidates: [] });
+  const emptyHtml = renderToStaticMarkup(
+    <OpponentInference inference={{ status: "ready", result: empty }} />,
+  );
+  expect(emptyHtml).toContain("推定候補なし");
+  expect(emptyHtml).not.toContain("0%");
+});
+
+it("読み込み中・結果なし・取得不可を表示し、失敗時に再確認できる", () => {
+  const states: OpponentInferenceState[] = [
+    { status: "loading", result: null },
+    { status: "ready", result: null },
+    { status: "unavailable", result: null },
+  ];
+  const html = states.map((inference) =>
+    renderToStaticMarkup(
+      <OpponentInference inference={inference} onRetry={() => {}} />,
+    ),
+  );
+  expect(html[0]).toContain("読み込み中");
+  expect(html[1]).toContain("推定結果なし");
+  expect(html[2]).toContain("未保存、期限切れ、または取得できませんでした");
+  expect(html[2]).toContain("再確認");
 });
