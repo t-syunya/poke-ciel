@@ -25,6 +25,7 @@ type Element = ReactElement<{
   children?: unknown;
   style?: { gridTemplateColumns: string };
   "aria-label"?: string;
+  value?: number;
   onChange?: (event: { target: { value: string } }) => void;
 }>;
 function elements(input: unknown): Element[] {
@@ -34,6 +35,12 @@ function elements(input: unknown): Element[] {
     return [element, ...elements(element.props.children)];
   }
   return [];
+}
+function text(input: unknown): string {
+  if (Array.isArray(input)) return input.map(text).join("");
+  return typeof input === "string" || typeof input === "number"
+    ? String(input)
+    : "";
 }
 function render() {
   hooks.cursor = 0;
@@ -46,13 +53,14 @@ beforeEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("保存幅を表示し、変更後の幅を端末だけへ保存する", () => {
+it("保存幅を表示し、左スライダーで1列目を変更して端末だけへ保存する", () => {
   let saved = '{"own":20,"opponent":30}';
+  const getItem = vi.fn((_key: string) => saved);
   const setItem = vi.fn((_key: string, value: string) => {
     saved = value;
   });
   vi.stubGlobal("window", {
-    localStorage: { getItem: () => saved, setItem },
+    localStorage: { getItem, setItem },
   });
   render();
   hooks.effects[0]?.();
@@ -61,22 +69,34 @@ it("保存幅を表示し、変更後の幅を端末だけへ保存する", () =
     gridTemplateColumns: "minmax(0, 20fr) minmax(0, 50fr) minmax(0, 30fr)",
     gap: "1rem",
   });
-  render()
-    .find((e) => e.props["aria-label"] === "自分のカラム幅")
-    ?.props.onChange?.({ target: { value: "30" } });
+  const labels = render().filter((e) => e.type === "label");
+  expect(labels.map((e) => text(e.props.children))).toEqual([
+    "手持ち（20%）",
+    "推定（30%）",
+  ]);
+  const sliders = render().filter((e) => e.type === "input");
+  expect(sliders.map((e) => e.props["aria-label"])).toEqual([
+    "手持ちのカラム幅",
+    "推定のカラム幅",
+  ]);
+  expect(sliders.map((e) => e.props.value)).toEqual([20, 30]);
+  sliders[0]?.props.onChange?.({ target: { value: "30" } });
   expect(JSON.parse(saved)).toEqual({ own: 30, opponent: 30 });
+  expect(getItem).toHaveBeenCalledWith("poke-ciel:battle-columns:v1");
+  expect(setItem).toHaveBeenCalledExactlyOnceWith(
+    "poke-ciel:battle-columns:v1",
+    '{"own":30,"opponent":30}',
+  );
   expect(
     render().find((e) => e.type === "div")?.props.style?.gridTemplateColumns,
   ).toBe("minmax(0, 30fr) minmax(0, 40fr) minmax(0, 30fr)");
   const before = saved;
-  render()
-    .find((e) => e.props["aria-label"] === "自分のカラム幅")
-    ?.props.onChange?.({ target: { value: "35" } });
+  sliders[0]?.props.onChange?.({ target: { value: "35" } });
   expect(saved).toBe(before);
   expect(setItem).toHaveBeenCalledTimes(1);
 });
 
-it("保存拒否でも幅変更を維持し、未保存を明示する", () => {
+it("右スライダーで3列目を変更し、保存拒否でも幅変更を維持する", () => {
   vi.stubGlobal("window", {
     localStorage: {
       getItem: () => null,
@@ -85,9 +105,12 @@ it("保存拒否でも幅変更を維持し、未保存を明示する", () => {
       },
     },
   });
-  render()
-    .find((e) => e.props["aria-label"] === "相手のカラム幅")
-    ?.props.onChange?.({ target: { value: "15" } });
+  const sliders = render().filter((e) => e.type === "input");
+  expect(sliders.map((e) => e.props["aria-label"])).toEqual([
+    "手持ちのカラム幅",
+    "推定のカラム幅",
+  ]);
+  sliders[1]?.props.onChange?.({ target: { value: "15" } });
   expect(
     render().find((e) => e.type === "div")?.props.style?.gridTemplateColumns,
   ).toBe("minmax(0, 25fr) minmax(0, 60fr) minmax(0, 15fr)");

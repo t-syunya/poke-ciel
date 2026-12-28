@@ -10,7 +10,7 @@ export const workspaceStyles = `
 .battle-section-hint { margin: 0 0 12px; color: #405870; font-size: .9rem; line-height: 1.6; }
 .battle-own { grid-column: 1; grid-row: 1; }
 .battle-center { grid-column: 2; grid-row: 1; }
-.battle-mock { grid-column: 3; grid-row: 1 / 3; }
+.battle-mock { grid-column: 3; grid-row: 1; }
 .battle-known { grid-column: 1 / 3; grid-row: 2; display: flex; flex-wrap: wrap; gap: 12px; }
 .battle-known h3, .battle-known > .battle-section-hint { flex-basis: 100%; margin-bottom: 0; }
 .battle-known > fieldset { flex: 1 1 220px; }
