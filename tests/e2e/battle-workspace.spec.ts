@@ -872,29 +872,122 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
     ).toBeVisible();
   };
   await open();
+  const measureColumns = async () => {
+    const box = async (selector: string) => {
+      const value = await workspace.locator(selector).boundingBox();
+      if (!value) throw new Error(`Missing battle column: ${selector}`);
+      return value;
+    };
+    const [own, center, mock, known] = await Promise.all([
+      box(".battle-own"),
+      box(".battle-center"),
+      box(".battle-mock"),
+      box(".battle-known"),
+    ]);
+    return { own, center, mock, known };
+  };
   const frame = workspace.locator(".battle-own .pokemon-frame").first();
   await frame.scrollIntoViewIfNeeded();
   await expect(frame).toContainText("画像を表示できません");
   await expect(frame).toContainText("rotomwash");
   await expect(frame.locator(".pokemon-placeholder")).toBeVisible();
   await page.setViewportSize({ width: 1440, height: 1000 });
+  const columns = workspace.locator(".battle-columns");
+  expect(
+    await columns
+      .locator(":scope > section")
+      .evaluateAll((sections) =>
+        sections.map((section) =>
+          ["battle-own", "battle-center", "battle-mock", "battle-known"].find(
+            (name) => section.classList.contains(name),
+          ),
+        ),
+      ),
+  ).toEqual(["battle-own", "battle-center", "battle-mock", "battle-known"]);
+  const desktop = await measureColumns();
+  expect(desktop.own.x).toBeLessThan(desktop.center.x);
+  expect(desktop.center.x).toBeLessThan(desktop.mock.x);
+  const topY = [desktop.own.y, desktop.center.y, desktop.mock.y];
+  expect(Math.max(...topY) - Math.min(...topY)).toBeLessThanOrEqual(24);
+  expect(desktop.known.y).toBeGreaterThanOrEqual(
+    Math.max(
+      desktop.own.y + desktop.own.height,
+      desktop.center.y + desktop.center.height,
+      desktop.mock.y + desktop.mock.height,
+    ) - 24,
+  );
   const navigation = workspace.getByRole("navigation", {
     name: "対戦編集の領域へ移動",
   });
-  const matchupLink = navigation.getByRole("link", {
-    name: "対面・HP・技比較",
+  const verifyNavigation = async (items: [string, string][]) => {
+    const links = navigation.getByRole("link");
+    await expect(links).toHaveText(items.map(([, label]) => label));
+    await links.first().focus();
+    for (const [, label] of items.slice(1)) {
+      await page.keyboard.press("Tab");
+      await expect(
+        navigation.getByRole("link", { name: label, exact: true }),
+      ).toBeFocused();
+    }
+    for (const [area, label] of items) {
+      await navigation.getByRole("link", { name: label, exact: true }).focus();
+      await page.keyboard.press("Enter");
+      await expect(workspace.locator(`.battle-${area}`)).toBeFocused();
+    }
+  };
+  const desktopNavigation: [string, string][] = [
+    ["own", "自分のパーティ"],
+    ["center", "対面・HP・技比較"],
+    ["mock", "推定（モック）"],
+    ["known", "相手の判明情報"],
+  ];
+  const ownWidthSlider = workspace.getByRole("slider", {
+    name: "手持ちのカラム幅",
+    exact: true,
   });
-  await matchupLink.focus();
-  await page.keyboard.press("Enter");
-  await expect(workspace.locator(".battle-center")).toBeFocused();
+  const mockWidthSlider = workspace.getByRole("slider", {
+    name: "推定のカラム幅",
+    exact: true,
+  });
+  await expect(ownWidthSlider).toBeVisible();
+  await expect(mockWidthSlider).toBeVisible();
+  const initialWidth = await ownWidthSlider.inputValue();
+  const beforeResize = await measureColumns();
+  await ownWidthSlider.press("ArrowRight");
+  await expect(ownWidthSlider).toHaveValue(String(Number(initialWidth) + 1));
+  await expect
+    .poll(
+      async () =>
+        (await workspace.locator(".battle-own").boundingBox())?.width ?? 0,
+    )
+    .toBeGreaterThan(beforeResize.own.width + 2);
+  await expect
+    .poll(
+      async () =>
+        (await workspace.locator(".battle-center").boundingBox())?.width ?? 0,
+    )
+    .toBeLessThan(beforeResize.center.width - 2);
+  await ownWidthSlider.press("ArrowLeft");
+  await expect(ownWidthSlider).toHaveValue(initialWidth);
+  await expect
+    .poll(async () => {
+      const box = await workspace.locator(".battle-own").boundingBox();
+      return box ? Math.abs(box.width - beforeResize.own.width) : Infinity;
+    })
+    .toBeLessThanOrEqual(1);
+  await verifyNavigation(desktopNavigation);
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth),
   ).toBeLessThanOrEqual(1440);
   await page.screenshot({
-    path: test.info().outputPath("task-28-desktop.png"),
+    path: test.info().outputPath("task-62-desktop.png"),
     fullPage: true,
   });
   await page.setViewportSize({ width: 390, height: 844 });
+  const narrow = await measureColumns();
+  expect(narrow.own.y).toBeLessThan(narrow.center.y);
+  expect(narrow.center.y).toBeLessThan(narrow.known.y);
+  expect(narrow.known.y).toBeLessThan(narrow.mock.y);
   await expect(workspace.locator(".pokemon-frame")).toHaveCount(14);
   await expect(workspace.locator(".battle-mock")).toContainText(
     "モック・未接続",
@@ -910,11 +1003,14 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth),
   ).toBeLessThanOrEqual(390);
-  await navigation.getByRole("link", { name: "相手の判明情報" }).focus();
-  await page.keyboard.press("Enter");
-  await expect(workspace.locator(".battle-known")).toBeFocused();
+  await verifyNavigation([
+    ["own", "自分のパーティ"],
+    ["center", "対面・HP・技比較"],
+    ["known", "相手の判明情報"],
+    ["mock", "推定（モック）"],
+  ]);
   await page.screenshot({
-    path: test.info().outputPath("task-28-narrow.png"),
+    path: test.info().outputPath("task-62-narrow.png"),
     fullPage: true,
   });
   const states = workspace.getByRole("region", {

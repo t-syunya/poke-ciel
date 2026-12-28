@@ -456,6 +456,57 @@ export function BattleSummary({
   );
 }
 
+function matchesNarrowBattleLayout() {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(max-width: 1000px)").matches
+  );
+}
+
+function BattleRegionNavigation({
+  battle,
+  workspaceId,
+}: {
+  battle: Battle;
+  workspaceId: string;
+}) {
+  const [narrow, setNarrow] = useState(matchesNarrowBattleLayout());
+  useEffect(() => {
+    if (
+      typeof window === "undefined" ||
+      typeof window.matchMedia !== "function"
+    )
+      return;
+    const media = window.matchMedia("(max-width: 1000px)");
+    const sync = () => setNarrow(media.matches);
+    sync();
+    media.addEventListener("change", sync);
+    return () => media.removeEventListener("change", sync);
+  }, []);
+  const regions = [
+    ["own", "自分のパーティ"],
+    ["center", "対面・HP・技比較"],
+    ["mock", "推定（モック）"],
+    ["known", "相手の判明情報"],
+  ] as const;
+  const ordered =
+    battle.status === "preparing"
+      ? regions.filter(([area]) => area === "own" || area === "known")
+      : narrow
+        ? [regions[0], regions[1], regions[3], regions[2]]
+        : regions;
+  return (
+    <nav className="battle-navigation" aria-label="対戦編集の領域へ移動">
+      {ordered.map(([area, label]) => (
+        <a key={area} href={`#${workspaceId}-${area}`}>
+          {label}
+        </a>
+      ))}
+    </nav>
+  );
+}
+
 export function BattleEditorView({
   editor,
   change,
@@ -490,6 +541,226 @@ export function BattleEditorView({
       return false;
     }
   };
+  const [ownSection, knownSection] = (["own", "opponent"] as const).map(
+    (side) => (
+      <section
+        key={side}
+        id={`${workspaceId}-${side === "own" ? "own" : "known"}`}
+        tabIndex={-1}
+        className={side === "own" ? "battle-own" : "battle-known"}
+        aria-label={side === "own" ? "自分の6枠" : "相手の6枠"}
+      >
+        <h3>{side === "own" ? "自分のパーティ" : "相手の判明情報・入力"}</h3>
+        <p className="battle-section-hint">
+          {side === "own"
+            ? "選出を確認し、場に出すポケモンを選びます。"
+            : "確認できた情報だけを手動で記録します。推定とは別に保存されます。"}
+        </p>
+        {battle[side].map((member, slot) => (
+          <fieldset key={member?.id ?? `empty-${slot}`}>
+            <legend>枠{slot + 1}</legend>
+            <PokemonFrame
+              form={member?.speciesId}
+              name={
+                species.find((entry) => entry.id === member?.speciesId)
+                  ?.nameJa ??
+                member?.speciesId ??
+                "未知のポケモン"
+              }
+            />
+            {side === "opponent" && (
+              <CatalogChoice
+                label={`相手枠${slot + 1}`}
+                entries={species}
+                value={member?.speciesId ?? ""}
+                empty="未入力"
+                keyboardSearch
+                onChange={(id) => {
+                  if ((member?.speciesId ?? "") === id) return;
+                  const pokemonId = crypto.randomUUID();
+                  apply((editor) =>
+                    editBattle(
+                      editor,
+                      setOpponent(editor.battle, slot, id || null, pokemonId),
+                    ),
+                  );
+                }}
+              />
+            )}
+            {member && (
+              <>
+                <button
+                  type="button"
+                  onClick={() =>
+                    apply((editor) => {
+                      const latest = structuredClone(editor.battle.latest);
+                      if (!latest) throw new Error("Finished");
+                      latest.activeSlots[side] = [member.id];
+                      return editBattle(
+                        editor,
+                        setLatestState(editor.battle, latest),
+                      );
+                    })
+                  }
+                >
+                  {species.find((s) => s.id === member.speciesId)?.nameJa ??
+                    member.speciesId}
+                  を場に出す
+                </button>
+                <label>
+                  選出
+                  <select
+                    value={member.selection.status}
+                    onChange={(e) => {
+                      const value = e.target.value;
+                      apply((editor) =>
+                        editBattle(
+                          editor,
+                          setSelection(editor.battle, side, member.id, {
+                            status: value as typeof member.selection.status,
+                            order: null,
+                          }),
+                        ),
+                      );
+                    }}
+                  >
+                    <option value="unknown">不明</option>
+                    <option value="selected">選出</option>
+                    <option value="not-selected">非選出</option>
+                  </select>
+                </label>
+                <label>
+                  選出順
+                  <select
+                    disabled={member.selection.status !== "selected"}
+                    value={member.selection.order ?? ""}
+                    onChange={(e) => {
+                      const value = e.target.value;
+                      apply((editor) =>
+                        editBattle(
+                          editor,
+                          setSelection(editor.battle, side, member.id, {
+                            ...member.selection,
+                            order: value ? Number(value) : null,
+                          }),
+                        ),
+                      );
+                    }}
+                  >
+                    <option value="">未指定</option>
+                    {[1, 2, 3].map((n) => (
+                      <option key={n}>{n}</option>
+                    ))}
+                  </select>
+                </label>
+                <p>判明技: {member.revealed.moves.join("、") || "不明"}</p>
+                {facts && (
+                  <>
+                    {[0, 1, 2, 3].map((index) => (
+                      <CatalogChoice
+                        key={index}
+                        label={`枠${slot + 1}の判明技${index + 1}`}
+                        entries={facts.moves}
+                        value={member.revealed.moves[index] ?? ""}
+                        empty="不明"
+                        onChange={(value) =>
+                          apply((editor) => {
+                            const moves = [...member.revealed.moves];
+                            moves[index] = value as (typeof moves)[number];
+                            return editBattle(
+                              editor,
+                              revealBattleInfo(editor.battle, {
+                                ...member.revealed,
+                                moves: moves.filter(Boolean),
+                              }),
+                            );
+                          })
+                        }
+                      />
+                    ))}
+                    <CatalogChoice
+                      label={`枠${slot + 1}の判明特性`}
+                      entries={facts.abilities}
+                      value={member.revealed.abilityId ?? ""}
+                      empty="不明"
+                      onChange={(value) =>
+                        apply((editor) =>
+                          editBattle(
+                            editor,
+                            revealBattleInfo(editor.battle, {
+                              ...member.revealed,
+                              abilityId: (value ||
+                                null) as typeof member.revealed.abilityId,
+                            }),
+                          ),
+                        )
+                      }
+                    />
+                    <CatalogChoice
+                      label={`枠${slot + 1}の判明持ち物`}
+                      entries={facts.items}
+                      value={
+                        typeof member.revealed.itemId === "string"
+                          ? member.revealed.itemId
+                          : ""
+                      }
+                      empty={member.revealed.itemId === null ? "なし" : "不明"}
+                      onChange={(value) =>
+                        apply((editor) =>
+                          editBattle(
+                            editor,
+                            revealBattleInfo(editor.battle, {
+                              ...member.revealed,
+                              itemId: value
+                                ? (value as typeof member.speciesId)
+                                : { kind: "unknown" },
+                            }),
+                          ),
+                        )
+                      }
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        apply((editor) =>
+                          editBattle(
+                            editor,
+                            revealBattleInfo(editor.battle, {
+                              ...member.revealed,
+                              itemId: null,
+                            }),
+                          ),
+                        )
+                      }
+                    >
+                      持ち物なしを確認
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        apply((editor) =>
+                          editBattle(
+                            editor,
+                            revealBattleInfo(editor.battle, {
+                              ...member.revealed,
+                              itemId: { kind: "unknown" },
+                            }),
+                          ),
+                        )
+                      }
+                    >
+                      判明持ち物を不明に戻す
+                    </button>
+                  </>
+                )}
+              </>
+            )}
+          </fieldset>
+        ))}
+      </section>
+    ),
+  );
+
   return (
     <section aria-label="対戦編集" data-phase={battle.status}>
       <style>{`
@@ -561,260 +832,9 @@ export function BattleEditorView({
           >
             対戦開始
           </button>
-          <nav className="battle-navigation" aria-label="対戦編集の領域へ移動">
-            {[
-              ["own", "自分のパーティ"],
-              ["center", "対面・HP・技比較"],
-              ["known", "相手の判明情報"],
-              ["mock", "推定（モック）"],
-            ]
-              .filter(
-                ([area]) =>
-                  battle.status !== "preparing" ||
-                  area === "own" ||
-                  area === "known",
-              )
-              .map(([area, label]) => (
-                <a key={area} href={`#${workspaceId}-${area}`}>
-                  {label}
-                </a>
-              ))}
-          </nav>
+          <BattleRegionNavigation battle={battle} workspaceId={workspaceId} />
           <BattleColumns>
-            {(["own", "opponent"] as const).map((side) => (
-              <section
-                key={side}
-                id={`${workspaceId}-${side === "own" ? "own" : "known"}`}
-                tabIndex={-1}
-                className={side === "own" ? "battle-own" : "battle-known"}
-                aria-label={side === "own" ? "自分の6枠" : "相手の6枠"}
-              >
-                <h3>
-                  {side === "own" ? "自分のパーティ" : "相手の判明情報・入力"}
-                </h3>
-                <p className="battle-section-hint">
-                  {side === "own"
-                    ? "選出を確認し、場に出すポケモンを選びます。"
-                    : "確認できた情報だけを手動で記録します。推定とは別に保存されます。"}
-                </p>
-                {battle[side].map((member, slot) => (
-                  <fieldset key={member?.id ?? `empty-${slot}`}>
-                    <legend>枠{slot + 1}</legend>
-                    <PokemonFrame
-                      form={member?.speciesId}
-                      name={
-                        species.find((entry) => entry.id === member?.speciesId)
-                          ?.nameJa ??
-                        member?.speciesId ??
-                        "未知のポケモン"
-                      }
-                    />
-                    {side === "opponent" && (
-                      <CatalogChoice
-                        label={`相手枠${slot + 1}`}
-                        entries={species}
-                        value={member?.speciesId ?? ""}
-                        empty="未入力"
-                        keyboardSearch
-                        onChange={(id) => {
-                          if ((member?.speciesId ?? "") === id) return;
-                          const pokemonId = crypto.randomUUID();
-                          apply((editor) =>
-                            editBattle(
-                              editor,
-                              setOpponent(
-                                editor.battle,
-                                slot,
-                                id || null,
-                                pokemonId,
-                              ),
-                            ),
-                          );
-                        }}
-                      />
-                    )}
-                    {member && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            apply((editor) => {
-                              const latest = structuredClone(
-                                editor.battle.latest,
-                              );
-                              if (!latest) throw new Error("Finished");
-                              latest.activeSlots[side] = [member.id];
-                              return editBattle(
-                                editor,
-                                setLatestState(editor.battle, latest),
-                              );
-                            })
-                          }
-                        >
-                          {species.find((s) => s.id === member.speciesId)
-                            ?.nameJa ?? member.speciesId}
-                          を場に出す
-                        </button>
-                        <label>
-                          選出
-                          <select
-                            value={member.selection.status}
-                            onChange={(e) => {
-                              const value = e.target.value;
-                              apply((editor) =>
-                                editBattle(
-                                  editor,
-                                  setSelection(editor.battle, side, member.id, {
-                                    status:
-                                      value as typeof member.selection.status,
-                                    order: null,
-                                  }),
-                                ),
-                              );
-                            }}
-                          >
-                            <option value="unknown">不明</option>
-                            <option value="selected">選出</option>
-                            <option value="not-selected">非選出</option>
-                          </select>
-                        </label>
-                        <label>
-                          選出順
-                          <select
-                            disabled={member.selection.status !== "selected"}
-                            value={member.selection.order ?? ""}
-                            onChange={(e) => {
-                              const value = e.target.value;
-                              apply((editor) =>
-                                editBattle(
-                                  editor,
-                                  setSelection(editor.battle, side, member.id, {
-                                    ...member.selection,
-                                    order: value ? Number(value) : null,
-                                  }),
-                                ),
-                              );
-                            }}
-                          >
-                            <option value="">未指定</option>
-                            {[1, 2, 3].map((n) => (
-                              <option key={n}>{n}</option>
-                            ))}
-                          </select>
-                        </label>
-                        <p>
-                          判明技: {member.revealed.moves.join("、") || "不明"}
-                        </p>
-                        {facts && (
-                          <>
-                            {[0, 1, 2, 3].map((index) => (
-                              <CatalogChoice
-                                key={index}
-                                label={`枠${slot + 1}の判明技${index + 1}`}
-                                entries={facts.moves}
-                                value={member.revealed.moves[index] ?? ""}
-                                empty="不明"
-                                onChange={(value) =>
-                                  apply((editor) => {
-                                    const moves = [...member.revealed.moves];
-                                    moves[index] =
-                                      value as (typeof moves)[number];
-                                    return editBattle(
-                                      editor,
-                                      revealBattleInfo(editor.battle, {
-                                        ...member.revealed,
-                                        moves: moves.filter(Boolean),
-                                      }),
-                                    );
-                                  })
-                                }
-                              />
-                            ))}
-                            <CatalogChoice
-                              label={`枠${slot + 1}の判明特性`}
-                              entries={facts.abilities}
-                              value={member.revealed.abilityId ?? ""}
-                              empty="不明"
-                              onChange={(value) =>
-                                apply((editor) =>
-                                  editBattle(
-                                    editor,
-                                    revealBattleInfo(editor.battle, {
-                                      ...member.revealed,
-                                      abilityId: (value ||
-                                        null) as typeof member.revealed.abilityId,
-                                    }),
-                                  ),
-                                )
-                              }
-                            />
-                            <CatalogChoice
-                              label={`枠${slot + 1}の判明持ち物`}
-                              entries={facts.items}
-                              value={
-                                typeof member.revealed.itemId === "string"
-                                  ? member.revealed.itemId
-                                  : ""
-                              }
-                              empty={
-                                member.revealed.itemId === null
-                                  ? "なし"
-                                  : "不明"
-                              }
-                              onChange={(value) =>
-                                apply((editor) =>
-                                  editBattle(
-                                    editor,
-                                    revealBattleInfo(editor.battle, {
-                                      ...member.revealed,
-                                      itemId: value
-                                        ? (value as typeof member.speciesId)
-                                        : { kind: "unknown" },
-                                    }),
-                                  ),
-                                )
-                              }
-                            />
-                            <button
-                              type="button"
-                              onClick={() =>
-                                apply((editor) =>
-                                  editBattle(
-                                    editor,
-                                    revealBattleInfo(editor.battle, {
-                                      ...member.revealed,
-                                      itemId: null,
-                                    }),
-                                  ),
-                                )
-                              }
-                            >
-                              持ち物なしを確認
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                apply((editor) =>
-                                  editBattle(
-                                    editor,
-                                    revealBattleInfo(editor.battle, {
-                                      ...member.revealed,
-                                      itemId: { kind: "unknown" },
-                                    }),
-                                  ),
-                                )
-                              }
-                            >
-                              判明持ち物を不明に戻す
-                            </button>
-                          </>
-                        )}
-                      </>
-                    )}
-                  </fieldset>
-                ))}
-              </section>
-            ))}
+            {ownSection}
             <section
               id={`${workspaceId}-center`}
               tabIndex={-1}
@@ -873,6 +893,7 @@ export function BattleEditorView({
               )}
             </section>
             <OpponentMock id={`${workspaceId}-mock`} />
+            {knownSection}
           </BattleColumns>
           <fieldset hidden={battle.status !== "active"}>
             <legend>対戦終了</legend>

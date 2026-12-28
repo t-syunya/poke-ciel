@@ -39,10 +39,10 @@ export function BattleColumns({ children }: { children: ReactNode }) {
         <p>デスクトップの表示幅を調整します。狭い画面では縦に並びます。</p>
         {(["own", "opponent"] as const).map((side) => (
           <label key={side}>
-            {side === "own" ? "自分" : "相手"}（{layout[side]}%）
+            {side === "own" ? "手持ち" : "推定"}（{layout[side]}%）
             <input
               type="range"
-              aria-label={`${side === "own" ? "自分" : "相手"}のカラム幅`}
+              aria-label={`${side === "own" ? "手持ち" : "推定"}のカラム幅`}
               min={15}
               max={Math.min(
                 35,
