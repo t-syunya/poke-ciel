@@ -143,6 +143,7 @@ export function CatalogChoice({
       <label>
         {label}
         <select
+          aria-label={label}
           value={value}
           onChange={(event) => onChange(event.target.value)}
         >

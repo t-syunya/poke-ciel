@@ -1068,13 +1068,22 @@ test("カタログ取得失敗と未知IDでは入力を置換せず、内部ID�
   const species = view.getByLabel("種族・フォルム", { exact: true });
   const ability = view.getByLabel("特性", { exact: true });
   await expect(view.getByRole("alert")).toContainText("保持しています");
+  await expect(view).toContainText(
+    "種族・フォルムと特性はカタログを取得するまで変更できず、保存済みIDを保持します。持ち物と技はIDで手入力できます。新規登録で種族を選ぶにはカタログの取得が必要です。",
+  );
   const retry = view.getByRole("button", { name: /カタログ取得を再試行/ });
   await expect(retry).toBeVisible();
   await expect(species).not.toBeEditable();
   await expect(ability).not.toBeEditable();
   await expect(ability).toHaveValue("futureability");
   const memo = view.getByRole("textbox", { name: "メモ", exact: true });
+  const item = enabledField(page, "持ち物");
+  const move = enabledField(page, "技2");
+  await expect(item).toBeEditable();
+  await expect(move).toBeEditable();
   await memo.fill("未保存の変更");
+  await item.fill("choiceband");
+  await move.fill("tackle");
   available = true;
   await retry.click();
   await expect(view.getByLabel(/種族・フォルムを検索/)).toBeVisible();
@@ -1087,16 +1096,68 @@ test("カタログ取得失敗と未知IDでは入力を置換せず、内部ID�
     name: "特性",
     exact: true,
   });
+  const itemChoice = view.getByRole("combobox", {
+    name: "持ち物",
+    exact: true,
+  });
+  const moveChoice = view.getByRole("combobox", { name: "技2", exact: true });
   await expect(speciesChoice).toHaveValue("alpha");
   await expect(speciesChoice.locator("option:checked")).toHaveText("試験甲");
   await expect(abilityChoice).toHaveValue("futureability");
   await expect(abilityChoice.locator("option:checked")).toHaveText("名称不明");
+  await expect(itemChoice).toHaveValue("choiceband");
+  await expect(itemChoice.locator("option:checked")).toHaveText("試験道具");
+  await expect(moveChoice).toHaveValue("tackle");
+  await expect(moveChoice.locator("option:checked")).toHaveText("試験技一");
   await expect(
     speciesChoice.locator("option", { hasText: "alpha" }),
   ).toHaveCount(0);
   await expect(
     abilityChoice.locator("option", { hasText: "futureability" }),
   ).toHaveCount(0);
+});
+
+test("カタログ取得失敗中の新規個体では案内を表示し、持ち物と技をIDで入力できる", async ({
+  page,
+}) => {
+  let available = false;
+  await mockOwner(page, "m04-catalog-failure-create");
+  await page.route("**/api/catalog**", (route) =>
+    available
+      ? route.fulfill({ json: abilityCatalog() })
+      : route.fulfill({ status: 503, json: {} }),
+  );
+  await page.goto("/");
+  await switchWorkspace(page, "個体・パーティ管理");
+  const view = page.getByRole("region", {
+    name: "個体・ボックス・パーティ管理",
+    exact: true,
+  });
+  await view.getByRole("button", { name: "新規作成", exact: true }).click();
+  const notice =
+    "種族・フォルムと特性はカタログを取得するまで変更できず、保存済みIDを保持します。持ち物と技はIDで手入力できます。新規登録で種族を選ぶにはカタログの取得が必要です。";
+  await expect(view.getByRole("alert")).toContainText("保持しています");
+  await expect(view).toContainText(notice);
+  await expect(
+    view.getByLabel("種族・フォルム", { exact: true }),
+  ).not.toBeEditable();
+  await expect(view.getByLabel("特性", { exact: true })).not.toBeEditable();
+  const item = enabledField(page, "持ち物");
+  const move = enabledField(page, "技1");
+  await item.fill("choiceband");
+  await move.fill("tackle");
+  await expect(item).toHaveValue("choiceband");
+  await expect(move).toHaveValue("tackle");
+  available = true;
+  await view.getByRole("button", { name: /カタログ取得を再試行/ }).click();
+  await expect(view.getByLabel(/種族・フォルムを検索/)).toBeVisible();
+  await expect(view).not.toContainText(notice);
+  await expect(
+    view.getByRole("combobox", { name: "持ち物", exact: true }),
+  ).toHaveValue("choiceband");
+  await expect(
+    view.getByRole("combobox", { name: "技1", exact: true }),
+  ).toHaveValue("tackle");
 });
 
 test("同じ種族を検索から再選択しても候補外の既存特性を保持し、別の種族への変更で解除する", async ({
@@ -1157,135 +1218,131 @@ async function openIndividual(page: Page, state: { saved: Saved | undefined }) {
   });
 }
 
-test("日本語候補の登録・編集は広幅・狭幅で横へ溢れず、保存失敗時も入力を保持する", async ({
-  page,
-}) => {
-  const state: { saved: Saved | undefined } = { saved: undefined };
-  await page.setViewportSize({ width: 1440, height: 1000 });
-  const view = await openIndividual(page, state);
-  await view.getByRole("button", { name: "新規作成", exact: true }).click();
-  await page.evaluate(() => {
-    const original = IDBDatabase.prototype.transaction;
-    IDBDatabase.prototype.transaction = function (
-      this: IDBDatabase,
-      storeNames: string | string[],
-      mode?: IDBTransactionMode,
-    ) {
-      if (
-        mode === "readwrite" &&
-        sessionStorage.getItem("task65-fail-local-writes")
-      )
-        throw new DOMException("Quota exceeded", "QuotaExceededError");
-      return original.call(this, storeNames, mode);
-    } as typeof IDBDatabase.prototype.transaction;
+for (const [label, width, height] of [
+  ["広幅", 1440, 1000],
+  ["狭幅", 390, 844],
+] as const) {
+  test(`日本語候補の登録・編集は${label}で横へ溢れず、保存失敗時も入力を保持する`, async ({
+    page,
+  }) => {
+    const state: { saved: Saved | undefined } = { saved: undefined };
+    await page.setViewportSize({ width, height });
+    const view = await openIndividual(page, state);
+    await view.getByRole("button", { name: "新規作成", exact: true }).click();
+    await page.evaluate(() => {
+      const original = IDBDatabase.prototype.transaction;
+      IDBDatabase.prototype.transaction = function (
+        this: IDBDatabase,
+        storeNames: string | string[],
+        mode?: IDBTransactionMode,
+      ) {
+        if (
+          mode === "readwrite" &&
+          sessionStorage.getItem("task65-fail-local-writes")
+        )
+          throw new DOMException("Quota exceeded", "QuotaExceededError");
+        return original.call(this, storeNames, mode);
+      } as typeof IDBDatabase.prototype.transaction;
+    });
+    const setFailure = (failed: boolean) =>
+      page.evaluate((failed) => {
+        sessionStorage.setItem("task65-fail-local-writes", failed ? "1" : "");
+      }, failed);
+    await choose(page, "種族・フォルム", "試験甲");
+    await choose(page, "特性", "粗皮", "試験粗皮");
+    const hp = enabledField(page, "HP 配分");
+    const memo = enabledField(page, "メモ");
+    const save = view.getByRole("button", {
+      name: "端末に保存して同期",
+      exact: true,
+    });
+    await hp.fill("4");
+    await memo.fill(longMemo);
+    const expectFits = async () => {
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+      expect(
+        await view.evaluate(
+          (element) => element.scrollWidth - element.clientWidth,
+        ),
+      ).toBeLessThanOrEqual(0);
+    };
+    await expectFits();
+    await page.screenshot({
+      path: test
+        .info()
+        .outputPath(`task-65-${label === "広幅" ? "wide" : "narrow"}.png`),
+      fullPage: true,
+    });
+    await setFailure(true);
+    await save.click();
+    await expect(view.getByRole("alert")).toContainText(
+      "編集中の内容は保持しています",
+    );
+    expect(state.saved).toBeUndefined();
+    await expectInputValues(page, {
+      "種族・フォルム": "alpha",
+      特性: "roughskin",
+      "HP 配分": "4",
+      メモ: longMemo,
+    });
+    await expectFits();
+    await page.screenshot({
+      path: test
+        .info()
+        .outputPath(
+          `task-65-create-error-${label === "広幅" ? "wide" : "narrow"}.png`,
+        ),
+      fullPage: true,
+    });
+    await setFailure(false);
+    await save.click();
+    await expect.poll(() => state.saved?.build.speciesId).toBe("alpha");
+    await expect.poll(() => state.saved?.build.abilityId).toBe("roughskin");
+    await expect.poll(() => state.saved?.build.statPoints.hp).toBe(4);
+    await expect.poll(() => state.saved?.memo).toBe(longMemo);
+    const createdId = state.saved?.id;
+    await switchWorkspace(page, "データ管理");
+    await expect(page.getByText("未同期 0 件", { exact: true })).toBeVisible();
+    await switchWorkspace(page, "個体・パーティ管理");
+    await view.getByRole("button", { name: /端末の保存内容/ }).click();
+    await view.locator("details summary").click();
+    await view.getByRole("button", { name: /端末の保存版を編集/ }).click();
+    await expect(enabledField(page, "種族・フォルムを検索")).toBeVisible();
+    await view.locator("details[open] > summary").click();
+    await choose(page, "種族・フォルム", "試験乙");
+    await choose(page, "特性", "試験特性");
+    await hp.fill("7");
+    await memo.fill(`${longMemo}A`);
+    state.saved = undefined;
+    await setFailure(true);
+    await save.click();
+    await expect(view.getByRole("alert")).toContainText(
+      "編集中の内容は保持しています",
+    );
+    expect(state.saved).toBeUndefined();
+    await expectInputValues(page, {
+      "種族・フォルム": "beta",
+      特性: "pressure",
+      "HP 配分": "7",
+      メモ: `${longMemo}A`,
+    });
+    await expectFits();
+    await page.screenshot({
+      path: test
+        .info()
+        .outputPath(
+          `task-65-edit-error-${label === "広幅" ? "wide" : "narrow"}.png`,
+        ),
+      fullPage: true,
+    });
+    await setFailure(false);
+    await save.click();
+    await expect.poll(() => state.saved?.id).toBe(createdId);
+    await expect.poll(() => state.saved?.build.speciesId).toBe("beta");
+    await expect.poll(() => state.saved?.build.abilityId).toBe("pressure");
+    await expect.poll(() => state.saved?.build.statPoints.hp).toBe(7);
+    await expect.poll(() => state.saved?.memo).toBe(`${longMemo}A`);
   });
-  const setFailure = (failed: boolean) =>
-    page.evaluate((failed) => {
-      sessionStorage.setItem("task65-fail-local-writes", failed ? "1" : "");
-    }, failed);
-  await choose(page, "種族・フォルム", "試験甲");
-  await choose(page, "特性", "粗皮", "試験粗皮");
-  const hp = enabledField(page, "HP 配分");
-  const memo = enabledField(page, "メモ");
-  const save = view.getByRole("button", {
-    name: "端末に保存して同期",
-    exact: true,
-  });
-  await hp.fill("4");
-  await memo.fill(longMemo);
-  const expectFits = async (width: number) => {
-    expect(
-      await page.evaluate(() => document.documentElement.scrollWidth),
-    ).toBeLessThanOrEqual(width);
-    expect(
-      await view.evaluate(
-        (element) => element.scrollWidth - element.clientWidth,
-      ),
-    ).toBeLessThanOrEqual(0);
-  };
-  await expectFits(1440);
-  await page.screenshot({
-    path: test.info().outputPath("task-65-wide.png"),
-    fullPage: true,
-  });
-  await page.setViewportSize({ width: 390, height: 844 });
-  await expectFits(390);
-  await page.screenshot({
-    path: test.info().outputPath("task-65-narrow.png"),
-    fullPage: true,
-  });
-  await setFailure(true);
-  await save.click();
-  await expect(view.getByRole("alert")).toContainText(
-    "編集中の内容は保持しています",
-  );
-  expect(state.saved).toBeUndefined();
-  await expectInputValues(page, {
-    "種族・フォルム": "alpha",
-    特性: "roughskin",
-    "HP 配分": "4",
-    メモ: longMemo,
-  });
-  await expectFits(390);
-  await page.screenshot({
-    path: test.info().outputPath("task-65-create-error-narrow.png"),
-    fullPage: true,
-  });
-  await page.setViewportSize({ width: 1440, height: 1000 });
-  await expectFits(1440);
-  await page.screenshot({
-    path: test.info().outputPath("task-65-create-error-wide.png"),
-    fullPage: true,
-  });
-  await page.setViewportSize({ width: 390, height: 844 });
-  await setFailure(false);
-  await save.click();
-  await expect.poll(() => state.saved?.build.speciesId).toBe("alpha");
-  await expect.poll(() => state.saved?.build.abilityId).toBe("roughskin");
-  await expect.poll(() => state.saved?.build.statPoints.hp).toBe(4);
-  await expect.poll(() => state.saved?.memo).toBe(longMemo);
-  const createdId = state.saved?.id;
-  await switchWorkspace(page, "データ管理");
-  await expect(page.getByText("未同期 0 件", { exact: true })).toBeVisible();
-  await switchWorkspace(page, "個体・パーティ管理");
-  await view.getByRole("button", { name: /端末の保存内容/ }).click();
-  await view.locator("details summary").click();
-  await view.getByRole("button", { name: /端末の保存版を編集/ }).click();
-  await expect(enabledField(page, "種族・フォルムを検索")).toBeVisible();
-  await view.locator("details[open] > summary").click();
-  await choose(page, "種族・フォルム", "試験乙");
-  await choose(page, "特性", "試験特性");
-  await hp.fill("7");
-  await memo.fill(`${longMemo}A`);
-  state.saved = undefined;
-  await setFailure(true);
-  await save.click();
-  await expect(view.getByRole("alert")).toContainText(
-    "編集中の内容は保持しています",
-  );
-  expect(state.saved).toBeUndefined();
-  await expectInputValues(page, {
-    "種族・フォルム": "beta",
-    特性: "pressure",
-    "HP 配分": "7",
-    メモ: `${longMemo}A`,
-  });
-  await expectFits(390);
-  await page.screenshot({
-    path: test.info().outputPath("task-65-edit-error-narrow.png"),
-    fullPage: true,
-  });
-  await setFailure(false);
-  await page.setViewportSize({ width: 1440, height: 1000 });
-  await expectFits(1440);
-  await page.screenshot({
-    path: test.info().outputPath("task-65-edit-error-wide.png"),
-    fullPage: true,
-  });
-  await save.click();
-  await expect.poll(() => state.saved?.id).toBe(createdId);
-  await expect.poll(() => state.saved?.build.speciesId).toBe("beta");
-  await expect.poll(() => state.saved?.build.abilityId).toBe("pressure");
-  await expect.poll(() => state.saved?.build.statPoints.hp).toBe(7);
-  await expect.poll(() => state.saved?.memo).toBe(`${longMemo}A`);
-});
+}

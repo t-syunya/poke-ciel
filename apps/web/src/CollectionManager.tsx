@@ -179,7 +179,7 @@ export function CollectionFields({
         <p>
           {catalog
             ? "日本語の候補から選択してください。"
-            : "カタログを取得できない項目は保存済みIDを保持します。"}
+            : "種族・フォルムと特性はカタログを取得するまで変更できず、保存済みIDを保持します。持ち物と技はIDで手入力できます。新規登録で種族を選ぶにはカタログの取得が必要です。"}
           形式検査は合法性の保証ではありません。
         </p>
         {(["speciesId", "natureId", "abilityId", "itemId"] as const).map(

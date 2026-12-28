@@ -228,6 +228,9 @@ it("個体の全計算項目と4技枠を原本を変更せず表示する", () 
   ])
     expect(html).toContain(label);
   expect(html.match(/max="32"/g)).toHaveLength(6);
+  expect(html).toContain(
+    "種族・フォルムと特性はカタログを取得するまで変更できず、保存済みIDを保持します。持ち物と技はIDで手入力できます。新規登録で種族を選ぶにはカタログの取得が必要です。",
+  );
   expect(html).toContain("合法性の保証ではありません");
   expect(value).toEqual(original);
 });
