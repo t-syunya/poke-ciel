@@ -1336,7 +1336,7 @@ test("認証UIは招待を案内し不正なOAuth遷移先を拒否する", asyn
   await expect(page.getByRole("alert")).toContainText(
     "認証操作を完了できませんでした",
   );
-  await expect(page).toHaveURL("http://127.0.0.1:45173/");
+  await expect(page).toHaveURL("/");
 });
 
 test("ログアウトはサーバー応答前に端末を隔離し再接続で再開しない", async ({
