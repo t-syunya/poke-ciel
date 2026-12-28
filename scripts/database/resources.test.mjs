@@ -2308,6 +2308,19 @@ test("battle discovery binds every page to the visible owner across delayed acco
     ),
     { after: first.items[49].resourceId, kind: "battle" },
   );
+  // 2ページ目の終了結果が欠損しても、先頭50件だけで集計しない。
+  assert.deepEqual(await session.searchHistory(), []);
+  sqlite
+    .prepare(
+      "UPDATE resources SET payload=json_set(payload,'$.status','finished','$.result',NULL) WHERE id=?",
+    )
+    .run(last.items[0].resourceId);
+  const failed = await app.request(origin + pagePaths[1], {
+    headers: { "X-Expected-Owner": "owner" },
+  });
+  assert.equal(failed.status, 503);
+  assert.equal((await failed.json()).items, undefined);
+  await assert.rejects(session.searchHistory(), /collection unavailable/);
   authenticated = "other";
   const legacy = await (await app.request(url)).json();
   assert.equal(legacy.items.length, 1);
