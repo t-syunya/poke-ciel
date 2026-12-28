@@ -36,7 +36,9 @@ export function BattleColumns({ children }: { children: ReactNode }) {
       <style>{workspaceStyles}</style>
       <fieldset className="battle-layout-controls">
         <legend>カラム幅</legend>
-        <p>デスクトップの表示幅を調整します。狭い画面では縦に並びます。</p>
+        <p>
+          1051px以上は3列で表示幅を調整できます。651〜1050pxは2列、650px以下は1列で並びます。
+        </p>
         {(["own", "opponent"] as const).map((side) => (
           <label key={side}>
             {side === "own" ? "手持ち" : "推定"}（{layout[side]}%）
