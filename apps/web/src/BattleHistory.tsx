@@ -11,6 +11,30 @@ import { HistoryAnalysis } from "./HistoryAnalysis";
 import { HistoryCalculation } from "./HistoryCalculation";
 
 type History = Awaited<ReturnType<SyncSession["searchHistory"]>>;
+export type HistoryImportPreview =
+  | { count: number; rawText: string }
+  | "failed"
+  | "too-large"
+  | "unreadable"
+  | null;
+export type HistoryImportState = {
+  preview: HistoryImportPreview;
+  failure: "retry" | "unknown" | null;
+  importing: boolean;
+};
+export const emptyHistoryImportState: HistoryImportState = {
+  preview: null,
+  failure: null,
+  importing: false,
+};
+export function hasHistoryImportCandidate(state: HistoryImportState) {
+  return typeof state.preview === "object" && state.preview !== null;
+}
+function isUnknownImportResult(error: unknown) {
+  return (
+    error instanceof Error && error.name === "HistoryImportOutcomeUnknownError"
+  );
+}
 const outcomes = {
   win: "勝ち",
   loss: "負け",
@@ -62,18 +86,41 @@ function downloadHistory(filename: string, type: string, content: string) {
 export function BattleHistory({
   session,
   visible,
+  importState,
+  onImportState,
 }: {
   session: SyncSession;
   visible: boolean;
+  importState?: HistoryImportState;
+  onImportState?: (
+    state: HistoryImportState,
+    generation: number,
+    owner: string | null,
+  ) => void;
 }) {
   const [filter, setFilter] = useState<HistoryFilter | null>({});
   const [rows, setRows] = useState<History | "failed" | null>(null);
   const [comparison, setComparison] = useState<History[number] | null>(null);
-  const [importPreview, setImportPreview] = useState<
-    number | "failed" | "too-large" | "unreadable" | null
-  >(null);
+  const [fallbackImportState, setFallbackImportState] =
+    useState<HistoryImportState>(emptyHistoryImportState);
+  const [retryConfirmed, setRetryConfirmed] = useState(false);
+  const [reloadHistory, setReloadHistory] = useState(0);
   const importRequest = useRef(0);
+  const readEpoch = useRef(0);
+  const currentImportState = importState ?? fallbackImportState;
+  const importPending = useRef(currentImportState.importing);
+  const previousImporting = useRef(currentImportState.importing);
+  if (previousImporting.current && !currentImportState.importing)
+    importPending.current = false;
+  previousImporting.current = currentImportState.importing;
+  useEffect(
+    () => () => {
+      readEpoch.current++;
+    },
+    [],
+  );
   useEffect(() => {
+    void reloadHistory;
     let request: AbortController | undefined;
     function search() {
       request?.abort();
@@ -96,36 +143,122 @@ export function BattleHistory({
       document.removeEventListener("visibilitychange", search);
       request?.abort();
     };
-  }, [session, filter, visible]);
+  }, [session, filter, visible, reloadHistory]);
   const generation = session.generation;
+  const owner = session.owner;
+  function publishImportState(next: HistoryImportState) {
+    if (generation !== session.generation || owner !== session.owner) return;
+    if (importState === undefined) setFallbackImportState(next);
+    onImportState?.(next, generation, owner);
+  }
   const onAuthenticationLost = useCallback(() => {
     if (session.generation === generation) session.hide();
   }, [session, generation]);
   async function previewHistoryJson(file: File | undefined) {
+    if (importPending.current) return;
     const request = ++importRequest.current;
-    setImportPreview(null);
+    const read = readEpoch.current;
+    const currentRead = () =>
+      read === readEpoch.current &&
+      request === importRequest.current &&
+      generation === session.generation &&
+      owner === session.owner;
+    setRetryConfirmed(false);
+    publishImportState(emptyHistoryImportState);
     if (!file) return;
     if (file.size > HISTORY_JSON_MAX_BYTES) {
-      setImportPreview("too-large");
+      publishImportState({ ...emptyHistoryImportState, preview: "too-large" });
       return;
     }
     let bytes: ArrayBuffer;
     try {
       bytes = await file.arrayBuffer();
     } catch {
-      if (request === importRequest.current) setImportPreview("unreadable");
+      if (currentRead())
+        publishImportState({
+          ...emptyHistoryImportState,
+          preview: "unreadable",
+        });
       return;
     }
     try {
-      const parsed = parseHistoryJson(
-        new TextDecoder("utf-8", { fatal: true }).decode(bytes),
-      );
-      if (request === importRequest.current)
-        setImportPreview(parsed.battles.length);
+      const rawText = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      const parsed = parseHistoryJson(rawText);
+      if (currentRead())
+        publishImportState({
+          preview: { count: parsed.battles.length, rawText },
+          failure: null,
+          importing: false,
+        });
     } catch {
-      if (request === importRequest.current) setImportPreview("failed");
+      if (currentRead())
+        publishImportState({ ...emptyHistoryImportState, preview: "failed" });
     }
   }
+  async function importHistoryJson() {
+    const preview = currentImportState.preview;
+    if (
+      importPending.current ||
+      currentImportState.importing ||
+      (currentImportState.failure === "unknown" && !retryConfirmed) ||
+      preview === null ||
+      typeof preview !== "object"
+    )
+      return;
+    const request = importRequest.current;
+    const generation = session.generation;
+    importPending.current = true;
+    publishImportState({
+      ...currentImportState,
+      failure: currentImportState.failure === "unknown" ? "unknown" : null,
+      importing: true,
+    });
+    try {
+      await session.importHistory(preview.rawText);
+      if (
+        request !== importRequest.current ||
+        generation !== session.generation ||
+        owner !== session.owner
+      )
+        return;
+      importPending.current = false;
+      setRetryConfirmed(false);
+      publishImportState(emptyHistoryImportState);
+      setReloadHistory((value) => value + 1);
+    } catch (error) {
+      if (
+        request !== importRequest.current ||
+        generation !== session.generation ||
+        owner !== session.owner
+      )
+        return;
+      importPending.current = false;
+      setRetryConfirmed(false);
+      publishImportState({
+        ...currentImportState,
+        failure:
+          currentImportState.failure === "unknown" ||
+          isUnknownImportResult(error)
+            ? "unknown"
+            : "retry",
+        importing: false,
+      });
+    } finally {
+      if (
+        request === importRequest.current &&
+        generation === session.generation &&
+        owner === session.owner
+      )
+        importPending.current = false;
+    }
+  }
+  const importPreview = currentImportState.preview;
+  const importing = currentImportState.importing || importPending.current;
+  const importError = currentImportState.failure;
+  const importCandidate =
+    typeof importPreview === "object" && importPreview !== null
+      ? importPreview
+      : null;
 
   return (
     <>
@@ -220,6 +353,7 @@ export function BattleHistory({
           <input
             accept=".json,application/json"
             type="file"
+            disabled={importing}
             onChange={(event) => {
               const file = event.currentTarget.files?.[0];
               event.currentTarget.value = "";
@@ -240,15 +374,50 @@ export function BattleHistory({
             履歴JSONが大きすぎます（上限: {HISTORY_JSON_MAX_BYTES}
             バイト）。検索条件を絞って出力し直してください。
           </p>
-        ) : importPreview !== null ? (
-          <output>取込候補: {importPreview}件</output>
+        ) : importCandidate ? (
+          <output>取込候補: {importCandidate.count}件</output>
         ) : null}
+        {importError === "retry" && (
+          <p role="alert">
+            履歴JSONを取り込めませんでした。候補は保持しています。接続状態を確認して再試行してください。
+          </p>
+        )}
+        {importError === "unknown" && (
+          <p role="alert">
+            履歴JSONの保存結果を確認できませんでした。既に取り込まれている可能性があるため、履歴を確認してから再試行してください。再送すると同じ対戦が重複して保存されます。
+          </p>
+        )}
+        {importError === "unknown" && importCandidate && (
+          <label>
+            <input
+              type="checkbox"
+              checked={retryConfirmed}
+              onChange={(event) => setRetryConfirmed(event.target.checked)}
+            />
+            履歴を確認し、重複して保存される可能性を理解した上で再試行する
+          </label>
+        )}
+        {importCandidate && (
+          <button
+            type="button"
+            disabled={
+              importing || (importError === "unknown" && !retryConfirmed)
+            }
+            onClick={() => void importHistoryJson()}
+          >
+            取り込む
+          </button>
+        )}
         {importPreview !== null && (
           <button
             type="button"
+            disabled={importing}
             onClick={() => {
+              if (importPending.current) return;
               importRequest.current++;
-              setImportPreview(null);
+              importPending.current = false;
+              setRetryConfirmed(false);
+              publishImportState(emptyHistoryImportState);
             }}
           >
             取消

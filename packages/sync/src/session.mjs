@@ -12,6 +12,7 @@ import {
   temporaryEnvelopeSchema,
   uuidSchema,
 } from "../../domain/src/index.ts";
+import { parseHistoryJson } from "../../history/src/import-json.ts";
 import { searchHistory } from "../../history/src/search.ts";
 import { catalogResponse, openCatalog } from "../../master/src/browser.mjs";
 import { flush, openLocal, sameOutboxEntry } from "./index.mjs";
@@ -29,6 +30,13 @@ function snapshot(value) {
     return item;
   }
   return freeze(copy);
+}
+
+function unknownHistoryImportResult(message, cause) {
+  const error =
+    cause === undefined ? new Error(message) : new Error(message, { cause });
+  error.name = "HistoryImportOutcomeUnknownError";
+  return error;
 }
 
 // Include the UUID lease that offline edits acquire before transmission.
@@ -105,6 +113,7 @@ export class SyncSession {
     this.store = null;
     this.owner = null;
     this.busy = false;
+    this.connectionStatus = "offline";
     this.syncing = Promise.resolve();
     this.editing = false;
     this.comparisons = new WeakMap();
@@ -115,6 +124,7 @@ export class SyncSession {
     this.abort = new AbortController();
   }
   hide() {
+    this.connectionStatus = "signed_out";
     this.generation++;
     this.abort.abort();
     this.abort = new AbortController();
@@ -436,9 +446,15 @@ export class SyncSession {
           store.close();
         }
       }
-      if (generation === this.generation) await this.publish();
+      if (generation === this.generation) {
+        this.connectionStatus = "ready";
+        await this.publish();
+      }
     } catch {
-      if (generation === this.generation) this.notify({ status: "offline" });
+      if (generation === this.generation) {
+        this.connectionStatus = "offline";
+        this.notify({ status: "offline" });
+      }
     } finally {
       this.busy = false;
       finishSync();
@@ -549,8 +565,10 @@ export class SyncSession {
           try {
             await this.publish();
           } catch {
-            if (generation === this.generation)
+            if (generation === this.generation) {
+              this.connectionStatus = "offline";
               this.notify({ status: "offline" });
+            }
           }
         }
         throw error;
@@ -910,6 +928,80 @@ export class SyncSession {
       cursors.add(cursor);
     } while (cursor !== null);
     return snapshot(searchHistory([...battles.values()], criteria));
+  }
+  async importHistory(text) {
+    const parsed = parseHistoryJson(text);
+    if (!this.owner || !this.store) throw new Error("session unavailable");
+    const generation = this.generation;
+    while (this.busy) await this.syncing;
+    if (generation !== this.generation) throw new Error("session changed");
+    if (this.connectionStatus !== "ready") throw new Error("session not ready");
+    let result;
+    await this.#withEdit(async () => {
+      if (generation !== this.generation) throw new Error("session changed");
+      let response;
+      try {
+        response = await this.request("/api/history/import", {
+          method: "POST",
+          credentials: "same-origin",
+          cache: "no-store",
+          headers: { "Content-Type": "application/json" },
+          body: text,
+          signal: this.abort.signal,
+        });
+      } catch (error) {
+        if (generation !== this.generation) throw new Error("session changed");
+        throw unknownHistoryImportResult(
+          "history import outcome unknown",
+          error,
+        );
+      }
+      if (generation !== this.generation) throw new Error("session changed");
+      if ([401, 403].includes(response.status)) {
+        this.hide();
+        throw new Error("session unavailable");
+      }
+      if (!response.ok) {
+        if (response.status >= 500)
+          throw unknownHistoryImportResult("history import unavailable");
+        throw new Error("history import unavailable");
+      }
+      let value;
+      try {
+        value = await response.json();
+      } catch (error) {
+        if (generation !== this.generation) throw new Error("session changed");
+        throw unknownHistoryImportResult(
+          "invalid history import response",
+          error,
+        );
+      }
+      if (generation !== this.generation) throw new Error("session changed");
+      if (
+        !value ||
+        typeof value !== "object" ||
+        Array.isArray(value) ||
+        !Number.isSafeInteger(value.imported) ||
+        value.imported !== parsed.battles.length ||
+        !Array.isArray(value.resourceIds) ||
+        value.resourceIds.length !== parsed.battles.length
+      )
+        throw unknownHistoryImportResult("invalid history import response");
+      const resourceIds = [];
+      try {
+        for (const resourceId of value.resourceIds)
+          resourceIds.push(uuidSchema.parse(resourceId));
+      } catch {
+        throw unknownHistoryImportResult("invalid history import response");
+      }
+      if (
+        new Set(resourceIds.map((resourceId) => resourceId.toLowerCase()))
+          .size !== resourceIds.length
+      )
+        throw unknownHistoryImportResult("invalid history import response");
+      result = snapshot({ imported: parsed.battles.length, resourceIds });
+    }, false);
+    return result;
   }
   async listCollection(kind, cursor = null, signal, onRestart) {
     return this.#listCollection(kind, cursor, signal, true, onRestart);
