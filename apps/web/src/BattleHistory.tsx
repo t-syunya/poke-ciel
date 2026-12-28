@@ -155,7 +155,8 @@ export function BattleHistory({
     if (session.generation === generation) session.hide();
   }, [session, generation]);
   async function previewHistoryJson(file: File | undefined) {
-    if (importPending.current) return;
+    if (importPending.current || currentImportState.failure === "unknown")
+      return;
     const request = ++importRequest.current;
     const read = readEpoch.current;
     const currentRead = () =>
@@ -198,6 +199,7 @@ export function BattleHistory({
   async function importHistoryJson() {
     const preview = currentImportState.preview;
     if (
+      !filter ||
       importPending.current ||
       currentImportState.importing ||
       (currentImportState.failure === "unknown" && !retryConfirmed) ||
@@ -353,7 +355,7 @@ export function BattleHistory({
           <input
             accept=".json,application/json"
             type="file"
-            disabled={importing}
+            disabled={importing || importError === "unknown"}
             onChange={(event) => {
               const file = event.currentTarget.files?.[0];
               event.currentTarget.value = "";
@@ -384,7 +386,7 @@ export function BattleHistory({
         )}
         {importError === "unknown" && (
           <p role="alert">
-            履歴JSONの保存結果を確認できませんでした。既に取り込まれている可能性があるため、履歴を確認してから再試行してください。再送すると同じ対戦が重複して保存されます。
+            履歴JSONの保存結果を確認できませんでした。一覧は自動更新されません。履歴を再検索し、保存されていないことを確認してください。別のファイルを選ぶには取消を押してください。再送すると同じ対戦が重複して保存されます。
           </p>
         )}
         {importError === "unknown" && importCandidate && (
@@ -401,7 +403,9 @@ export function BattleHistory({
           <button
             type="button"
             disabled={
-              importing || (importError === "unknown" && !retryConfirmed)
+              !filter ||
+              importing ||
+              (importError === "unknown" && !retryConfirmed)
             }
             onClick={() => void importHistoryJson()}
           >

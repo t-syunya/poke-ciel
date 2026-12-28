@@ -2620,6 +2620,23 @@ it("所有者切替で履歴JSONと自由計算の未保存状態を解除し、
       }>
     | undefined;
   if (!history) throw new Error("Missing BattleHistory");
+  const ready = () =>
+    harness.notify({ status: "ready", pending: 0, conflicts: 0, blocked: 0 });
+  expect(safety).toHaveBeenLastCalledWith(true);
+  history.props.onImportState(
+    { preview: { count: 1, rawText: "{}" }, failure: null, importing: false },
+    harness.session.generation,
+    "poke-ciel-private-trial",
+  );
+  ready();
+  expect(safety).toHaveBeenLastCalledWith(false);
+  history.props.onImportState(
+    emptyHistoryImportState,
+    harness.session.generation,
+    "poke-ciel-private-trial",
+  );
+  ready();
+  expect(safety).toHaveBeenLastCalledWith(true);
   calculation.props.onUnsaved(true);
   expect(safety).toHaveBeenLastCalledWith(false);
   history.props.onImportState(
