@@ -48,6 +48,14 @@ describe("M01日本語辞書からの選択", () => {
     expect(unavailable).toContain('value="unknown" selected=""');
     expect(unavailable).toContain("不明・選択対象外: unknown");
   });
+  it("名称欠損項目をID・別名で検索しても補完名を表示用データへ持ち込まない", () => {
+    const unnamed = { id: "unnamed", aliases: ["別名"] };
+    for (const query of ["unnamed", "別名"])
+      expect(catalogChoices([unnamed], query)).toEqual([unnamed]);
+    expect(catalogChoices([unnamed], "unnamed")[0]).not.toHaveProperty(
+      "nameJa",
+    );
+  });
 });
 
 it("ガブリアスを部分一致・かな・半角入力で検索する", () => {

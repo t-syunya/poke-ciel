@@ -11,16 +11,21 @@ export function catalogChoices(entries: NamedEntry[], query: string) {
   if (!query.trim()) return entries;
   // Use M01's kana/width normalization and dictionary aliases. Include IDs for
   // diagnostics and synthetic catalogs; filtering never changes the selection.
-  return search(
+  const byId = new Map(entries.map((entry) => [entry.id, entry]));
+  const matches = search(
     {
       species: entries.map((entry) => ({
-        ...entry,
-        nameJa: entry.nameJa ?? entry.id,
+        id: entry.id,
+        nameJa: entry.nameJa ?? "",
         aliases: [...(entry.aliases ?? []), entry.id],
       })),
     },
     query,
   ) as NamedEntry[];
+  return matches.flatMap((entry) => {
+    const original = byId.get(entry.id);
+    return original ? [original] : [];
+  });
 }
 
 export function CatalogChoice({
@@ -30,6 +35,8 @@ export function CatalogChoice({
   onChange,
   empty,
   keyboardSearch = true,
+  missingNameLabel,
+  unknownValueLabel,
 }: {
   label: string;
   entries: NamedEntry[];
@@ -37,6 +44,8 @@ export function CatalogChoice({
   onChange: (value: string) => void;
   empty?: string;
   keyboardSearch?: boolean;
+  missingNameLabel?: string | undefined;
+  unknownValueLabel?: string | undefined;
 }) {
   const [query, setQuery] = useState("");
   const [highlight, setHighlight] = useState(0);
@@ -50,6 +59,8 @@ export function CatalogChoice({
     setOpen(false);
   };
   const selected = entries.find((entry) => entry.id === value);
+  const labelFor = (entry: NamedEntry) =>
+    entry.nameJa?.trim() || missingNameLabel || entry.id;
   const options =
     selected && !filtered.some((entry) => entry.id === value)
       ? [selected, ...filtered]
@@ -125,7 +136,7 @@ export function CatalogChoice({
               if (!composing) choose(entry.id);
             }}
           >
-            {entry.nameJa ?? entry.id}
+            {labelFor(entry)}
           </button>
         ))}
       </div>
@@ -137,11 +148,13 @@ export function CatalogChoice({
         >
           {empty !== undefined && <option value="">{empty}</option>}
           {value && !selected && (
-            <option value={value}>不明・選択対象外: {value}</option>
+            <option value={value}>
+              {unknownValueLabel ?? `不明・選択対象外: ${value}`}
+            </option>
           )}
           {options.map((entry) => (
             <option key={entry.id} value={entry.id}>
-              {entry.nameJa ?? entry.id}
+              {labelFor(entry)}
             </option>
           ))}
         </select>

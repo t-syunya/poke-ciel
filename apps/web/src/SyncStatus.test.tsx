@@ -6,6 +6,7 @@ import type { SyncSession } from "../../../packages/sync/src/session.mjs";
 import catalogFixture from "../../../tests/fixtures/m04-catalog.json";
 import { BattleHistory, validPeriod } from "./BattleHistory";
 import { BattleWorkspace } from "./BattleWorkspace";
+import { CatalogChoice } from "./CatalogChoice";
 import { CollectionCatalogEditor } from "./CollectionManager";
 import { type CatalogMaster, FreeCalculation } from "./FreeCalculation";
 import {
@@ -200,20 +201,24 @@ async function setupFixedCalculation({
   engineVersion = "m02-v2",
   loadCollection = vi.fn(),
   saveCalculationDraft = vi.fn(),
+  master: suppliedMaster,
+  draft: suppliedDraft,
 }: {
   fixed?: boolean;
   engineVersion?: "m02-v1" | "m02-v2";
   loadCollection?: ReturnType<typeof vi.fn>;
   saveCalculationDraft?: ReturnType<typeof vi.fn>;
+  master?: CatalogMaster;
+  draft?: FreeDraft;
 } = {}) {
   harness.slots = [];
   harness.cursor = 0;
   harness.effects = [];
   const master = {
-    ...structuredClone(catalogFixture.master),
+    ...structuredClone(suppliedMaster ?? catalogFixture.master),
     dataVersion: "old",
   } as unknown as CatalogMaster;
-  const initialDraft: FreeDraft = {
+  const initialDraft: FreeDraft = suppliedDraft ?? {
     versions: { rulesetId: "synthetic", dataVersion: "old", engineVersion },
     attacker: calculationSide(fixedBuild("alpha")),
     defender: calculationSide(fixedBuild("beta")),
@@ -293,6 +298,79 @@ async function setupFixedCalculation({
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
+});
+
+it("絞り込み外の既知名称を表示し、真の名称欠損は名称不明にする", async () => {
+  const extended = structuredClone(
+    catalogFixture.master,
+  ) as unknown as CatalogMaster;
+  const ability = extended.abilities[0];
+  const item = extended.items[0];
+  const move = extended.moves[0];
+  if (!ability || !item || !move) throw new Error("Missing fixture entries");
+  extended.abilities.push({
+    ...ability,
+    id: "outsideability",
+    nameJa: "対象外特性",
+  });
+  extended.items.push({ ...item, id: "outsideitem", nameJa: "対象外持ち物" });
+  extended.moves.push({ ...move, id: "outsidemove", nameJa: "対象外技" });
+  const outside = buildSchema.parse({
+    ...fixedBuild("alpha"),
+    abilityId: "outsideability",
+    itemId: "outsideitem",
+    moves: ["outsidemove"],
+  });
+  const missing = buildSchema.parse({
+    ...fixedBuild("beta"),
+    abilityId: "missingability",
+    itemId: "missingitem",
+    moves: ["missingmove"],
+  });
+  const draft: FreeDraft = {
+    versions: {
+      rulesetId: "synthetic",
+      dataVersion: "old",
+      engineVersion: "m02-v2",
+    },
+    attacker: calculationSide(outside),
+    defender: calculationSide(missing),
+    weather: "none",
+    terrain: "none",
+  };
+  const { cleanupCatalog, renderCalculator } = await setupFixedCalculation({
+    master: extended,
+    draft,
+  });
+  const tree = renderCalculator();
+  const choice = (sideLabel: string, label: string) => {
+    const editor = sideEditor(tree, sideLabel);
+    const sideTree = (editor.type as (props: unknown) => unknown)(editor.props);
+    return descendants(sideTree).find(
+      (child) =>
+        child.type === CatalogChoice &&
+        (child.props as { label?: string }).label === label,
+    ) as ReactElement<{ unknownValueLabel?: string; value?: string }>;
+  };
+  for (const [label, value, expected] of [
+    ["特性", "outsideability", "対象外特性"],
+    ["持ち物", "outsideitem", "対象外持ち物"],
+    ["技1", "outsidemove", "対象外技"],
+  ] as const)
+    expect(choice("攻撃側", label).props).toMatchObject({
+      value,
+      unknownValueLabel: expected,
+    });
+  for (const [label, value] of [
+    ["特性", "missingability"],
+    ["持ち物", "missingitem"],
+    ["技1", "missingmove"],
+  ] as const)
+    expect(choice("防御側", label).props).toMatchObject({
+      value,
+      unknownValueLabel: "名称不明",
+    });
+  cleanupCatalog?.();
 });
 
 it("別タブ通知なしでも定期確認の失敗で履歴を外し、復帰・本人変更で作り直す", async () => {
@@ -763,14 +841,68 @@ it("未判明の持ち物は読込み成功と種族差し替えで解除し、�
   cleanupCatalog?.();
 });
 
-it("当時エンジンm02-v1の命中欄は無条件分布のWorker判定を案内しない", async () => {
+it("当時エンジンm02-v1の命中欄は無条件分布の計算時判定を案内しない", async () => {
   const { cleanupCatalog, element } = await setupFixedCalculation({
     engineVersion: "m02-v1",
   });
   const markup = renderToStaticMarkup(element());
   expect(markup).toContain("エンジン m02-v1");
-  expect(markup).not.toContain("無条件分布はWorkerが判定");
+  expect(markup).not.toContain("無条件分布は計算時に判定します");
   cleanupCatalog?.();
+});
+
+it("履歴複製の既知診断を保持し未知例外だけ定型文にする", async () => {
+  const master = {
+    ...structuredClone(catalogFixture.master),
+    dataVersion: "old",
+  } as unknown as CatalogMaster;
+  const fallback =
+    "履歴の計算入力を準備できません。データ版と入力内容を確認してください。";
+  const cases: [Error, string][] = [
+    [
+      new TypeError("対象版のルールがカタログにありません"),
+      "対象版のルールがカタログにありません",
+    ],
+    [
+      new TypeError("履歴の自分側種族が対象版のカタログにありません"),
+      "履歴の自分側種族が対象版のカタログにありません",
+    ],
+    [new Error("internal-detail"), fallback],
+  ];
+  for (const [reason, expected] of cases) {
+    harness.slots = [];
+    harness.cursor = 0;
+    harness.effects = [];
+    const session = {
+      loadCatalog: vi.fn(async () => ({
+        status: "fresh" as const,
+        schemaVersion: 1 as const,
+        dataVersion: "old",
+        sha256: "0".repeat(64),
+        master,
+      })),
+    } as unknown as SyncSession;
+    const element = () => {
+      harness.cursor = 0;
+      return FreeCalculation({
+        session,
+        embedded: true,
+        heading: "当時版（old）",
+        version: "old",
+        initialDraft: () => {
+          throw reason;
+        },
+      });
+    };
+    element();
+    const cleanup = harness.effect?.();
+    await vi.waitFor(() =>
+      expect(renderToStaticMarkup(element())).toContain(expected),
+    );
+    if (expected !== reason.message)
+      expect(renderToStaticMarkup(element())).not.toContain(reason.message);
+    cleanup?.();
+  }
 });
 
 it("履歴比較の最新版は取得結果が古い保存版なら別版として計算しない", async () => {

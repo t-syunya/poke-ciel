@@ -126,4 +126,50 @@ describe("M06 statistics presentation", () => {
       expect(html).toContain(text);
     expect(html).not.toContain("<li>");
   });
+  it("uses a supplied species name for fresh and stale data without hiding default behavior", () => {
+    const data = normalizeSynthetic(
+      {
+        showdownId: "example",
+        format: "Singles",
+        season: "Current",
+        date: null,
+        rows: [],
+      },
+      "example",
+      {
+        species: { example: "合成" },
+        move: {},
+        held_item: {},
+        ability: {},
+        stat_alignment: {},
+        teammate: {},
+      },
+      0,
+    );
+    for (const status of ["fresh", "stale"] as const) {
+      const html = renderToStaticMarkup(
+        createElement(MetaContent, {
+          result: { status, version: "synthetic-v1", data },
+          speciesName: "合成",
+        }),
+      );
+      expect(html).toContain("種族・フォルム: 合成");
+      expect(html).not.toContain("種族・フォルム: example");
+    }
+    const missing = renderToStaticMarkup(
+      createElement(MetaContent, {
+        result: { status: "fresh", version: "synthetic-v1", data },
+        speciesName: "名称不明",
+      }),
+    );
+    expect(missing).toContain("種族・フォルム: 名称不明");
+    expect(missing).not.toContain("種族・フォルム: example");
+    expect(
+      renderToStaticMarkup(
+        createElement(MetaContent, {
+          result: { status: "fresh", version: "synthetic-v1", data },
+        }),
+      ),
+    ).toContain("種族・フォルム: example");
+  });
 });

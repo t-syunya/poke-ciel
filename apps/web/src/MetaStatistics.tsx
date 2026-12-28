@@ -12,7 +12,13 @@ const labels = {
   stat_points: "能力配分（HP/攻撃/防御/特攻/特防/素早さ）",
   teammate: "仲間",
 };
-export function MetaContent({ result }: { result: MetaResult }) {
+export function MetaContent({
+  result,
+  speciesName,
+}: {
+  result: MetaResult;
+  speciesName?: string;
+}) {
   if (result.status === "unavailable" || !result.data)
     return (
       <p>
@@ -24,7 +30,7 @@ export function MetaContent({ result }: { result: MetaResult }) {
     <>
       <p>{data.attribution}</p>
       <p>
-        版: {result.version} / 種族・フォルム: {data.speciesId}
+        版: {result.version} / 種族・フォルム: {speciesName ?? data.speciesId}
       </p>
       <p>
         取得日: {new Date(data.fetchedAt).toISOString()} / 集計日:{" "}

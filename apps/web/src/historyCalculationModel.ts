@@ -13,6 +13,26 @@ export type HistoryCalculationRole = "recorded" | "latest";
 export type HistoryCalculationTargets = { own: string; opponent: string };
 export type HistoryTarget = { id: string; speciesId: string; slot: number };
 
+const historyCalculationDiagnostics = {
+  recordedVersionMismatch: "当時版のカタログ版が記録と一致しません",
+  rulesetUnavailable: "対象版のルールがカタログにありません",
+  targetUnavailable: "履歴から計算対象を特定できません",
+  ownSpeciesUnavailable: "履歴の自分側種族が対象版のカタログにありません",
+  opponentSpeciesUnavailable: "履歴の相手側種族が対象版のカタログにありません",
+} as const;
+const knownHistoryCalculationDiagnostics = new Set<string>(
+  Object.values(historyCalculationDiagnostics),
+);
+
+export function knownHistoryCalculationDiagnostic(
+  reason: unknown,
+): string | undefined {
+  return reason instanceof Error &&
+    knownHistoryCalculationDiagnostics.has(reason.message)
+    ? reason.message
+    : undefined;
+}
+
 function orderedTargets(
   members: (BattleMember | null)[],
   eligible: (member: BattleMember) => boolean,
@@ -85,7 +105,7 @@ export function historyCalculationDraft(
 ): FreeDraft {
   const battle = battleSchema.parse(input);
   if (role === "recorded" && master.dataVersion !== battle.versions.dataVersion)
-    throw new TypeError("当時版のカタログ版が記録と一致しません");
+    throw new TypeError(historyCalculationDiagnostics.recordedVersionMismatch);
   const versions: Context["versions"] =
     role === "recorded"
       ? { ...battle.versions }
@@ -95,7 +115,7 @@ export function historyCalculationDraft(
           engineVersion: LATEST_ENGINE_VERSION,
         };
   if (!master.rulesets.some((rule) => rule.id === versions.rulesetId))
-    throw new TypeError("対象版のルールがカタログにありません");
+    throw new TypeError(historyCalculationDiagnostics.rulesetUnavailable);
   const own = battle.own.find(
     (member) =>
       member !== null &&
@@ -107,11 +127,13 @@ export function historyCalculationDraft(
   );
   const ownBuild = own?.startBuild;
   if (!ownBuild || !other)
-    throw new TypeError("履歴から計算対象を特定できません");
+    throw new TypeError(historyCalculationDiagnostics.targetUnavailable);
   if (!master.species.some((row) => row.id === ownBuild.speciesId))
-    throw new TypeError("履歴の自分側種族が対象版のカタログにありません");
+    throw new TypeError(historyCalculationDiagnostics.ownSpeciesUnavailable);
   if (!master.species.some((row) => row.id === other.speciesId))
-    throw new TypeError("履歴の相手側種族が対象版のカタログにありません");
+    throw new TypeError(
+      historyCalculationDiagnostics.opponentSpeciesUnavailable,
+    );
   const opponent = opponentBaselineFromMember(master, other);
   return {
     versions,

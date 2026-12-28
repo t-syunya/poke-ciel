@@ -12,12 +12,23 @@ import type {
   PlanningReport,
   PlanningSide,
 } from "../../../packages/planning/src/index";
+import type { NamedEntry } from "./CatalogChoice";
 import {
   calculationContext,
   type FreeDraft,
   statKeys,
 } from "./freeCalculationModel";
+import {
+  catalogDisplayName,
+  type PresentationCatalog,
+  presentationDetail,
+  presentationReason,
+  rulesetDisplayName,
+  statLabels,
+  validationReasonsLabel,
+} from "./freeCalculationPresentation";
 import { MetaContent } from "./MetaStatistics";
+import { natureChoices } from "./NatureChoice";
 import PlanningWorker from "./planning.worker?worker";
 
 const decisions: Record<string, string> = {
@@ -29,8 +40,20 @@ const decisions: Record<string, string> = {
   tie: "同速",
 };
 const percent = (n: number) => `${(100 * n).toFixed(2)}%`;
+const emptyPresentationCatalog: PresentationCatalog = {
+  abilities: [],
+  items: [],
+  moves: [],
+  rulesets: [],
+};
 
-function EnvironmentComparison({ speciesId }: { speciesId: string }) {
+function EnvironmentComparison({
+  speciesId,
+  speciesName,
+}: {
+  speciesId: string;
+  speciesName: string;
+}) {
   const [response, setResponse] = useState<{
     id: string;
     result: MetaResult;
@@ -63,13 +86,19 @@ function EnvironmentComparison({ speciesId }: { speciesId: string }) {
     };
   }, [speciesId]);
   return response?.id === speciesId ? (
-    <MetaContent result={response.result} />
+    <MetaContent result={response.result} speciesName={speciesName} />
   ) : (
     <p>環境統計を確認中</p>
   );
 }
 
-function Coverage({ rows }: { rows: PlanningReport["coverage"] }) {
+function Coverage({
+  rows,
+  typeName,
+}: {
+  rows: PlanningReport["coverage"];
+  typeName: (id: string) => string;
+}) {
   return (
     <table>
       <caption>
@@ -88,7 +117,7 @@ function Coverage({ rows }: { rows: PlanningReport["coverage"] }) {
       <tbody>
         {rows.map((r) => (
           <tr key={r.type}>
-            <th>{r.type}</th>
+            <th>{typeName(r.type)}</th>
             <td>
               {r.factors
                 .map((n) => (n === null ? "不明" : `${n}倍`))
@@ -105,14 +134,55 @@ function Coverage({ rows }: { rows: PlanningReport["coverage"] }) {
   );
 }
 
+type PlanningMaster = Omit<
+  DamageMaster,
+  "species" | "moves" | "rulesets" | "types"
+> & {
+  species: (DamageMaster["species"][number] & NamedEntry)[];
+  moves: (DamageMaster["moves"][number] & NamedEntry)[];
+  types: (DamageMaster["types"][number] & NamedEntry)[];
+  rulesets: (DamageMaster["rulesets"][number] & NamedEntry)[];
+  abilities?: NamedEntry[];
+  items?: NamedEntry[];
+};
+
+const statPointsLabel = (
+  points: NonNullable<FreeDraft["attacker"]["build"]["statPoints"]> | null,
+) =>
+  points
+    ? statKeys.map((key) => `${statLabels[key]} ${points[key]}`).join(" / ")
+    : "配分不明";
+
+const natureLabel = (id: string | null) =>
+  id === null
+    ? "性格不明"
+    : (natureChoices.find((entry) => entry.id === id)?.nameJa ?? "名称不明");
+
+const candidateStatsLabel = (
+  stats: PlanningReport["candidates"][number]["stats"],
+) =>
+  stats.status === "success"
+    ? statKeys
+        .map((key) => `${statLabels[key]}:${stats.stats[key]}`)
+        .join(" / ")
+    : validationReasonsLabel(stats.reasons);
+
 export function PlanningResults({
   report,
   input,
   name,
+  moveName = () => "名称不明",
+  rulesetName = () => "名称不明",
+  typeName = () => "名称不明",
+  catalog = emptyPresentationCatalog,
 }: {
   report: PlanningReport;
   input: PlanningInput;
   name: (id: string) => string;
+  moveName?: (id: string) => string;
+  rulesetName?: (id: string) => string;
+  typeName?: (id: string) => string;
+  catalog?: PresentationCatalog;
 }) {
   const [sort, setSort] = useState<"slot" | "damage" | "ko">("slot");
   const matrix = [...report.matrix].sort((a, b) => {
@@ -129,13 +199,15 @@ export function PlanningResults({
   const survive = input.goal === "survive";
   const koLabel = survive ? "自分の被撃破率" : "相手の撃破率";
   const survivalLabel = survive ? "自分の生存率" : "相手の生存率";
+  const detail = (line: string) => presentationDetail(line, catalog);
   return (
     <>
       <p role="alert">
         すべて実機未検証の仮想比較です。未対応の数値は表示せず、推定候補の除外や登録個体の変更には使いません。
       </p>
       <p>
-        版: {report.versions.dataVersion} / {report.versions.rulesetId} /{" "}
+        版: {report.versions.dataVersion} /{" "}
+        {rulesetName(report.versions.rulesetId)} /{" "}
         {report.versions.engineVersion}
       </p>
       <p>
@@ -154,7 +226,8 @@ export function PlanningResults({
       </p>
       <table>
         <caption>
-          自分の {input.axis} 配分0〜32（他の配分を固定、総量上限を検証）。
+          自分の {statLabels[input.axis]}{" "}
+          配分0〜32（他の配分を固定、総量上限を検証）。
           {survive ? "相手から自分への攻撃" : "自分から相手への攻撃"}
         </caption>
         <thead>
@@ -174,20 +247,14 @@ export function PlanningResults({
           {report.candidates.map((c) => (
             <tr key={c.points}>
               <th>{c.points}</th>
-              <td>
-                {c.stats.status === "success"
-                  ? Object.entries(c.stats.stats)
-                      .map(([s, value]) => `${s}:${value}`)
-                      .join(" / ")
-                  : c.stats.reasons.join(" / ")}
-              </td>
+              <td>{candidateStatsLabel(c.stats)}</td>
               <td>
                 {c.bulk ? `${c.bulk.physical} / ${c.bulk.special}` : "未対応"}
               </td>
               <td>
                 {c.speed.status === "success"
                   ? c.speed.speed
-                  : c.speed.reasons.join(" / ")}
+                  : validationReasonsLabel(c.speed.reasons)}
               </td>
               <td>{c.relations.map((r) => decisions[r]).join(" / ")}</td>
               <td>{decisions[c.decision]}</td>
@@ -196,7 +263,7 @@ export function PlanningResults({
                   <div key={foeLabel(i)}>
                     {foeLabel(i)}:{" "}
                     {r.status === "unsupported" ? (
-                      `未対応: ${r.reason}`
+                      `未対応: ${presentationReason(r.reason)}`
                     ) : (
                       <>
                         {r.min}〜{r.max} / {koLabel} {percent(r.ko)} /{" "}
@@ -209,7 +276,7 @@ export function PlanningResults({
                         />
                         <details>
                           <summary>警告・仮定</summary>
-                          {r.warnings.join(" / ")}
+                          {r.warnings.map(detail).join(" / ")}
                         </details>
                       </>
                     )}
@@ -235,7 +302,7 @@ export function PlanningResults({
             {r.index + 1}:{" "}
             {r.result.status === "success"
               ? r.result.speed
-              : `未対応: ${r.result.reasons.join(" / ")}`}
+              : `未対応: ${validationReasonsLabel(r.result.reasons)}`}
           </li>
         ))}
       </ol>
@@ -271,16 +338,16 @@ export function PlanningResults({
                 {name(input.allies[r.ally]?.build.speciesId ?? "")}
               </td>
               <td>{foeLabel(r.foe)}</td>
-              <td>{name(r.moveId)}</td>
+              <td>{moveName(r.moveId)}</td>
               <td>
                 {r.result.status === "unsupported" ? (
-                  `未対応: ${r.result.reason}`
+                  `未対応: ${presentationReason(r.result.reason)}`
                 ) : (
                   <>
                     {r.result.min}〜{r.result.max} / {percent(r.result.ko)}
                     <details>
                       <summary>警告・仮定</summary>
-                      {r.result.warnings.join(" / ")}
+                      {r.result.warnings.map(detail).join(" / ")}
                     </details>
                   </>
                 )}
@@ -290,11 +357,11 @@ export function PlanningResults({
         </tbody>
       </table>
       <h4>選出検討</h4>
-      <Coverage rows={report.coverage} />
+      <Coverage rows={report.coverage} typeName={typeName} />
       <p>
         選出候補: {input.selection.map((n) => n + 1).join(" / ") || "未選択"}
       </p>
-      <Coverage rows={report.selectedCoverage} />
+      <Coverage rows={report.selectedCoverage} typeName={typeName} />
       <p>
         合算は選択した各枠の「使用技」を1回ずつ、同じ相手の固定HPに独立に当てる仮定です。交代・行動可能性・途中の補正変化は評価しません。異なる相手へのダメージは合算しません。
       </p>
@@ -302,7 +369,7 @@ export function PlanningResults({
         <p key={foeLabel(i)}>
           {foeLabel(i)}:{" "}
           {r.status === "unsupported"
-            ? `合算未対応: ${r.reason}`
+            ? `合算未対応: ${presentationReason(r.reason)}`
             : `合算 ${r.min}〜${r.max} / 撃破率 ${percent(r.ko)}`}
         </p>
       ))}
@@ -314,7 +381,7 @@ export function PlanningSupport({
   master,
   draft,
 }: {
-  master: DamageMaster;
+  master: PlanningMaster;
   draft: FreeDraft;
 }) {
   const [allies, setAllies] = useState<PlanningSide[]>([]);
@@ -359,10 +426,30 @@ export function PlanningSupport({
   const [environmentSlot, setEnvironmentSlot] = useState(0);
   const environmentBuild =
     currentFoes[Math.min(environmentSlot, currentFoes.length - 1)]?.build;
+  const environmentSpeciesId =
+    environmentBuild?.speciesId ?? draft.defender.build.speciesId;
   const current = job?.config === config;
-  const name = (id: string) => {
-    const entry = [...master.species, ...master.moves].find((s) => s.id === id);
-    return entry && "nameJa" in entry ? String(entry.nameJa) : id;
+  const speciesName = (id: string) => catalogDisplayName(master.species, id);
+  const moveName = (id: string) => catalogDisplayName(master.moves, id);
+  const abilityName = (id: string) =>
+    catalogDisplayName(master.abilities ?? [], id);
+  const itemName = (id: string) => catalogDisplayName(master.items ?? [], id);
+  const typeName = (id: string) => catalogDisplayName(master.types, id);
+  const rulesetName = (id: string) => {
+    const index = master.rulesets.findIndex((rule) => rule.id === id);
+    const rule = master.rulesets[index];
+    return rule
+      ? rulesetDisplayName(
+          rule,
+          master.rulesets.length > 1 ? index + 1 : undefined,
+        )
+      : "名称不明";
+  };
+  const presentationCatalog: PresentationCatalog = {
+    abilities: master.abilities ?? [],
+    items: master.items ?? [],
+    moves: master.moves,
+    rulesets: master.rulesets,
   };
   return (
     <section aria-label="育成・構築支援">
@@ -392,8 +479,10 @@ export function PlanningSupport({
             <ol>
               {rows.map((s, i) => (
                 <li key={`${i}-${s.build.id}`}>
-                  {name(s.build.speciesId)} / {s.build.natureId} /{" "}
-                  {JSON.stringify(s.build.statPoints)} / 使用技 {name(s.moveId)}
+                  {speciesName(s.build.speciesId)} /{" "}
+                  {natureLabel(s.build.natureId)} /{" "}
+                  {statPointsLabel(s.build.statPoints)} / 使用技{" "}
+                  {s.moveId ? moveName(s.moveId) : "未指定"}
                   <button
                     type="button"
                     onClick={() => {
@@ -421,7 +510,9 @@ export function PlanningSupport({
           }
         >
           {statKeys.map((s) => (
-            <option key={s}>{s}</option>
+            <option key={s} value={s}>
+              {statLabels[s]}
+            </option>
           ))}
         </select>
       </label>
@@ -502,7 +593,7 @@ export function PlanningSupport({
         <legend>選出候補（最大3、確定した選出情報は変更しません）</legend>
         {currentAllies.map((s, i) => (
           <label key={`${i}-${s.build.id}`}>
-            自分{i + 1} {name(s.build.speciesId)}
+            自分{i + 1} {speciesName(s.build.speciesId)}
             <input
               type="checkbox"
               checked={settings.selection.includes(i)}
@@ -570,7 +661,11 @@ export function PlanningSupport({
         <PlanningResults
           report={message.report}
           input={job.input}
-          name={name}
+          name={speciesName}
+          moveName={moveName}
+          rulesetName={rulesetName}
+          typeName={typeName}
+          catalog={presentationCatalog}
         />
       )}
       <h4>仮想敵と最新環境の比較</h4>
@@ -582,7 +677,7 @@ export function PlanningSupport({
         >
           {currentFoes.map((s, i) => (
             <option key={`${i}-${s.build.id}`} value={i}>
-              {i + 1}: {name(s.build.speciesId)}
+              {i + 1}: {speciesName(s.build.speciesId)}
             </option>
           ))}
         </select>
@@ -592,22 +687,17 @@ export function PlanningSupport({
           const build = environmentBuild;
           if (!build) return "未指定";
           return [
-            build.moves.map(name).join("・"),
-            build.abilityId ? name(build.abilityId) : "特性不明",
-            build.itemId ? name(build.itemId) : "持ち物なし",
-            build.natureId ?? "性格不明",
-            build.statPoints
-              ? Object.entries(build.statPoints)
-                  .map(([key, value]) => `${key} ${value}`)
-                  .join(" / ")
-              : "配分不明",
+            build.moves.map(moveName).join("・"),
+            build.abilityId ? abilityName(build.abilityId) : "特性不明",
+            build.itemId ? itemName(build.itemId) : "持ち物なし",
+            natureLabel(build.natureId),
+            statPointsLabel(build.statPoints),
           ].join(" / ");
         })()}
       </p>
       <EnvironmentComparison
-        speciesId={
-          environmentBuild?.speciesId ?? draft.defender.build.speciesId
-        }
+        speciesId={environmentSpeciesId}
+        speciesName={speciesName(environmentSpeciesId)}
       />
     </section>
   );

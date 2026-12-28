@@ -28,12 +28,34 @@ import {
   summarizeCalculation,
   swapCalculation,
 } from "./freeCalculationModel";
+import {
+  catalogDisplayName,
+  correctionInputLabel,
+  distributionConditionLabel,
+  legalitySummary,
+  presentCalculationResult,
+  rankLabels,
+  rulesetDisplayName,
+  screenLabels,
+  statLabels,
+  statusLabels,
+  terrainLabel,
+  terrainLabels,
+  validationReasonsLabel,
+  weatherLabel,
+  weatherLabels,
+} from "./freeCalculationPresentation";
+import { knownHistoryCalculationDiagnostic } from "./historyCalculationModel";
 import { NatureChoice } from "./NatureChoice";
 import { PlanningSupport } from "./PlanningSupport";
 
-export type CatalogMaster = Omit<DamageMaster, "species" | "moves"> & {
+export type CatalogMaster = Omit<
+  DamageMaster,
+  "species" | "moves" | "rulesets"
+> & {
   species: (DamageMaster["species"][number] & NamedEntry)[];
   moves: (DamageMaster["moves"][number] & NamedEntry)[];
+  rulesets: (DamageMaster["rulesets"][number] & { nameJa?: string })[];
   abilities: NamedEntry[];
   items: NamedEntry[];
 };
@@ -43,6 +65,10 @@ const resultTitles = [
   "急所（命中時）",
   "命中・急所率を含む無条件分布",
 ];
+const missingNameProps = {
+  missingNameLabel: "名称不明",
+  unknownValueLabel: "名称不明",
+} as const;
 
 function initialBuild(master: DamageMaster): Build {
   const species = master.species[0];
@@ -89,6 +115,7 @@ function SideEditor({
     <fieldset>
       <legend>{label}</legend>
       <CatalogChoice
+        {...missingNameProps}
         label="種族・フォルム"
         entries={master.species}
         value={value.build.speciesId}
@@ -130,8 +157,14 @@ function SideEditor({
         onChange={(natureId) =>
           buildChange({ natureId: natureId as Build["natureId"] })
         }
+        {...missingNameProps}
       />
       <CatalogChoice
+        {...missingNameProps}
+        unknownValueLabel={catalogDisplayName(
+          master.abilities,
+          value.build.abilityId,
+        )}
         label="特性"
         empty="不明"
         entries={master.abilities.filter((row) =>
@@ -148,6 +181,8 @@ function SideEditor({
         }}
       />
       <CatalogChoice
+        {...missingNameProps}
+        unknownValueLabel={catalogDisplayName(master.items, value.build.itemId)}
         label="持ち物"
         entries={master.items.filter((row) => rule?.items.includes(row.id))}
         empty={itemEmpty}
@@ -163,7 +198,7 @@ function SideEditor({
       />
       {statKeys.map((key) => (
         <label key={key}>
-          {key} 配分
+          {statLabels[key]}配分
           <input
             type="number"
             min={0}
@@ -189,19 +224,24 @@ function SideEditor({
           />
         </label>
       ))}
-      <p>
-        合法性: {legality.status} {legality.reasons.join(" / ")}
-      </p>
+      <p>合法性: {legalitySummary(legality)}</p>
       {stats.status === "success" ? (
         <p>
           実数値（実機未検証）:{" "}
-          {statKeys.map((key) => `${key} ${stats.stats[key]}`).join(" / ")}
+          {statKeys
+            .map((key) => `${statLabels[key]} ${stats.stats[key]}`)
+            .join(" / ")}
         </p>
       ) : (
-        <p>実数値未対応: {stats.reasons.join(" / ")}</p>
+        <p>実数値未対応: {validationReasonsLabel(stats.reasons)}</p>
       )}
       {[0, 1, 2, 3].map((slot) => (
         <CatalogChoice
+          {...missingNameProps}
+          unknownValueLabel={catalogDisplayName(
+            master.moves,
+            value.build.moves[slot] ?? null,
+          )}
           key={slot}
           label={`技${slot + 1}`}
           entries={master.moves.filter((row) =>
@@ -232,9 +272,17 @@ function SideEditor({
           onChange={(event) => change({ ...value, moveId: event.target.value })}
         >
           <option value="">未指定</option>
+          {value.moveId &&
+            !value.build.moves.includes(
+              value.moveId as Build["moves"][number],
+            ) && (
+              <option value={value.moveId}>
+                {catalogDisplayName(master.moves, value.moveId)}
+              </option>
+            )}
           {value.build.moves.map((id, i) => (
             <option key={`${i}-${id}`} value={id}>
-              {master.moves.find((row) => row.id === id)?.nameJa ?? id}
+              {catalogDisplayName(master.moves, id)}
             </option>
           ))}
         </select>
@@ -286,9 +334,13 @@ function SideEditor({
             })
           }
         >
-          {["healthy", "brn", "par", "slp", "psn", "tox", "frz"].map((id) => (
-            <option key={id}>{id}</option>
-          ))}
+          {(["healthy", "brn", "par", "slp", "psn", "tox", "frz"] as const).map(
+            (id) => (
+              <option key={id} value={id}>
+                {statusLabels[id]}
+              </option>
+            ),
+          )}
           <option value="">不明</option>
         </select>
       </label>
@@ -296,7 +348,7 @@ function SideEditor({
         const rank = key as keyof CalculationSide["state"]["ranks"];
         return (
           <label key={rank}>
-            {rank} ランク
+            {rankLabels[rank]}ランク
             <input
               type="number"
               min={-6}
@@ -323,7 +375,7 @@ function SideEditor({
       })}
       {(["reflect", "lightScreen", "auroraVeil"] as const).map((key) => (
         <label key={key}>
-          {key}
+          {screenLabels[key]}
           <input
             type="checkbox"
             checked={value.screens[key] === true}
@@ -349,44 +401,45 @@ function Result({
   title: string;
   result: CalculationResult;
   draft: FreeDraft;
-  master: DamageMaster;
+  master: CatalogMaster;
 }) {
   const summary = summarizeCalculation(master, draft, result);
-  if (!summary || result.status === "unsupported")
+  const presented = presentCalculationResult(result, master);
+  if (!summary || presented.status === "unsupported")
     return (
       <section aria-label={title}>
         <h4>{title}</h4>
         <output>
           数値未対応:{" "}
-          {result.status === "unsupported"
-            ? result.reason
+          {presented.status === "unsupported"
+            ? presented.reason
             : "入力・版・HPを確認してください"}
         </output>
       </section>
     );
   const rates =
-    result.distribution.condition === "unconditional"
+    presented.distribution.condition === "unconditional"
       ? ordinaryMoveRates(master, calculationContext(draft, false, master))
       : null;
   return (
     <section aria-label={title}>
       <h4>{title}</h4>
-      {!result.verified && (
+      {!presented.verified && (
         <p role="alert">
           実機未検証の計算です。候補除外の根拠には使用しないでください。
         </p>
       )}
-      {result.status === "partial" && (
+      {presented.status === "partial" && (
         <p>
           {[
-            ...result.assumptions.filter(
+            ...presented.assumptions.filter(
               (line) => !line.startsWith("補正内訳（"),
             ),
-            ...result.warnings,
+            ...presented.warnings,
           ].join(" / ")}
         </p>
       )}
-      <CalculationCorrections result={result} />
+      <CalculationCorrections result={presented} />
       <p>
         ダメージ {summary.min}〜{summary.max}（最大HPの{" "}
         {summary.minPercent.toFixed(1)}〜{summary.maxPercent.toFixed(1)}%）
@@ -401,7 +454,7 @@ function Result({
         HP {summary.remainingHp} / {summary.maxHp}
       </p>
       <p>
-        分布条件: {result.distribution.condition}
+        分布条件: {distributionConditionLabel(presented.distribution.condition)}
         。同一条件の独立反復、回復・定数ダメージ・途中の状態変化なし。
       </p>
       <p>
@@ -441,7 +494,7 @@ function Result({
             </tr>
           </thead>
           <tbody>
-            {result.distribution.outcomes.map((row) => (
+            {presented.distribution.outcomes.map((row) => (
               <tr key={row.damage}>
                 <td>{row.damage}</td>
                 <td>{(100 * row.probability).toFixed(3)}%</td>
@@ -450,14 +503,7 @@ function Result({
           </tbody>
         </table>
       </details>
-      <p>
-        補正入力: 天候 {draft.weather ?? "不明"} / フィールド{" "}
-        {draft.terrain ?? "不明"} / 特性 {draft.attacker.state.abilityId} →{" "}
-        {draft.defender.state.abilityId} / 持ち物{" "}
-        {String(draft.attacker.state.itemId)} →{" "}
-        {String(draft.defender.state.itemId)} / 壁{" "}
-        {JSON.stringify(draft.defender.screens)}
-      </p>
+      <p>補正入力: {correctionInputLabel(draft, master)}</p>
     </section>
   );
 }
@@ -783,8 +829,16 @@ function Calculator({
             })
           }
         >
-          {master.rulesets.map((rule) => (
-            <option key={rule.id}>{rule.id}</option>
+          {!master.rulesets.some(
+            (rule) => rule.id === draft.versions.rulesetId,
+          ) && <option value={draft.versions.rulesetId}>名称不明</option>}
+          {master.rulesets.map((rule, index) => (
+            <option key={rule.id} value={rule.id}>
+              {rulesetDisplayName(
+                rule,
+                master.rulesets.length > 1 ? index + 1 : undefined,
+              )}
+            </option>
           ))}
         </select>
       </label>
@@ -828,9 +882,17 @@ function Calculator({
             change({ ...draft, weather: event.target.value || null })
           }
         >
-          {["none", "sun", "rain", "sandstorm", "snow"].map((id) => (
-            <option key={id}>{id}</option>
+          {(["none", "sun", "rain", "sandstorm", "snow"] as const).map((id) => (
+            <option key={id} value={id}>
+              {weatherLabels[id]}
+            </option>
           ))}
+          {draft.weather !== null &&
+            !Object.hasOwn(weatherLabels, draft.weather) && (
+              <option value={draft.weather}>
+                {weatherLabel(draft.weather)}
+              </option>
+            )}
           <option value="">不明</option>
         </select>
       </label>
@@ -842,15 +904,25 @@ function Calculator({
             change({ ...draft, terrain: event.target.value || null })
           }
         >
-          {[
-            "none",
-            "electricterrain",
-            "grassyterrain",
-            "psychicterrain",
-            "mistyterrain",
-          ].map((id) => (
-            <option key={id}>{id}</option>
+          {(
+            [
+              "none",
+              "electricterrain",
+              "grassyterrain",
+              "psychicterrain",
+              "mistyterrain",
+            ] as const
+          ).map((id) => (
+            <option key={id} value={id}>
+              {terrainLabels[id]}
+            </option>
           ))}
+          {draft.terrain !== null &&
+            !Object.hasOwn(terrainLabels, draft.terrain) && (
+              <option value={draft.terrain}>
+                {terrainLabel(draft.terrain)}
+              </option>
+            )}
           <option value="">不明</option>
         </select>
       </label>
@@ -862,7 +934,7 @@ function Calculator({
             ? "不明"
             : `${move.accuracy}%`}
         {draft.versions.engineVersion === "m02-v2" &&
-          "（最終命中・急所率を含む無条件分布はWorkerが判定）"}
+          "（最終命中・急所率を含む無条件分布は計算時に判定します）"}
       </p>
       <p>
         タイプ相性:{" "}
@@ -970,9 +1042,8 @@ export function FreeCalculation({
           } catch (reason) {
             if (active)
               setError(
-                reason instanceof Error
-                  ? reason.message
-                  : "履歴の計算入力を準備できません",
+                knownHistoryCalculationDiagnostic(reason) ??
+                  "履歴の計算入力を準備できません。データ版と入力内容を確認してください。",
               );
             return;
           }
