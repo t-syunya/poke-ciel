@@ -129,8 +129,11 @@ test("推定Workerの結果を観測と保存し再読込でき、期限一致�
   await view.getByRole("button", { name: "推定を取り消す" }).click();
   await expect(view.getByText(/候補数:/)).toHaveCount(0);
   await expect(view).toContainText("推定を取り消しました。");
+  // 取り消し前の結果ではなく、新しいWorkerの起動と計算完了を順に確認する。
+  const restarted = page.waitForEvent("worker");
   await view.getByRole("button", { name: "観測の推定を実行" }).click();
-  await expect(view.getByText(/候補数:/)).toBeVisible();
+  await restarted;
+  await expect(view.getByText(/候補数:/)).toBeVisible({ timeout: 10_000 });
   await view.getByRole("button", { name: "観測と推定結果を保存" }).click();
   await expect.poll(() => writes.length).toBe(1);
   const saved = writes[0]?.payload as typeof observation & {
