@@ -1661,7 +1661,7 @@ test("パーティのカタログ取得失敗では入力を保持し、再試�
   const local = view.locator("details");
   await expect(local).toContainText("ルール: 未選択");
   await local.locator("summary").click();
-  await expect(local.getByLabel("rulesetId", { exact: true })).toHaveValue("");
+  await expect(local.getByLabel("ルール", { exact: true })).toHaveValue("");
 });
 
 test("保存済みボックスの編集を端末保存し、リース競合の比較・再送・ログアウトを扱う", async ({
