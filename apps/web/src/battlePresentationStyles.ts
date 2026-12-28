@@ -22,7 +22,9 @@ export const workspaceStyles = `
 .battle-columns [aria-pressed="true"] { background: #d6ecff; border: 2px solid #006aab; }
 .battle-columns table { width: 100%; table-layout: fixed; overflow-wrap: anywhere; }
 .battle-columns th, .battle-columns td { padding: 4px; text-align: left; }
-.pokemon-frame { display: flex; align-items: center; gap: 8px; margin: 8px 0; overflow-wrap: anywhere; }
+.pokemon-frame { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; margin: 8px 0; overflow-wrap: anywhere; }
+.pokemon-frame > span:not(.pokemon-placeholder) { min-width: 0; max-width: 100%; }
+.pokemon-frame > .battle-hp, .pokemon-frame > p, .pokemon-frame > progress { flex: 0 1 100%; min-width: 0; max-width: 100%; }
 .pokemon-image { width: 64px; height: 64px; flex: 0 0 64px; object-fit: contain; }
 .pokemon-placeholder { display: grid; place-items: center; width: 64px; height: 64px; flex: 0 0 64px; background: #e0e8f0; border: 1px dashed #70869b; border-radius: 8px; font-size: 28px; }
 .pokemon-frame small { display: block; color: #405870; font-size: .75rem; }
@@ -30,8 +32,8 @@ export const workspaceStyles = `
 .battle-side { min-width: 0; border: 1px solid #b0c6db; border-radius: 10px; background: #fff; padding: 10px; }
 .battle-side h4 { margin: -10px -10px 10px; padding: 8px 10px; border-radius: 9px 9px 0 0; background: #dbeeff; }
 .battle-side-opponent h4 { background: #f5deeb; }
-.battle-hp { font-weight: 700; font-variant-numeric: tabular-nums; margin: 8px 0; }
-.battle-field progress { width: 100%; accent-color: #168454; }
+.battle-hp { min-width: 0; max-width: 100%; font-weight: 700; font-variant-numeric: tabular-nums; margin: 8px 0; overflow-wrap: anywhere; }
+.pokemon-frame progress { width: 100%; accent-color: #168454; }
 .battle-center > section[aria-label="対戦計算の比較"] { margin: 16px 0; border-top: 2px solid #a2bdd5; padding-top: 12px; }
 .battle-comparisons > section { min-width: 0; border: 1px solid #bdcddd; border-radius: 8px; background: #fff; padding: 8px; }
 .battle-columns .battle-state-heading, .battle-columns .battle-virtual-heading { margin: 20px 0 12px; border-top: 2px solid #a2bdd5; padding-top: 12px; }

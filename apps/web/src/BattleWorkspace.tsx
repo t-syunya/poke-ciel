@@ -613,6 +613,14 @@ export function BattleEditorView({
             <PokemonFrame
               form={member?.speciesId}
               name={pokemonName(species, member?.speciesId)}
+              hp={battle.latest?.pokemon.find(
+                (row) => row.pokemonId === member?.id,
+              )}
+              hpLabel={
+                member
+                  ? `${side === "own" ? "自分" : "相手"}の枠${slot + 1}の現在HP`
+                  : undefined
+              }
             />
             {side === "opponent" && (
               <CatalogChoice
