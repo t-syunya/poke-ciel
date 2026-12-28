@@ -884,11 +884,22 @@ export class SyncSession {
     const battles = new Map();
     const cursors = new Set();
     let cursor = null;
+    let restarted = false;
     do {
       signal?.throwIfAborted();
-      const page = await this.listCollection("battle", cursor, signal);
+      const page = await this.#listCollection(
+        "battle",
+        cursor,
+        signal,
+        !restarted,
+      );
       signal?.throwIfAborted();
       if (generation !== this.generation) throw new Error("session changed");
+      if (page.restarted) {
+        restarted = true;
+        battles.clear();
+        cursors.clear();
+      }
       for (const { resourceId, payload } of page.items) {
         if (battles.has(resourceId))
           throw new TypeError("duplicate history item");
@@ -900,7 +911,10 @@ export class SyncSession {
     } while (cursor !== null);
     return snapshot(searchHistory([...battles.values()], criteria));
   }
-  async listCollection(kind, cursor = null, signal) {
+  async listCollection(kind, cursor = null, signal, onRestart) {
+    return this.#listCollection(kind, cursor, signal, true, onRestart);
+  }
+  async #listCollection(kind, cursor, signal, allowRestart, onRestart) {
     if (!["individual", "box", "party", "battle"].includes(kind))
       throw new TypeError("invalid kind");
     if (
@@ -910,21 +924,44 @@ export class SyncSession {
       throw new TypeError("invalid cursor");
     if (!this.store || !this.owner) throw new Error("session unavailable");
     const generation = this.generation;
-    const query = new URLSearchParams({ kind });
-    if (cursor !== null) query.set("cursor", cursor);
-    const response = await this.request(`/api/resources?${query}`, {
-      ...(kind === "battle" && { headers: { "X-Expected-Owner": this.owner } }),
-      credentials: "same-origin",
-      cache: "no-store",
-      signal: signal
-        ? AbortSignal.any([this.abort.signal, signal])
-        : this.abort.signal,
-    });
+    const fetchPage = (pageCursor) => {
+      const query = new URLSearchParams({ kind });
+      if (pageCursor !== null) query.set("cursor", pageCursor);
+      return this.request(`/api/resources?${query}`, {
+        headers: { "X-Expected-Owner": this.owner },
+        credentials: "same-origin",
+        cache: "no-store",
+        signal: signal
+          ? AbortSignal.any([this.abort.signal, signal])
+          : this.abort.signal,
+      });
+    };
+    let requestCursor = cursor;
+    let restarted = false;
+    if (cursor !== null && !cursor.startsWith("v1.")) {
+      if (!allowRestart) throw new TypeError("repeated history restart");
+      requestCursor = null;
+      restarted = true;
+      onRestart?.();
+    }
+    let response = await fetchPage(requestCursor);
     if (generation !== this.generation) throw new Error("session changed");
     if ([401, 403].includes(response.status)) this.hide();
+    signal?.throwIfAborted();
+    if (response.status === 400 && requestCursor !== null) {
+      if (!allowRestart) throw new TypeError("repeated history restart");
+      requestCursor = null;
+      restarted = true;
+      onRestart?.();
+      response = await fetchPage(null);
+      if (generation !== this.generation) throw new Error("session changed");
+      if ([401, 403].includes(response.status)) this.hide();
+      signal?.throwIfAborted();
+    }
     if (!response.ok) throw new Error("collection unavailable");
     const page = await response.json();
     if (generation !== this.generation) throw new Error("session changed");
+    signal?.throwIfAborted();
     if (
       !Array.isArray(page.items) ||
       page.items.length > 50 ||
@@ -951,7 +988,11 @@ export class SyncSession {
       return { resourceId: payload.id, revision: payload.revision, payload };
     });
     // Discovery grants no editing capability: loadCollection rechecks revision.
-    return snapshot({ items, nextCursor: page.nextCursor });
+    return snapshot(
+      restarted
+        ? { items, nextCursor: page.nextCursor, restarted: true }
+        : { items, nextCursor: page.nextCursor },
+    );
   }
   async #loadDraft(resourceId, schema) {
     uuidSchema.parse(resourceId);

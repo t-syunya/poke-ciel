@@ -1,4 +1,5 @@
-import { createHash } from "node:crypto";
+import { Buffer } from "node:buffer";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { battleStartFingerprint } from "../../domain/src/battle-editor.ts";
 import {
   compatibleMutationSchema,
@@ -11,6 +12,67 @@ import {
 export const LEASE_MS = 60000;
 export const PAYLOAD_BYTES = 65536;
 export const TRASH_MS = 30 * 24 * 60 * 60 * 1000;
+const CURSOR_VERSION = "v1";
+// The API passes its auth secret; direct unit fixtures get an isolate-local key.
+let fallbackCursorSecret;
+const BASE64URL = /^[A-Za-z0-9_-]+$/;
+
+function decodeBase64Url(value) {
+  if (!BASE64URL.test(value)) throw new TypeError();
+  const bytes = Buffer.from(value, "base64url");
+  if (bytes.toString("base64url") !== value) throw new TypeError();
+  return bytes;
+}
+
+function cursorSignature(secret, owner, payload) {
+  return createHmac("sha256", secret)
+    .update(canonical([CURSOR_VERSION, owner, payload]))
+    .digest();
+}
+
+function encodeCursor(secret, owner, after, kind, trash) {
+  const payload = Buffer.from(
+    JSON.stringify({
+      after,
+      kind,
+      ...(trash ? { trash: true } : {}),
+    }),
+  ).toString("base64url");
+  const signature = cursorSignature(secret, owner, payload).toString(
+    "base64url",
+  );
+  return `${CURSOR_VERSION}.${payload}.${signature}`;
+}
+
+function decodeCursor(secret, owner, cursor, kind, trash) {
+  if (typeof cursor !== "string" || cursor.length > 2048) throw new TypeError();
+  const prefix = `${CURSOR_VERSION}.`;
+  if (!cursor.startsWith(prefix)) throw new TypeError();
+  const parts = cursor.slice(prefix.length).split(".");
+  if (parts.length !== 2) throw new TypeError();
+  const [encodedPayload, encodedSignature] = parts;
+  const payload = decodeBase64Url(encodedPayload);
+  const signature = decodeBase64Url(encodedSignature);
+  if (
+    signature.length !== 32 ||
+    !timingSafeEqual(signature, cursorSignature(secret, owner, encodedPayload))
+  )
+    throw new TypeError();
+  const payloadText = new TextDecoder("utf-8", { fatal: true }).decode(payload);
+  const decoded = JSON.parse(payloadText);
+  if (
+    !decoded ||
+    typeof decoded !== "object" ||
+    Array.isArray(decoded) ||
+    canonical(decoded) !== payloadText ||
+    Object.keys(decoded).sort().join(",") !==
+      (trash ? "after,kind,trash" : "after,kind") ||
+    decoded.kind !== kind ||
+    (trash && decoded.trash !== true)
+  )
+    throw new TypeError();
+  return uuidSchema.parse(decoded.after);
+}
 export function atRevision(payload, revision) {
   return payload.kind === "individual"
     ? { ...payload, revision, build: { ...payload.build, revision } }
@@ -96,9 +158,14 @@ export function canonical(value) {
   return JSON.stringify(value);
 }
 export class Resources {
-  constructor(db, now = Date.now) {
+  constructor(db, now = Date.now, cursorSecret) {
+    if (cursorSecret === undefined) {
+      fallbackCursorSecret ??= crypto.getRandomValues(new Uint8Array(32));
+      cursorSecret = fallbackCursorSecret;
+    }
     this.db = db;
     this.now = now;
+    this.cursorSecret = cursorSecret;
   }
   statement(sql, ...args) {
     return this.db.prepare(sql).bind(...args);
@@ -307,22 +374,7 @@ export class Resources {
     let after = "";
     if (cursor !== null) {
       try {
-        if (typeof cursor !== "string" || cursor.length > 2048)
-          throw new TypeError();
-        const decoded = JSON.parse(
-          new TextDecoder("utf-8", { fatal: true }).decode(
-            Uint8Array.from(atob(cursor), (c) => c.charCodeAt(0)),
-          ),
-        );
-        if (
-          decoded.owner !== owner ||
-          decoded.kind !== kind ||
-          Object.keys(decoded).sort().join(",") !==
-            (trash ? "after,kind,owner,trash" : "after,kind,owner") ||
-          (trash && decoded.trash !== true)
-        )
-          throw new TypeError();
-        after = uuidSchema.parse(decoded.after);
+        after = decodeCursor(this.cursorSecret, owner, cursor, kind, trash);
       } catch {
         throw new TypeError("invalid cursor");
       }
@@ -357,18 +409,7 @@ export class Resources {
       items,
       nextCursor:
         rows.length > 50
-          ? btoa(
-              String.fromCharCode(
-                ...new TextEncoder().encode(
-                  JSON.stringify({
-                    owner,
-                    kind,
-                    ...(trash ? { trash: true } : {}),
-                    after: rows[49].id,
-                  }),
-                ),
-              ),
-            )
+          ? encodeCursor(this.cursorSecret, owner, rows[49].id, kind, trash)
           : null,
     };
   }
