@@ -133,6 +133,35 @@ textarea:disabled {
   box-shadow: var(--ui-shadow);
   padding: 15px;
 }
+.collection-detail-dialog {
+  width: min(42rem, calc(100vw - 2rem));
+  max-height: calc(100dvh - 2rem);
+  overflow: auto;
+  border: 1px solid var(--ui-line);
+  border-radius: 13px;
+  background: var(--ui-card);
+  box-shadow: 0 12px 40px #15182640;
+  padding: 15px;
+  color: inherit;
+  font: inherit;
+}
+.collection-detail-dialog::backdrop {
+  background: #15182680;
+}
+.collection-detail-dialog > * {
+  min-width: 0;
+  max-width: 100%;
+}
+.collection-detail-dialog h3 {
+  margin-top: 0;
+}
+.collection-detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-top: 1rem;
+}
 .battle-preparation-guide {
   display: grid;
   min-width: 0;

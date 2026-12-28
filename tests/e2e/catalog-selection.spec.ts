@@ -142,21 +142,31 @@ test("通常の画面遷移で最新版を取得しIME・部分一致・キー�
     name: "個体・ボックス・パーティ管理",
     exact: true,
   });
-  await view.getByRole("button", { name: "新規作成", exact: true }).click();
+  const create = view.getByRole("button", {
+    name: "新規作成",
+    exact: true,
+  });
+  await create.click();
+  const dialog = view.getByRole("dialog", {
+    name: "個体の詳細入力",
+    exact: true,
+  });
   const query = view.getByLabel("種族・フォルムを検索", { exact: true });
   await expect(query).toBeVisible();
+  await expect(dialog).toBeHidden();
   await expect(view.getByText("検索データ版", { exact: true })).toHaveCount(0);
   await expect(view.getByLabel("検査データ版", { exact: true })).toHaveCount(0);
   await query.fill("ガブ");
   const candidate = view
-    .locator('button[role="option"]')
-    .filter({ hasText: "ガブリアス" });
+    .getByRole("listbox", {
+      name: "種族・フォルムの候補",
+      exact: true,
+    })
+    .getByRole("option", { name: "ガブリアス", exact: true });
   await expect(candidate).toBeVisible();
   await query.dispatchEvent("compositionstart");
   await query.press("Enter");
-  await expect(
-    view.getByRole("combobox", { name: "種族・フォルム", exact: true }),
-  ).toHaveCount(0);
+  await expect(dialog).toBeHidden();
   await expect(
     view.getByRole("spinbutton", { name: "hp 配分", exact: true }),
   ).toHaveCount(0);
@@ -166,35 +176,46 @@ test("通常の画面遷移で最新版を取得しIME・部分一致・キー�
   await query.press("ArrowDown");
   await query.press("ArrowUp");
   await query.press("Enter");
-  await expect(
-    view.getByRole("combobox", { name: "種族・フォルム", exact: true }),
-  ).toHaveValue("alpha");
-  await view
-    .getByRole("combobox", { name: "特性", exact: true })
-    .selectOption("pressure");
-  await view
-    .getByRole("combobox", { name: "種族・フォルム", exact: true })
-    .selectOption("");
-  await expect(
-    view.getByRole("combobox", { name: "種族・フォルム", exact: true }),
-  ).toHaveCount(0);
+  await expect(dialog).toBeVisible();
+  const species = dialog.getByRole("combobox", {
+    name: "種族・フォルム",
+    exact: true,
+  });
+  const ability = dialog.getByRole("combobox", {
+    name: "特性",
+    exact: true,
+  });
+  await expect(species).toHaveValue("alpha");
+  await ability.selectOption("pressure");
+  await species.selectOption("");
+  await expect(dialog).toBeHidden();
+  await expect(species).toHaveCount(0);
   await expect(query).toBeVisible();
   await query.fill("ガブ");
   await candidate.click();
+  await expect(dialog).toBeVisible();
+  await expect(species).toHaveValue("alpha");
+  await expect(ability).toHaveValue("pressure");
+  await dialog
+    .getByLabel("種族・フォルムを検索", { exact: true })
+    .fill("がぶり");
+  await dialog
+    .getByRole("listbox", {
+      name: "種族・フォルムの候補",
+      exact: true,
+    })
+    .getByRole("option", { name: "ガブリアス", exact: true })
+    .click();
   await expect(
-    view.getByRole("combobox", { name: "種族・フォルム", exact: true }),
-  ).toHaveValue("alpha");
-  await expect(
-    view.getByRole("combobox", { name: "特性", exact: true }),
-  ).toHaveValue("pressure");
-  await query.fill("がぶり");
-  await candidate.click();
-  await expect(
-    view.getByRole("spinbutton", { name: "HP 配分", exact: true }),
+    dialog.getByRole("spinbutton", { name: "HP 配分", exact: true }),
   ).toHaveValue("0");
-  await view
+  await dialog
     .getByRole("button", { name: "端末に保存して同期", exact: true })
     .click();
+  await expect(dialog).toBeHidden();
+  await expect(query).toBeVisible();
+  await expect(query).toBeFocused();
+  await expect(query).toHaveValue("");
   await expect.poll(() => saved?.build.speciesId).toBe("alpha");
   expect(saved?.build.statPoints).toEqual({
     hp: 0,

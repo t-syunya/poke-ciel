@@ -6,12 +6,21 @@ import { reviewCollection } from "./collectionReviewModel";
 export function CollectionReview({
   session,
   value,
+  rulesetId: controlledRulesetId,
+  onRulesetIdChange,
 }: {
   session: SyncSession;
   value: CollectionResource;
+  rulesetId?: string;
+  onRulesetIdChange?: (rulesetId: string) => void;
 }) {
   const dataVersion = "";
-  const [rulesetId, setRulesetId] = useState("");
+  const [localRulesetId, setLocalRulesetId] = useState("");
+  const rulesetId = controlledRulesetId ?? localRulesetId;
+  const setRulesetId = (next: string) => {
+    if (onRulesetIdChange) onRulesetIdChange(next);
+    else setLocalRulesetId(next);
+  };
   const [request, setRequest] = useState<{
     value: CollectionResource;
     dataVersion: string;

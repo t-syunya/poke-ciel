@@ -1,4 +1,11 @@
-import { Fragment, useEffect, useId, useRef, useState } from "react";
+import {
+  Fragment,
+  type ReactNode,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import {
   duplicateIndividual,
   moveIndividual,
@@ -582,6 +589,8 @@ export function CollectionManager({
   const [draft, setDraft] = useState<CollectionDraft | null>(null);
   const [creating, setCreating] = useState(false);
   const [speciesSearchFirst, setSpeciesSearchFirst] = useState(false);
+  const [detailOpen, setDetailOpen] = useState(false);
+  const [registrationRulesetId, setRegistrationRulesetId] = useState("");
   const [value, setValue] = useState<CollectionResource | null>(null);
   const [destinations, setDestinations] = useState<{
     item: CollectionDraft;
@@ -640,6 +649,8 @@ export function CollectionManager({
     speciesSearchFirst &&
     value?.kind === "individual" &&
     value.build.speciesId === "";
+  const individualDialogFlow =
+    creating && speciesSearchFirst && value?.kind === "individual";
   useEffect(
     () => () => {
       generation.current++;
@@ -684,6 +695,8 @@ export function CollectionManager({
             setDraft({ resourceId: payload.id, revision: 0, payload });
             setValue(payload);
             setCreating(true);
+            setDetailOpen(false);
+            setRegistrationRulesetId("");
             setError("");
             setSpeciesSearchFirst(kind === "individual");
             onEditing(true);
@@ -940,6 +953,7 @@ export function CollectionManager({
                     if (!active()) return;
                     setDraft(null);
                     setValue(null);
+                    setDetailOpen(false);
                     setSpeciesSearchFirst(false);
                     setItems([]);
                     setLocalItems([]);
@@ -960,6 +974,8 @@ export function CollectionManager({
                 setDraft(null);
                 setValue(null);
                 setCreating(false);
+                setDetailOpen(false);
+                setRegistrationRulesetId("");
                 setError("");
                 setSpeciesSearchFirst(false);
                 onEditing(false);
@@ -979,8 +995,80 @@ export function CollectionManager({
               session={session}
               value={value}
               change={setValue}
-              speciesSearchOnly={searchingSpecies}
+              speciesSearchOnly={searchingSpecies && !individualDialogFlow}
               speciesSearchFirst={speciesSearchFirst}
+              registrationDialog={
+                individualDialogFlow
+                  ? {
+                      open: detailOpen,
+                      disabled: busy,
+                      error,
+                      onOpenChange: (open) => {
+                        setDetailOpen(open);
+                        if (open) setMessage("");
+                        setError("");
+                      },
+                      onCancel: () => {
+                        if (busy) return;
+                        setDetailOpen(false);
+                        setError("");
+                      },
+                      content: (
+                        <>
+                          <CollectionReview
+                            session={session}
+                            value={value}
+                            rulesetId={registrationRulesetId}
+                            onRulesetIdChange={setRegistrationRulesetId}
+                          />
+                          <div className="collection-detail-actions">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDetailOpen(false);
+                                setError("");
+                              }}
+                            >
+                              取消
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void perform(async (active) => {
+                                  assertOwnStatPoints(value);
+                                  await session.createCollection(value);
+                                  if (!active()) return;
+                                  const next = newCollection(
+                                    "individual",
+                                    crypto.randomUUID(),
+                                  );
+                                  setDetailOpen(false);
+                                  setRegistrationRulesetId("");
+                                  setDraft({
+                                    resourceId: next.id,
+                                    revision: 0,
+                                    payload: next,
+                                  });
+                                  setValue(next);
+                                  setCreating(true);
+                                  setSpeciesSearchFirst(true);
+                                  setItems([]);
+                                  setLocalItems([]);
+                                  setCursor(null);
+                                  setMessage(
+                                    "端末に保存しました。クラウドへの反映は同期状態を確認してください。",
+                                  );
+                                })
+                              }
+                            >
+                              端末に保存して同期
+                            </button>
+                          </div>
+                        </>
+                      ),
+                    }
+                  : undefined
+              }
               copyMember={(slot) => {
                 if (value.kind !== "party") return;
                 void perform(async (active) => {
@@ -998,7 +1086,7 @@ export function CollectionManager({
                 });
               }}
             />
-            {!searchingSpecies && (
+            {!individualDialogFlow && !searchingSpecies && (
               <>
                 <CollectionReview session={session} value={value} />
                 <button
@@ -1012,6 +1100,8 @@ export function CollectionManager({
                       setDraft(null);
                       setValue(null);
                       setCreating(false);
+                      setDetailOpen(false);
+                      setRegistrationRulesetId("");
                       setSpeciesSearchFirst(false);
                       setItems([]);
                       setLocalItems([]);
@@ -1031,6 +1121,7 @@ export function CollectionManager({
         )}
       </fieldset>
       {error &&
+        !(individualDialogFlow && detailOpen) &&
         (kind === "box" ? (
           <output>{error}</output>
         ) : (
@@ -1048,6 +1139,7 @@ export function CollectionCatalogEditor({
   copyMember,
   speciesSearchOnly = false,
   speciesSearchFirst = false,
+  registrationDialog,
 }: {
   session: Pick<SyncSession, "loadCatalog">;
   value: CollectionResource;
@@ -1055,12 +1147,28 @@ export function CollectionCatalogEditor({
   copyMember?: ((slot: number) => void) | undefined;
   speciesSearchOnly?: boolean;
   speciesSearchFirst?: boolean;
+  registrationDialog?:
+    | {
+        open: boolean;
+        disabled: boolean;
+        error: string;
+        onOpenChange: (open: boolean) => void;
+        onCancel: () => void;
+        content: ReactNode;
+      }
+    | undefined;
 }) {
   const [retry, setRetry] = useState(0);
   const [catalog, setCatalog] = useState<CollectionCatalog>();
   const [message, setMessage] = useState("");
   const [failed, setFailed] = useState(false);
   const latest = useRef({ value, change });
+  const dialog = useRef<HTMLDialogElement>(null);
+  const dialogTitle = useRef<HTMLHeadingElement>(null);
+  const errorAlert = useRef<HTMLParagraphElement>(null);
+  const searchArea = useRef<HTMLDivElement>(null);
+  const dialogWasOpen = useRef(false);
+  const titleId = useId();
   latest.current = { value, change };
   const selectedVersion =
     value.kind === "party" && value.dataVersion !== "未選択"
@@ -1108,7 +1216,49 @@ export function CollectionCatalogEditor({
       active = false;
     };
   }, [session, selectedVersion, retry, value.kind]);
-  return (
+  useEffect(() => {
+    if (!registrationDialog?.open) return;
+    const current = dialog.current;
+    if (!current) return;
+    if (!current.open) {
+      current.showModal();
+      dialogTitle.current?.focus();
+    }
+    dialogWasOpen.current = true;
+    return () => {
+      if (current.open) current.close();
+    };
+  }, [registrationDialog?.open]);
+  useEffect(() => {
+    if (registrationDialog?.open || registrationDialog?.disabled) return;
+    if (!dialogWasOpen.current) return;
+    dialogWasOpen.current = false;
+    searchArea.current
+      ?.querySelector<HTMLInputElement>('input[role="combobox"]')
+      ?.focus();
+  }, [registrationDialog?.disabled, registrationDialog?.open]);
+  useEffect(() => {
+    if (registrationDialog?.error) errorAlert.current?.focus();
+  }, [registrationDialog?.error]);
+  const changeSearch = (next: CollectionResource) => {
+    change(next);
+    if (
+      registrationDialog &&
+      next.kind === "individual" &&
+      next.build.speciesId !== ""
+    )
+      registrationDialog.onOpenChange(true);
+  };
+  const changeDetail = (next: CollectionResource) => {
+    change(next);
+    if (
+      registrationDialog &&
+      next.kind === "individual" &&
+      next.build.speciesId === ""
+    )
+      registrationDialog.onOpenChange(false);
+  };
+  const status = (
     <>
       {value.kind !== "box" &&
         message &&
@@ -1118,6 +1268,59 @@ export function CollectionCatalogEditor({
           カタログ取得を再試行
         </button>
       )}
+    </>
+  );
+  if (registrationDialog)
+    return (
+      <>
+        {status}
+        <div ref={searchArea}>
+          <CollectionFields
+            key={value.id}
+            value={value}
+            change={changeSearch}
+            catalog={catalog}
+            copyMember={copyMember}
+            speciesSearchOnly
+            speciesSearchFirst={speciesSearchFirst}
+          />
+        </div>
+        {registrationDialog.open &&
+          value.kind === "individual" &&
+          value.build.speciesId !== "" && (
+            <dialog
+              ref={dialog}
+              className="collection-detail-dialog"
+              aria-labelledby={titleId}
+              closedby={registrationDialog.disabled ? "none" : "closerequest"}
+              onCancel={(event) => {
+                event.preventDefault();
+                registrationDialog.onCancel();
+              }}
+            >
+              <h3 id={titleId} ref={dialogTitle} tabIndex={-1}>
+                個体の詳細入力
+              </h3>
+              {registrationDialog.error && (
+                <p ref={errorAlert} role="alert" tabIndex={-1}>
+                  {registrationDialog.error}
+                </p>
+              )}
+              <CollectionFields
+                value={value}
+                change={changeDetail}
+                catalog={catalog}
+                copyMember={copyMember}
+                speciesSearchFirst={speciesSearchFirst}
+              />
+              {registrationDialog.content}
+            </dialog>
+          )}
+      </>
+    );
+  return (
+    <>
+      {status}
       <CollectionFields
         value={value}
         change={change}
