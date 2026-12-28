@@ -5,6 +5,14 @@ import type { NamedEntry } from "./CatalogChoice";
 
 import { type ImageUse, pokemonImage } from "./pokemonImages";
 
+export function pokemonName(species: NamedEntry[], speciesId?: string) {
+  return (
+    species.find((entry) => entry.id === speciesId)?.nameJa ??
+    speciesId ??
+    "未知のポケモン"
+  );
+}
+
 export function PokemonFrame({
   name,
   form,
@@ -21,6 +29,7 @@ export function PokemonFrame({
     <div className="pokemon-frame">
       {available ? (
         <img
+          key={src}
           className="pokemon-image"
           src={src}
           referrerPolicy="no-referrer"
@@ -67,12 +76,7 @@ export function BattlefieldPreview({
             <PokemonFrame
               form={member?.speciesId}
               use="artwork"
-              name={
-                species.find((entry) => entry.id === member?.speciesId)
-                  ?.nameJa ??
-                member?.speciesId ??
-                "未知のポケモン"
-              }
+              name={pokemonName(species, member?.speciesId)}
             />
             <p className="battle-hp">HP: {hp.label}</p>
             {hp.value !== null && hp.maximum ? (

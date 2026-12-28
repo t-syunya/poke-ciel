@@ -27,6 +27,7 @@ import {
 import type { SyncSession } from "../../../packages/sync/src/session.mjs";
 import build from "../../../tests/fixtures/domain/build-v1.json";
 import { BattleCalculation, type BattleCatalog } from "./BattleCalculation";
+import { BattlefieldPreview, PokemonFrame } from "./BattlePresentation";
 import {
   BattleEditorView,
   BattleStateFields,
@@ -67,11 +68,14 @@ vi.mock("react", async (original) => ({
 }));
 type Node = ReactElement<{
   children?: unknown;
+  className?: string;
   label?: string;
   onClick?: () => void;
   onChange?: (event: { target: { value: string } }) => void;
   value?: unknown;
   disabled?: boolean;
+  form?: string;
+  name?: string;
   editor?: BattleEditor;
   "aria-label"?: string;
   "aria-live"?: string;
@@ -151,13 +155,13 @@ function editor(tree: unknown) {
 }
 const id = (n: number) =>
   `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
-function initial() {
+function initial(speciesId = build.speciesId) {
   const individual = individualSchema.parse({
     schemaVersion: 1,
     revision: 0,
     id: build.id,
     kind: "individual",
-    build,
+    build: { ...build, speciesId },
     boxId: null,
     memo: "",
   });
@@ -189,7 +193,7 @@ function initial() {
         },
       ),
       0,
-      build.speciesId,
+      speciesId,
       id(23),
     ),
   );
@@ -428,6 +432,81 @@ it("配置と全画像枠を表示し、場のHPを数値とゲージで併記�
   expect(
     images.filter((img) => img.includes("/official-artwork/10009.png")),
   ).toHaveLength(2);
+});
+
+it("手持ちと対面は同じカタログ名を使い、対面切替で旧画像と旧名前を残さない", () => {
+  const editor = initial("rotomwash");
+  editor.battle = activateBattle(editor.battle);
+  editor.battle = setOpponent(
+    editor.battle,
+    1,
+    showdownIdSchema.parse("tatsugiristretchymega"),
+    id(24),
+  );
+  const [first, second] = editor.battle.opponent;
+  const latest = editor.battle.latest;
+  if (!first || !second || !latest) throw new Error("Missing opponent");
+  latest.activeSlots.opponent = [first.id];
+  const species = [
+    { id: "rotomwash", nameJa: "試験甲" },
+    { id: "tatsugiristretchymega", nameJa: "試験乙" },
+  ];
+  const renderFrame = (frame: Node | undefined) => {
+    if (!frame) throw new Error("Missing pokemon frame");
+    hooks.cursor = 0;
+    hooks.values = [];
+    return renderToStaticMarkup(frame);
+  };
+  const previewFrame = () => {
+    const preview = BattlefieldPreview({ battle: editor.battle, species });
+    const side = elements(preview).find(
+      (element) =>
+        element.props.className === "battle-side battle-side-opponent",
+    );
+    return elements(side).find((element) => element.type === PokemonFrame);
+  };
+
+  const view = BattleEditorView({ editor, change: () => {}, species });
+  const ownSection = elements(view).find(
+    (element) => element.props.className === "battle-own",
+  );
+  const knownSection = elements(view).find(
+    (element) => element.props.className === "battle-known",
+  );
+  const ownFrame = elements(ownSection).find(
+    (element) => element.type === PokemonFrame,
+  );
+  const knownFrame = elements(knownSection).find(
+    (element) =>
+      element.type === PokemonFrame && element.props.form === "rotomwash",
+  );
+  const firstPreview = previewFrame();
+  expect(ownFrame?.props.name).toBe("試験甲");
+  expect(knownFrame?.props.name).toBe("試験甲");
+  expect(firstPreview?.props).toMatchObject({
+    name: "試験甲",
+    form: "rotomwash",
+    use: "artwork",
+  });
+  expect(renderFrame(ownFrame)).toContain(
+    "/versions/generation-ix/champions/icons/10009.png",
+  );
+  expect(renderFrame(firstPreview)).toContain(
+    "/other/official-artwork/10009.png",
+  );
+
+  latest.activeSlots.opponent = [second.id];
+  const secondPreview = previewFrame();
+  expect(secondPreview?.props).toMatchObject({
+    name: "試験乙",
+    form: "tatsugiristretchymega",
+    use: "artwork",
+  });
+  const switched = renderFrame(secondPreview);
+  expect(switched).toContain("試験乙");
+  expect(switched).toContain("/other/official-artwork/10324.png");
+  expect(switched).not.toContain("試験甲");
+  expect(switched).not.toContain("/other/official-artwork/10009.png");
 });
 
 it("1051px以上は3列、651〜1050pxは2列、650px以下は1列へ折り返し、かつての1000px以下の並べ替えを行わない", () => {

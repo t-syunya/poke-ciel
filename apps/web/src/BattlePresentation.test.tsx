@@ -1,6 +1,63 @@
+import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { expect, it } from "vitest";
-import { OpponentMock, PokemonFrame } from "./BattlePresentation";
+import { expect, it, vi } from "vitest";
+import { OpponentMock, PokemonFrame, pokemonName } from "./BattlePresentation";
+
+vi.mock("react", async (original) => ({
+  ...(await original<typeof import("react")>()),
+  useState: () => [undefined, () => {}],
+}));
+
+const imageRoot =
+  "https://raw.githubusercontent.com/PokeAPI/sprites/d7b009d97244ac1454f6ef44ed808ad5b9f8edab/sprites/pokemon";
+
+it("既知の種族名はカタログ名、未登録はID、ID未指定は未知として解決する", () => {
+  const species = [
+    { id: "rotomwash", nameJa: "ウォッシュロトム" },
+    { id: "nameless" },
+  ];
+  expect(pokemonName(species, "rotomwash")).toBe("ウォッシュロトム");
+  expect(pokemonName(species, "missing")).toBe("missing");
+  expect(pokemonName(species, "nameless")).toBe("nameless");
+  expect(pokemonName(species, undefined)).toBe("未知のポケモン");
+});
+
+it("画像URLを用途別に返し、画像欠損時は名前と記号を表示する", () => {
+  const icon = renderToStaticMarkup(
+    <PokemonFrame name="ウォッシュロトム" form="rotomwash" />,
+  );
+  expect(icon).toContain(
+    `src="${imageRoot}/versions/generation-ix/champions/icons/10009.png"`,
+  );
+  const artwork = renderToStaticMarkup(
+    <PokemonFrame name="ウォッシュロトム" form="rotomwash" use="artwork" />,
+  );
+  expect(artwork).toContain(
+    `src="${imageRoot}/other/official-artwork/10009.png"`,
+  );
+  const missing = renderToStaticMarkup(
+    <PokemonFrame name="フシギダネ" form="bulbasaur" />,
+  );
+  expect(missing).toContain("フシギダネ");
+  expect(missing).toContain("◇");
+  expect(missing).toContain("画像未提供");
+  expect(missing).not.toContain("<img");
+});
+
+it("画像URLが変わると画像要素を差し替える", () => {
+  const frame = PokemonFrame({ name: "ウォッシュロトム", form: "rotomwash" });
+  const image = (frame.props.children as ReactElement[]).find(
+    (child) => child.type === "img",
+  ) as ReactElement<{ src: string }>;
+  const changed = PokemonFrame({ name: "ガブリアス", form: "garchomp" });
+  const changedImage = (changed.props.children as ReactElement[]).find(
+    (child) => child.type === "img",
+  ) as ReactElement<{ src: string }>;
+  expect(image.key).toBe(
+    `${imageRoot}/versions/generation-ix/champions/icons/10009.png`,
+  );
+  expect(changedImage.key).not.toBe(image.key);
+});
 
 it("フォルム未指定で外部画像を生成しない", () => {
   for (const name of [

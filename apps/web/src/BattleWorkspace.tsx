@@ -41,6 +41,7 @@ import {
   BattlefieldPreview,
   OpponentMock,
   PokemonFrame,
+  pokemonName,
 } from "./BattlePresentation";
 import {
   type BattleLocal,
@@ -538,12 +539,7 @@ export function BattleEditorView({
             <legend>枠{slot + 1}</legend>
             <PokemonFrame
               form={member?.speciesId}
-              name={
-                species.find((entry) => entry.id === member?.speciesId)
-                  ?.nameJa ??
-                member?.speciesId ??
-                "未知のポケモン"
-              }
+              name={pokemonName(species, member?.speciesId)}
             />
             {side === "opponent" && (
               <CatalogChoice
@@ -580,9 +576,7 @@ export function BattleEditorView({
                     })
                   }
                 >
-                  {species.find((s) => s.id === member.speciesId)?.nameJa ??
-                    member.speciesId}
-                  を場に出す
+                  {pokemonName(species, member.speciesId)}を場に出す
                 </button>
                 <label>
                   選出
