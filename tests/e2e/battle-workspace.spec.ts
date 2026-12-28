@@ -3,11 +3,13 @@ import { expect, test } from "@playwright/test";
 import {
   activateBattle,
   prepareBattle,
+  setOpponent,
 } from "../../packages/domain/src/battle";
 import { individualSchema, partySchema } from "../../packages/domain/src/index";
 import { encode } from "../../packages/master/src/catalog.mjs";
 import raw from "../fixtures/domain/build-v1.json";
 import catalog from "../fixtures/m04-catalog.json";
+import { mockOwner } from "./helpers/workspace";
 
 test("保存中も入力欄へ移動でき、直後のUndoと終了を順に実行する", async ({
   page,
@@ -300,12 +302,15 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
     engineVersion: "m02-v2",
     slots: [individual.id, null, null, null, null, null],
   });
+  let catalogDelay = 0;
   await page.route("**/api/me", (route) =>
     route.fulfill({ json: { id: "m05-preparation-e2e" } }),
   );
-  await page.route("**/api/catalog**", (route) =>
-    route.fulfill({ json: catalog }),
-  );
+  await page.route("**/api/catalog**", async (route) => {
+    if (catalogDelay)
+      await new Promise((resolve) => setTimeout(resolve, catalogDelay));
+    await route.fulfill({ json: catalog });
+  });
   await page.route("**/api/resources?*", (route) =>
     route.fulfill({
       json: {
@@ -343,6 +348,16 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
   );
   await page.goto("/");
   await page.setViewportSize({ width: 1440, height: 1000 });
+  const workspace = page.getByRole("region", {
+    name: "対戦ワークスペース",
+    exact: true,
+  });
+  const preparation = workspace.getByRole("region", {
+    name: "対戦準備の状態",
+    exact: true,
+  });
+  await expect(preparation).toHaveAttribute("data-step", "build-unselected");
+  await expect(preparation).toContainText("構築未選択");
   const navigation = page.getByRole("navigation", { name: "機能切り替え" });
   await navigation
     .getByRole("button", { name: "個体・パーティ管理", exact: true })
@@ -355,10 +370,6 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
     .getByRole("button", { name: "対戦ワークスペース", exact: true })
     .focus();
   await page.keyboard.press("Enter");
-  const workspace = page.getByRole("region", {
-    name: "対戦ワークスペース",
-    exact: true,
-  });
   await workspace
     .getByRole("button", { name: "構築一覧を更新", exact: true })
     .click();
@@ -366,6 +377,18 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
     .getByRole("combobox", { name: "保存済み構築", exact: true })
     .selectOption(party.id);
   await workspace.getByRole("button", { name: "開く", exact: true }).click();
+  await expect(preparation).toHaveAttribute("data-step", "opponent-empty");
+  await expect(preparation).toContainText("相手未入力");
+  const ownSelection = workspace
+    .getByRole("region", { name: "自分の6枠", exact: true })
+    .getByRole("combobox", { name: "選出", exact: true });
+  const ownOrder = workspace
+    .getByRole("region", { name: "自分の6枠", exact: true })
+    .getByRole("combobox", { name: "選出順", exact: true });
+  await ownSelection.selectOption("selected");
+  await expect(preparation).toHaveAttribute("data-step", "selection");
+  await ownSelection.selectOption("unknown");
+  await expect(preparation).toHaveAttribute("data-step", "opponent-empty");
   const opponent = workspace.getByRole("region", {
     name: "相手の6枠",
     exact: true,
@@ -375,12 +398,18 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
   await expect(
     opponent.getByRole("combobox", { name: "相手枠1", exact: true }).first(),
   ).toHaveValue("beta");
+  await expect(preparation).toHaveAttribute("data-step", "selection");
+  await expect(preparation).toContainText("選出途中");
   await expect(
     opponent.getByRole("combobox", { name: "選出", exact: true }).first(),
   ).toHaveValue("unknown");
   await expect(
     workspace.getByRole("heading", { name: "選出", exact: true }),
   ).toBeVisible();
+  await expect(workspace.locator(".battle-center")).toBeHidden();
+  await workspace.getByText("選出中の計算を表示", { exact: true }).click();
+  await expect(workspace.locator(".battle-center")).toBeVisible();
+  await workspace.getByText("選出中の計算を表示", { exact: true }).click();
   type Box = { x: number; y: number; width: number; height: number };
   const noOverlap = (first: Box, second: Box) => {
     const horizontal =
@@ -449,22 +478,75 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
   for (const width of [1440, 1050, 650, 390])
     await verifySelectionLayout(width);
   await page.setViewportSize({ width: 1440, height: 1000 });
-  const ownSelection = workspace
-    .getByRole("region", { name: "自分の6枠", exact: true })
-    .getByRole("combobox", { name: "選出", exact: true });
   await ownSelection.selectOption("selected");
-  await workspace
-    .getByRole("region", { name: "自分の6枠", exact: true })
-    .getByRole("combobox", { name: "選出順", exact: true })
-    .selectOption("1");
+  await ownOrder.selectOption("1");
   await page.screenshot({
     path: test.info().outputPath("task-29-selection.png"),
     fullPage: true,
   });
+  await navigation
+    .getByRole("button", { name: "自由計算", exact: true })
+    .click();
+  await expect(workspace).toBeHidden();
+  await navigation
+    .getByRole("button", { name: "対戦ワークスペース", exact: true })
+    .click();
+  await expect(preparation).toHaveAttribute("data-step", "selection");
+  await expect(preparation).toContainText("選出途中");
+  await expect(
+    opponent.getByRole("combobox", { name: "相手枠1", exact: true }).first(),
+  ).toHaveValue("beta");
+  await expect(ownSelection).toHaveValue("selected");
+  await expect(ownOrder).toHaveValue("1");
+  await expect(
+    workspace.getByRole("button", { name: "開く", exact: true }),
+  ).toBeEnabled();
+  await page.reload();
+  catalogDelay = 500;
+  await workspace
+    .getByRole("button", { name: "端末の保存対戦を表示", exact: true })
+    .click();
+  const savedBeforeStart = workspace.getByRole("combobox", {
+    name: "端末の保存対戦",
+    exact: true,
+  });
+  const battleIdBeforeStart = await savedBeforeStart
+    .locator("option")
+    .nth(1)
+    .getAttribute("value");
+  expect(battleIdBeforeStart).toBeTruthy();
+  await savedBeforeStart.selectOption(battleIdBeforeStart as string);
+  await workspace.getByRole("button", { name: "開く", exact: true }).click();
+  await expect(preparation).toHaveAttribute("data-step", "selection");
+  await expect(preparation).toContainText("選出途中");
+  await expect(
+    opponent.getByRole("combobox", { name: "相手枠1", exact: true }).first(),
+  ).toHaveValue("beta");
+  await expect(ownSelection).toHaveValue("selected");
+  await expect(ownOrder).toHaveValue("1");
+  const start = workspace.getByRole("button", {
+    name: "対戦開始",
+    exact: true,
+  });
+  await expect(start).toBeEnabled();
+  await start.focus();
+  await page.keyboard.press("Enter");
+  await expect(
+    workspace.getByRole("heading", { name: "対戦中", exact: true }),
+  ).toBeVisible();
+  await workspace.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect(preparation).toHaveAttribute("data-step", "selection");
+  await expect(
+    workspace.getByRole("heading", { name: "対戦中", exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    opponent.getByRole("combobox", { name: "相手枠1", exact: true }).first(),
+  ).toHaveValue("beta");
+  await expect(ownSelection).toHaveValue("selected");
+  await expect(ownOrder).toHaveValue("1");
   await workspace
     .getByRole("button", { name: "対戦開始", exact: true })
-    .focus();
-  await page.keyboard.press("Enter");
+    .click();
   await expect(
     workspace.getByRole("heading", { name: "対戦中", exact: true }),
   ).toBeVisible();
@@ -760,7 +842,7 @@ test("ゴミ箱の版を明示採用して同期を止め、端末の編集をUn
 test("消失した対戦を別IDへ復旧し、再読込しても元IDを再作成しない", async ({
   page,
 }) => {
-  const { battle } = fixture();
+  const battle = { ...fixture().battle, status: "preparing" as const };
   let missing = false;
   let originalWrites = 0;
   const created: (typeof battle)[] = [];
@@ -811,8 +893,10 @@ test("消失した対戦を別IDへ復旧し、再読込しても元IDを再作�
   });
   await workspace.getByLabel("保存対戦ID", { exact: true }).fill(battle.id);
   await workspace.getByRole("button", { name: "開く", exact: true }).click();
-  await workspace.getByLabel("最大HP", { exact: true }).fill("100");
-  await workspace.getByLabel("最大HP", { exact: true }).blur();
+  await workspace
+    .getByRole("region", { name: "自分の6枠", exact: true })
+    .getByRole("combobox", { name: "選出", exact: true })
+    .selectOption("selected");
   await expect(workspace).toContainText("クラウド同期を停止しました", {
     timeout: 20000,
   });
@@ -829,14 +913,18 @@ test("消失した対戦を別IDへ復旧し、再読込しても元IDを再作�
   await expect.poll(() => created.length, { timeout: 20000 }).toBe(1);
   const copy = created[0];
   expect(copy?.id).not.toBe(battle.id);
-  expect(copy?.latest?.pokemon[0]?.maxHp).toBe(100);
-  expect(copy?.own).toEqual(battle.own);
+  expect(copy?.own[0]?.selection).toMatchObject({ status: "selected" });
   const writes = originalWrites;
   await page.reload();
   await workspace.getByLabel("保存対戦ID", { exact: true }).fill(battle.id);
   await workspace.getByRole("button", { name: "開く", exact: true }).click();
   await expect(workspace).toContainText("この端末記録は読み取り専用");
-  await expect(workspace.getByLabel("最大HP", { exact: true })).toBeDisabled();
+  await expect(
+    workspace.getByRole("combobox", { name: "選出", exact: true }),
+  ).toBeDisabled();
+  await expect(
+    workspace.getByRole("region", { name: "対戦準備の状態", exact: true }),
+  ).toHaveCount(0);
   await page.waitForTimeout(6500);
   expect(originalWrites).toBe(writes);
   expect(created).toHaveLength(1);
@@ -879,6 +967,163 @@ function fixture(speciesId = raw.speciesId) {
   );
   return { battle: activateBattle(battle), individual };
 }
+
+test("手持ちと対面の画像を使い分け、対象切替と画像404で旧表示を残さない", async ({
+  page,
+}) => {
+  const { battle: prepared } = fixture("rotomwash");
+  const targetSpecies = [
+    { id: "rotomwash", nameJa: "試験甲" },
+    { id: "tatsugiristretchymega", nameJa: "試験乙" },
+    { id: "garchomp", nameJa: "試験丙" },
+  ] as const;
+  let battle = setOpponent(
+    prepared,
+    0,
+    targetSpecies[0].id,
+    crypto.randomUUID(),
+  );
+  battle = setOpponent(battle, 1, targetSpecies[1].id, crypto.randomUUID());
+  battle = setOpponent(battle, 2, targetSpecies[2].id, crypto.randomUUID());
+  const battleCatalog = structuredClone(catalog);
+  const seed = catalog.master.species[0];
+  const ruleset = battleCatalog.master.rulesets[0];
+  if (!seed || !ruleset) throw new Error("Missing catalog seed");
+  battleCatalog.dataVersion = "test";
+  battleCatalog.master.dataVersion = "test";
+  battleCatalog.master.species.push(
+    ...targetSpecies.map(({ id, nameJa }) => ({ ...seed, id, nameJa })),
+  );
+  battleCatalog.master.species.sort((first, second) =>
+    first.id < second.id ? -1 : first.id > second.id ? 1 : 0,
+  );
+  ruleset.species.push(...targetSpecies.map(({ id }) => id));
+  battleCatalog.sha256 = createHash("sha256")
+    .update(encode(battleCatalog.master))
+    .digest("hex");
+  const imageRoot =
+    "https://raw.githubusercontent.com/PokeAPI/sprites/d7b009d97244ac1454f6ef44ed808ad5b9f8edab/sprites/pokemon";
+  const pixel = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    "base64",
+  );
+  const missingImageUrl = `${imageRoot}/other/official-artwork/445.png`;
+  await page.route(
+    "https://raw.githubusercontent.com/PokeAPI/sprites/**",
+    (route) =>
+      route.fulfill(
+        route.request().url() === missingImageUrl
+          ? { status: 404 }
+          : { status: 200, contentType: "image/png", body: pixel },
+      ),
+  );
+  let cloud = structuredClone(battle);
+  await mockOwner(page, "m05-images-e2e");
+  await page.route("**/api/catalog**", (route) =>
+    route.fulfill({ json: battleCatalog }),
+  );
+  await page.route(`**/api/resources/${battle.id}`, (route) =>
+    route.fulfill({
+      json: { resourceId: cloud.id, revision: cloud.revision, payload: cloud },
+    }),
+  );
+  await page.route(`**/api/resources/${battle.id}/lease`, (route) =>
+    route.fulfill({
+      json: { token: "10000000-0000-4000-8000-000000000002" },
+    }),
+  );
+  await page.route("**/api/temporary/**", (route) =>
+    route.fulfill({ status: 404 }),
+  );
+  await page.route("**/api/sync", (route) => {
+    const input = route.request().postDataJSON();
+    cloud = { ...input.payload, revision: cloud.revision + 1 };
+    return route.fulfill({
+      json: { resourceId: cloud.id, revision: cloud.revision },
+    });
+  });
+  await page.goto("/");
+  const workspace = page.getByRole("region", {
+    name: "対戦ワークスペース",
+    exact: true,
+  });
+  await workspace.getByLabel("保存対戦ID", { exact: true }).fill(battle.id);
+  await workspace.getByRole("button", { name: "開く", exact: true }).click();
+  const ownIcon = workspace
+    .getByRole("region", { name: "自分の6枠", exact: true })
+    .locator(".pokemon-frame")
+    .first();
+  await expect(ownIcon.locator("img")).toHaveAttribute(
+    "src",
+    `${imageRoot}/versions/generation-ix/champions/icons/10009.png`,
+  );
+  const opponent = workspace.getByRole("region", {
+    name: "相手の6枠",
+    exact: true,
+  });
+  const field = workspace.getByRole("region", {
+    name: "実際の場",
+    exact: true,
+  });
+  const opponentField = field.locator(".battle-side-opponent");
+  const opponentImageLoaded = () =>
+    opponentField
+      .locator("img")
+      .evaluate(
+        (node) =>
+          node instanceof HTMLImageElement &&
+          node.complete &&
+          node.naturalWidth > 0,
+      );
+  await opponent
+    .getByRole("button", { name: "試験甲を場に出す", exact: true })
+    .click();
+  await opponentField.scrollIntoViewIfNeeded();
+  await expect(opponentField.locator("img")).toHaveAttribute(
+    "src",
+    `${imageRoot}/other/official-artwork/10009.png`,
+  );
+  await expect.poll(opponentImageLoaded).toBe(true);
+  await opponentField.screenshot({
+    path: test.info().outputPath("task-66-opponent-image.png"),
+  });
+  const previousImage = await opponentField.locator("img").elementHandle();
+  await opponent
+    .getByRole("button", { name: "試験乙を場に出す", exact: true })
+    .click();
+  await opponentField.scrollIntoViewIfNeeded();
+  await expect(opponentField.locator("img")).toHaveAttribute(
+    "src",
+    `${imageRoot}/other/official-artwork/10324.png`,
+  );
+  await expect(opponentField.locator('img[src$="/10009.png"]')).toHaveCount(0);
+  await expect(opponentField).not.toContainText("試験甲");
+  await expect(opponentField).toContainText("試験乙");
+  await expect
+    .poll(
+      async () => previousImage?.evaluate((node) => node.isConnected) ?? true,
+    )
+    .toBe(false);
+  await expect.poll(opponentImageLoaded).toBe(true);
+  await opponentField.screenshot({
+    path: test.info().outputPath("task-66-opponent-image-switched.png"),
+  });
+  const missingImageResponse = page.waitForResponse(
+    (response) => response.url() === missingImageUrl,
+  );
+  await opponent
+    .getByRole("button", { name: "試験丙を場に出す", exact: true })
+    .click();
+  await opponentField.scrollIntoViewIfNeeded();
+  expect((await missingImageResponse).status()).toBe(404);
+  await expect(opponentField.locator("img")).toHaveCount(0);
+  await expect(opponentField.locator(".pokemon-placeholder")).toBeVisible();
+  await expect(opponentField).toContainText("試験丙");
+  await expect(opponentField).toContainText("画像を表示できません");
+  await opponentField.screenshot({
+    path: test.info().outputPath("task-66-opponent-image-missing.png"),
+  });
+});
 
 test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・終了する", async ({
   page,
@@ -1290,7 +1535,7 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
 test("保存対戦の旧版取得失敗で最新版を要求せず、入力を保持して同じ版を再試行する", async ({
   page,
 }) => {
-  const { battle } = fixture("alpha");
+  const battle = { ...fixture("alpha").battle, status: "preparing" as const };
   const pinned = structuredClone(catalog);
   pinned.dataVersion = battle.versions.dataVersion;
   pinned.master.dataVersion = pinned.dataVersion;
@@ -1328,6 +1573,12 @@ test("保存対戦の旧版取得失敗で最新版を要求せず、入力を�
   await expect(workspace).toContainText(
     "記録された版のカタログを取得・検証できません",
   );
+  const preparation = workspace.getByRole("region", {
+    name: "対戦準備の状態",
+    exact: true,
+  });
+  await expect(preparation).toHaveCount(0);
+  await workspace.getByText("選出中の計算を表示", { exact: true }).click();
   const states = workspace.getByRole("region", {
     name: "実際と仮想の手動状態",
     exact: true,
@@ -1342,6 +1593,7 @@ test("保存対戦の旧版取得失敗で最新版を要求せず、入力を�
     .getByRole("button", { name: "記録版のカタログ取得を再試行", exact: true })
     .click();
   await expect(workspace).toContainText("記録された版のカタログを取得しました");
+  await expect(preparation).toHaveAttribute("data-step", "opponent-empty");
   await expect(states.getByLabel("正確HP", { exact: true })).toHaveValue("75");
   expect(requests.length).toBeGreaterThan(beforeRetry);
   expect(
