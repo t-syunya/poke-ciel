@@ -1607,7 +1607,16 @@ test("resource pagination binds cursors to both owner and filter", async (t) => 
     });
   const first = await f.resources.list("owner", "box");
   assert.equal(first.items.length, 50);
-  assert.ok(first.nextCursor);
+  assert.match(first.nextCursor, /^v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
+  const encodedPayload = first.nextCursor.split(".")[1];
+  const payload = JSON.parse(
+    Buffer.from(encodedPayload, "base64url").toString("utf8"),
+  );
+  assert.deepEqual(payload, {
+    after: first.items[49].resourceId,
+    kind: "box",
+  });
+  assert.equal(Object.hasOwn(payload, "owner"), false);
   const last = await f.resources.list("owner", "box", first.nextCursor);
   assert.equal(last.items.length, 1);
   assert.equal(last.nextCursor, null);
@@ -1623,6 +1632,91 @@ test("resource pagination binds cursors to both owner and filter", async (t) => 
     f.resources.list("owner", "party", first.nextCursor),
     TypeError,
   );
+  const tampered = first.nextCursor.split(".");
+  tampered[2] = `${tampered[2][0] === "A" ? "B" : "A"}${tampered[2].slice(1)}`;
+  await assert.rejects(f.resources.list("owner", "box", tampered.join(".")), {
+    name: "TypeError",
+    message: "invalid cursor",
+  });
+  const alphabet =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  const nonCanonical = first.nextCursor.split(".");
+  const signatureIndex = alphabet.indexOf(nonCanonical[2].at(-1));
+  nonCanonical[2] = `${nonCanonical[2].slice(0, -1)}${alphabet[signatureIndex + 1]}`;
+  await assert.rejects(
+    f.resources.list("owner", "box", nonCanonical.join(".")),
+    { name: "TypeError", message: "invalid cursor" },
+  );
+  const legacyCursor = Buffer.from(
+    JSON.stringify({
+      owner: "owner",
+      kind: "box",
+      after: first.items[49].resourceId,
+    }),
+  ).toString("base64");
+  await assert.rejects(f.resources.list("owner", "box", legacyCursor), {
+    name: "TypeError",
+    message: "invalid cursor",
+  });
+});
+
+test("resource cursors are signed with the configured API secret", async (t) => {
+  const f = fixture();
+  t.after(() => f.sqlite.close());
+  for (let n = 0; n < 51; n++)
+    await f.resources.create("owner", {
+      schemaVersion: 1,
+      revision: 0,
+      id: crypto.randomUUID(),
+      kind: "box",
+      name: `box ${n}`,
+    });
+  const auth = {
+    api: {
+      getSession: async () => ({ user: { id: "owner" } }),
+    },
+  };
+  const origin = "https://example.test";
+  const app = (secret) => createApi(f.db, { origin, secret }, auth);
+  const logs = [];
+  for (const method of ["log", "info", "warn", "error", "debug"])
+    t.mock.method(console, method, (...args) => logs.push(args));
+  const first = await app("a".repeat(32)).request(
+    `${origin}/api/resources?kind=box`,
+  );
+  assert.equal(first.status, 200);
+  const cursor = (await first.json()).nextCursor;
+  assert.ok(cursor);
+  const rejected = await app("b".repeat(32)).request(
+    `${origin}/api/resources?kind=box&cursor=${encodeURIComponent(cursor)}`,
+  );
+  assert.equal(rejected.status, 400);
+  const accepted = await app("a".repeat(32)).request(
+    `${origin}/api/resources?kind=box&cursor=${encodeURIComponent(cursor)}`,
+  );
+  assert.equal(accepted.status, 200);
+  assert.equal((await accepted.json()).items.length, 1);
+  f.sqlite
+    .prepare("UPDATE resources SET deleted_at=? WHERE owner_id='owner'")
+    .run(Date.now());
+  const api = app("a".repeat(32));
+  const trash = `${origin}/api/resources/trash?kind=box`;
+  const next = (await (await api.request(trash)).json()).nextCursor;
+  assert.ok(next);
+  assert.equal(
+    (await api.request(`${trash}&cursor=${encodeURIComponent(next)}`)).status,
+    200,
+  );
+  const legacy = Buffer.from(
+    JSON.stringify({ owner: "owner", kind: "box" }),
+  ).toString("base64");
+  for (const url of [trash, `${origin}/api/resources?kind=box`])
+    assert.equal(
+      (await api.request(`${url}&cursor=${encodeURIComponent(legacy)}`)).status,
+      400,
+    );
+  for (const value of ["owner", legacy, cursor, next])
+    assert.equal(JSON.stringify(logs).includes(value), false);
 });
 
 test("事前確認後に利用停止された場合はゴミ箱一覧の取得を403で拒否する", async (t) => {
@@ -1695,6 +1789,15 @@ test("trash listing is owner only, approved only and keeps active and trash curs
   const trash = await f.resources.list("owner", "box", null, true);
   assert.equal(trash.items.length, 50);
   assert.ok(trash.nextCursor);
+  const trashPayload = JSON.parse(
+    Buffer.from(trash.nextCursor.split(".")[1], "base64url").toString("utf8"),
+  );
+  assert.deepEqual(trashPayload, {
+    after: trash.items[49].resourceId,
+    kind: "box",
+    trash: true,
+  });
+  assert.equal(Object.hasOwn(trashPayload, "owner"), false);
   const last = await f.resources.list("owner", "box", trash.nextCursor, true);
   assert.equal(last.items.length, 1);
   assert.equal(last.nextCursor, null);
@@ -1713,6 +1816,10 @@ test("trash listing is owner only, approved only and keeps active and trash curs
   );
   await assert.rejects(
     f.resources.list("owner", "box", active.nextCursor, true),
+    TypeError,
+  );
+  await assert.rejects(
+    f.resources.list("owner", "party", trash.nextCursor, true),
     TypeError,
   );
   await assert.rejects(
@@ -2170,11 +2277,15 @@ test("battle discovery binds every page to the visible owner across delayed acco
     assert.equal(response.status, 403);
     assert.equal((await response.json()).items, undefined);
   }
+  const requested = [];
   const session = new SyncSession({
     temporaryPending: async () => 0,
     openTemporaryMaintenance: async () => ({ retireCached() {}, close() {} }),
     open: async () => ({ entries: async () => [], close() {} }),
-    request: (path, options) => app.request(origin + path, options),
+    request: (path, options) => {
+      requested.push(path);
+      return app.request(origin + path, options);
+    },
   });
   await session.tick();
   const first = await session.listCollection("battle");
@@ -2183,6 +2294,20 @@ test("battle discovery binds every page to the visible owner across delayed acco
   const last = await session.listCollection("battle", first.nextCursor);
   assert.equal(last.items.length, 1);
   assert.equal(last.nextCursor, null);
+  const pagePaths = requested.filter((path) =>
+    path.startsWith("/api/resources"),
+  );
+  assert.equal(pagePaths.length, 2);
+  assert.deepEqual(pagePaths, [
+    "/api/resources?kind=battle",
+    `/api/resources?kind=battle&cursor=${encodeURIComponent(first.nextCursor)}`,
+  ]);
+  assert.deepEqual(
+    JSON.parse(
+      Buffer.from(first.nextCursor.split(".")[1], "base64url").toString("utf8"),
+    ),
+    { after: first.items[49].resourceId, kind: "battle" },
+  );
   authenticated = "other";
   const legacy = await (await app.request(url)).json();
   assert.equal(legacy.items.length, 1);
@@ -2251,6 +2376,29 @@ test("collection HTTP routes enforce authentication, input, lease, CAS and resto
   assert.equal((await listed.json()).items[0].payload.name, "HTTP");
   assert.equal((await request("resources?kind=invalid")).status, 400);
   assert.equal((await request("resources?cursor=invalid")).status, 400);
+  const legacyCursor = Buffer.from(
+    JSON.stringify({
+      owner: "owner",
+      kind: "box",
+      after: box.id,
+    }),
+  ).toString("base64");
+  const legacyTrashCursor = Buffer.from(
+    JSON.stringify({
+      owner: "owner",
+      kind: "box",
+      trash: true,
+      after: box.id,
+    }),
+  ).toString("base64");
+  for (const path of [
+    `resources?kind=box&cursor=${encodeURIComponent(legacyCursor)}`,
+    `resources/trash?kind=box&cursor=${encodeURIComponent(legacyTrashCursor)}`,
+  ]) {
+    const response = await request(path);
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).code, "invalid_input");
+  }
   const lease = await (
     await request(`resources/${box.id}/lease`, { previousToken: null })
   ).json();

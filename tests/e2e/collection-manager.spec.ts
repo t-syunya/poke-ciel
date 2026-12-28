@@ -784,7 +784,7 @@ test("保存済みボックスの編集を端末保存し、リース競合の�
     return route.fulfill({
       json: url.searchParams.has("cursor")
         ? { items: [], nextCursor: null }
-        : { items: [item], nextCursor: "next+/=" },
+        : { items: [item], nextCursor: "v1.next+/=" },
     });
   });
   await page.route(`**/api/resources/${resource.id}`, (route) =>
@@ -1350,5 +1350,65 @@ for (const [label, width, height] of [
     await expect.poll(() => state.saved?.build.abilityId).toBe("pressure");
     await expect.poll(() => state.saved?.build.statPoints.hp).toBe(7);
     await expect.poll(() => state.saved?.memo).toBe(`${longMemo}A`);
+  });
+}
+
+for (const boxes of [false, true]) {
+  test(`${boxes ? "移動先" : "個体一覧"}の先頭再取得に失敗したら旧項目とページ送りを消す`, async ({
+    page,
+  }) => {
+    const item = savedIndividualDraft();
+    const box = {
+      kind: "box",
+      schemaVersion: 1,
+      revision: 0,
+      id: secondBox,
+      name: "移動先B",
+    };
+    const view = await openMoveList(page, {
+      owner: "m04-restart",
+      resource: item.payload,
+      box,
+      listItems: () => [item],
+      detailItem: () => item,
+      onSync: () => {
+        throw new Error("一覧取得中に保存しない");
+      },
+    });
+    const requests: (string | null)[] = [];
+    await page.route("**/api/resources?*", (route) => {
+      const query = new URL(route.request().url()).searchParams;
+      if (query.get("kind") !== (boxes ? "box" : "individual"))
+        return route.fallback();
+      requests.push(query.get("cursor"));
+      if (requests.length > 1)
+        return route.fulfill({
+          status: query.has("cursor") ? 400 : 503,
+          json: {},
+        });
+      return route.fulfill({
+        json: {
+          items: boxes
+            ? [{ resourceId: box.id, revision: 0, payload: box }]
+            : [item],
+          nextCursor: boxes ? "v1.rejected" : "legacy",
+        },
+      });
+    });
+    await view.getByRole("button", { name: "一覧を取得" }).click();
+    const choose = view.getByRole("button", { name: "ボックスを選ぶ" });
+    if (boxes) await choose.click();
+    const old = boxes ? view.getByRole("button", { name: /移動先B/ }) : choose;
+    const next = view.getByRole("button", {
+      name: boxes ? "次のボックスを表示" : "次のページ",
+    });
+    await expect(old).toBeVisible();
+    await next.click();
+    await expect(view.getByText(/操作できませんでした/)).toBeVisible();
+    expect(requests).toEqual(
+      boxes ? [null, "v1.rejected", null] : [null, null],
+    );
+    await expect(old).toHaveCount(0);
+    await expect(next).toHaveCount(0);
   });
 }
