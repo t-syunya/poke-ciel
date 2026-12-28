@@ -113,6 +113,15 @@ function field(tree: unknown, label: string) {
   if (!input) throw new Error(`Missing field: ${label}`);
   return input;
 }
+function openFieldset(tree: unknown) {
+  const result = elements(tree).find(
+    (e) =>
+      e.type === "fieldset" &&
+      elements(e).some((child) => child.props.children === "対戦を開く"),
+  );
+  if (!result) throw new Error("Missing open fieldset");
+  return result;
+}
 function text(input: unknown): string {
   if (Array.isArray(input)) return input.map(text).join("");
   if (typeof input === "string" || typeof input === "number")
@@ -348,6 +357,18 @@ it("保存した対戦の段階を表示し、明示開始で相手入力と選�
   let editor = initial();
   const opponent = editor.battle.opponent;
   const own = editor.battle.own;
+  const markup = () => {
+    hooks.cursor = 0;
+    return renderToStaticMarkup(
+      <BattleEditorView
+        editor={editor}
+        change={(next) => {
+          editor = next;
+        }}
+        species={[]}
+      />,
+    );
+  };
   function render() {
     hooks.cursor = 0;
     return BattleEditorView({
@@ -359,14 +380,19 @@ it("保存した対戦の段階を表示し、明示開始で相手入力と選�
     });
   }
   expect(render().props["data-phase"]).toBe("preparing");
+  expect(markup()).toContain("/ 選出中");
+  expect(markup()).not.toContain("/ preparing");
   button(render(), "対戦開始").props.onClick?.();
   expect(editor.battle.status).toBe("active");
   expect(editor.battle.opponent).toEqual(opponent);
   expect(editor.battle.own).toEqual(own);
   expect(editor.battle).toEqual(activateBattle(initial().battle));
   expect(render().props["data-phase"]).toBe("active");
+  expect(markup()).toContain("/ 対戦中");
+  expect(markup()).not.toContain("/ active");
   button(render(), "Undo").props.onClick?.();
   expect(render().props["data-phase"]).toBe("preparing");
+  expect(markup()).toContain("/ 選出中");
 });
 
 it("配置と全画像枠を表示し、場のHPを数値とゲージで併記する", () => {
@@ -778,6 +804,7 @@ it("端末の対戦一覧から構築IDなしで復元し、保存済み履歴�
       battle: {
         ...editor.battle,
         id: id(80),
+        status: "active" as const,
         startedAt: "2026-12-05T00:00:00.000Z",
       },
     },
@@ -812,6 +839,13 @@ it("端末の対戦一覧から構築IDなしで復元し、保存済み履歴�
     (e) => e.type === "option" && e.props.value,
   );
   expect(options.map((e) => e.props.value)).toEqual([saved.id, older.id]);
+  const optionHtml = options
+    .map((option) => renderToStaticMarkup(option))
+    .join("");
+  expect(optionHtml).toContain("/ 選出中 /");
+  expect(optionHtml).toContain("/ 対戦中 /");
+  expect(optionHtml).not.toContain("/ preparing /");
+  expect(optionHtml).not.toContain("/ active /");
   field(render(), "端末の保存対戦").props.onChange?.({
     target: { value: saved.id },
   });
@@ -835,6 +869,228 @@ it("端末の対戦一覧から構築IDなしで復元し、保存済み履歴�
   );
   expect(preparationGuide(render())).toBeUndefined();
   expect(editor).toEqual(initial());
+});
+
+it("終了済みの対戦状態も日本語で表示する", () => {
+  const editor = initial();
+  editor.battle = finishBattle(editor.battle, {
+    outcome: "win",
+    reason: "テスト終了",
+    tags: [],
+    memo: "",
+    finishedAt: "2026-12-06T01:00:00.000Z",
+  });
+  hooks.cursor = 0;
+  const html = renderToStaticMarkup(
+    <BattleEditorView editor={editor} change={() => {}} species={[]} />,
+  );
+  expect(html).toContain("/ 終了済み");
+  expect(html).not.toContain("/ finished");
+});
+
+it("未保存入力中は開く操作を無効にし、空IDと準備・復元の取得失敗を日本語で案内する", async () => {
+  const editor = initial();
+  const saved = { id: editor.battle.id, sequence: 3, editor };
+  const candidate = editBattle(
+    editor,
+    setSelection(editor.battle, "own", editor.battle.own[0]?.id ?? "", {
+      status: "selected",
+      order: 1,
+    }),
+  );
+  const load = vi.fn().mockResolvedValue(null);
+  const save = vi.fn();
+  const restoreCloudBattle = vi
+    .fn()
+    .mockRejectedValue(new Error("Restore failed"));
+  const session = {
+    owner: "owner",
+    generation: 1,
+    listLocalBattles: vi.fn().mockRejectedValue(new Error("Offline")),
+    restoreCloudBattle,
+  } as unknown as SyncSession;
+  const render = () => {
+    hooks.cursor = 0;
+    return BattleWorkspace({
+      session,
+      owner: "owner",
+      onEditing: vi.fn(),
+      onBattleState: vi.fn(),
+    });
+  };
+  render();
+  hooks.values[0] = { load, save };
+  hooks.values[1] = saved;
+  hooks.values[12] = candidate;
+  expect(openFieldset(render()).props.disabled).toBe(true);
+  hooks.values[12] = null;
+  expect(openFieldset(render()).props.disabled).toBe(false);
+  button(render(), "開く").props.onClick?.();
+  await Promise.resolve();
+  expect(
+    elements(render()).some(
+      (e) => e.props.children === "構築IDまたは保存対戦IDを入力してください。",
+    ),
+  ).toBe(true);
+  expect(load).not.toHaveBeenCalled();
+  expect(restoreCloudBattle).not.toHaveBeenCalled();
+  expect(save).not.toHaveBeenCalled();
+
+  field(render(), "構築ID（空欄なら保存対戦を復元）").props.onChange?.({
+    target: { value: editor.battle.partyId },
+  });
+  button(render(), "開く").props.onClick?.();
+  await vi.waitFor(() =>
+    expect(
+      elements(render()).some(
+        (e) =>
+          typeof e.props.children === "string" &&
+          e.props.children.includes("対戦を準備できませんでした"),
+      ),
+    ).toBe(true),
+  );
+  expect(load).not.toHaveBeenCalled();
+  expect(hooks.values[1]).toBe(saved);
+
+  field(render(), "構築ID（空欄なら保存対戦を復元）").props.onChange?.({
+    target: { value: "" },
+  });
+  field(render(), "保存対戦ID").props.onChange?.({
+    target: { value: editor.battle.id },
+  });
+  button(render(), "開く").props.onClick?.();
+  await vi.waitFor(() =>
+    expect(
+      elements(render()).some(
+        (e) =>
+          typeof e.props.children === "string" &&
+          e.props.children.includes("保存した対戦を復元できませんでした"),
+      ),
+    ).toBe(true),
+  );
+  expect(load).toHaveBeenCalledWith(editor.battle.id);
+  expect(restoreCloudBattle).toHaveBeenCalledWith(editor.battle.id);
+  expect(save).not.toHaveBeenCalled();
+  expect(hooks.values[1]).toBe(saved);
+  expect(hooks.values[12]).toBe(null);
+  const displayed = elements(render()).find(
+    (element) => element.type === BattleEditorView,
+  ) as ReactElement<{ editor: typeof editor }> | undefined;
+  expect(displayed?.props.editor).toBe(saved.editor);
+});
+
+it("別構築の準備後に端末読取が失敗しても表示中の対戦とカタログを保持する", async () => {
+  const editor = initial();
+  const saved = { id: editor.battle.id, sequence: 3, editor };
+  const pending = { ...initial().battle, id: id(91) };
+  const load = vi.fn().mockRejectedValue(new Error("Read failed"));
+  const species = [{ id: "keep", nameJa: "既存種族" }];
+  const facts = { moves: [], abilities: [], items: [] };
+  const master = { species } as unknown as BattleCatalog;
+  const session = {
+    owner: "owner",
+    generation: 1,
+    listLocalBattles: vi
+      .fn()
+      .mockResolvedValue([{ status: "pending", payload: pending }]),
+    confirmBattleStart: vi.fn().mockResolvedValue(undefined),
+    loadCatalog: vi.fn().mockResolvedValue({
+      dataVersion: pending.versions.dataVersion,
+      master: { species: [] },
+    }),
+  } as unknown as SyncSession;
+  const render = () => {
+    hooks.cursor = 0;
+    return BattleWorkspace({
+      session,
+      owner: "owner",
+      onEditing: vi.fn(),
+      onBattleState: vi.fn(),
+    });
+  };
+  render();
+  hooks.values[0] = { load, save: vi.fn() };
+  hooks.values[1] = saved;
+  hooks.values[7] = species;
+  hooks.values[8] = master;
+  hooks.values[9] = facts;
+  field(render(), "構築ID（空欄なら保存対戦を復元）").props.onChange?.({
+    target: { value: pending.partyId },
+  });
+  button(render(), "開く").props.onClick?.();
+  await vi.waitFor(() =>
+    expect(
+      elements(render()).some(
+        (e) =>
+          typeof e.props.children === "string" &&
+          e.props.children.includes("操作・保存に失敗しました"),
+      ),
+    ).toBe(true),
+  );
+  expect(load).toHaveBeenCalledWith(pending.id);
+  expect(hooks.values[1]).toBe(saved);
+  expect(hooks.values[7]).toBe(species);
+  expect(hooks.values[8]).toBe(master);
+  expect(hooks.values[9]).toBe(facts);
+  expect(hooks.values[12]).toBe(null);
+  const displayed = elements(render()).find(
+    (element) => element.type === BattleEditorView,
+  ) as ReactElement<{ editor: typeof editor }> | undefined;
+  expect(displayed?.props.editor).toBe(saved.editor);
+});
+
+it("クラウド取得後の端末保存競合では既存の保存・競合案内と表示を維持する", async () => {
+  const editor = initial();
+  const saved = { id: editor.battle.id, sequence: 3, editor };
+  const cloud = { ...initial().battle, id: id(91) };
+  const save = vi.fn().mockRejectedValue(new Error("Local battle conflict"));
+  const restoreCloudBattle = vi.fn().mockResolvedValue({
+    resourceId: cloud.id,
+    revision: 0,
+    payload: cloud,
+  });
+  const session = {
+    restoreCloudBattle,
+    loadCatalog: vi.fn(),
+  } as unknown as SyncSession;
+  const render = () => {
+    hooks.cursor = 0;
+    return BattleWorkspace({
+      session,
+      owner: "owner",
+      onEditing: vi.fn(),
+      onBattleState: vi.fn(),
+    });
+  };
+  render();
+  hooks.values[0] = { load: vi.fn().mockResolvedValue(null), save };
+  hooks.values[1] = saved;
+  field(render(), "保存対戦ID").props.onChange?.({
+    target: { value: cloud.id },
+  });
+  button(render(), "開く").props.onClick?.();
+  await vi.waitFor(() =>
+    expect(
+      elements(render()).some(
+        (e) =>
+          e.props.children ===
+          "操作・保存に失敗しました。未保存の入力は画面に保持しています。ID・合法性・接続・別タブとの競合を確認してください。",
+      ),
+    ).toBe(true),
+  );
+  expect(restoreCloudBattle).toHaveBeenCalledWith(cloud.id);
+  expect(save).toHaveBeenCalledWith(
+    cloud.id,
+    null,
+    expect.objectContaining({ battle: cloud }),
+  );
+  expect(session.loadCatalog).not.toHaveBeenCalled();
+  expect(hooks.values[1]).toBe(saved);
+  expect(hooks.values[12]).toBe(null);
+  const displayed = elements(render()).find(
+    (element) => element.type === BattleEditorView,
+  ) as ReactElement<{ editor: typeof editor }> | undefined;
+  expect(displayed?.props.editor).toBe(saved.editor);
 });
 
 it("開始要求の再試行で既存editorを復元し、新規保存のCASを実行しない", async () => {
@@ -884,13 +1140,22 @@ it("開始要求の再試行で既存editorを復元し、新規保存のCASを�
 it("開始保存失敗後の端末再試行でキャッシュを解除し、編集同期後も同じ構築を開始できる", async () => {
   const editor = initial();
   const next = { ...editor.battle, id: id(99) };
+  const previousEditor = createBattleEditor({
+    ...editor.battle,
+    id: id(98),
+  });
+  const previous = {
+    id: previousEditor.battle.id,
+    sequence: 3,
+    editor: previousEditor,
+  };
   let synced = false;
   const save = vi
     .fn()
     .mockRejectedValueOnce(new Error("Write failed"))
-    .mockImplementation(async (id, _sequence, editor) => ({
+    .mockImplementation(async (id, sequence, editor) => ({
       id,
-      sequence: 1,
+      sequence: (sequence ?? -1) + 1,
       editor,
     }));
   const session = {
@@ -919,6 +1184,7 @@ it("開始保存失敗後の端末再試行でキャッシュを解除し、編�
   };
   render();
   hooks.values[0] = { load: vi.fn().mockResolvedValue(null), save };
+  hooks.values[1] = previous;
   field(render(), "構築ID（空欄なら保存対戦を復元）").props.onChange?.({
     target: { value: editor.battle.partyId },
   });
@@ -926,9 +1192,26 @@ it("開始保存失敗後の端末再試行でキャッシュを解除し、編�
   await vi.waitFor(() =>
     expect(button(render(), "端末保存を再試行")).toBeDefined(),
   );
+  expect(
+    elements(render()).some(
+      (e) =>
+        typeof e.props.children === "string" &&
+        e.props.children.includes("操作・保存に失敗しました"),
+    ),
+  ).toBe(true);
+  expect(
+    elements(render()).some(
+      (e) =>
+        typeof e.props.children === "string" &&
+        e.props.children.includes("対戦を準備できませんでした"),
+    ),
+  ).toBe(false);
+  expect(save.mock.calls[0]?.slice(0, 2)).toEqual([editor.battle.id, null]);
+  expect(hooks.values[1]).toBeNull();
   const key = `poke-ciel-battle-start-v1:${JSON.stringify(["owner", editor.battle.partyId])}`;
   expect(localStorage.getItem(key)).not.toBeNull();
   button(render(), "端末保存を再試行").props.onClick?.();
+  expect(save.mock.calls[1]?.slice(0, 2)).toEqual([editor.battle.id, null]);
   await vi.waitFor(() =>
     expect(hooks.values[1]).toMatchObject({ id: editor.battle.id }),
   );

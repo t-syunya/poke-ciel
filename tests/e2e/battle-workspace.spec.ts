@@ -11,7 +11,7 @@ import raw from "../fixtures/domain/build-v1.json";
 import catalog from "../fixtures/m04-catalog.json";
 import { mockOwner } from "./helpers/workspace";
 
-test("保存中も入力欄へ移動でき、直後のUndoと終了を順に実行する", async ({
+test("保存中も入力欄へ移動でき、Undo・終了と復元失敗時のデータ保持を確認する", async ({
   page,
 }) => {
   const { battle } = fixture();
@@ -92,13 +92,53 @@ test("保存中も入力欄へ移動でき、直後のUndoと終了を順に実�
     workspace.getByRole("button", { name: "端末保存を再試行", exact: true }),
   ).toHaveCount(0);
   await hp.fill("50");
+  const reason = workspace.getByLabel("理由", { exact: true });
+  const memo = workspace.getByRole("textbox", { name: "メモ", exact: true });
+  await reason.fill("未保存の終了理由");
+  await memo.fill("未保存のメモ");
+  const failedId = crypto.randomUUID();
+  let failedReads = 0;
+  await page.route(`**/api/resources/${failedId}`, (route) => {
+    failedReads++;
+    return route.fulfill({ status: 404, json: {} });
+  });
+  const open = workspace.getByRole("button", { name: "開く", exact: true });
+  await expect(open).toBeEnabled();
+  await workspace.getByLabel("保存対戦ID", { exact: true }).fill(failedId);
+  await open.click();
+  await expect(
+    workspace.getByText(
+      "保存した対戦を復元できませんでした。保存対戦ID・接続状態を確認してください。保存済みのデータと未保存の入力は保持しています。",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await expect(reason).toHaveValue("未保存の終了理由");
+  await expect(memo).toHaveValue("未保存のメモ");
+  expect(failedReads).toBe(1);
   await workspace
     .getByRole("button", { name: "結果を保存して終了", exact: true })
     .click();
   await expect(workspace).toContainText("終了: unknown");
+  await expect(open).toBeEnabled();
+  await page.reload();
+  await workspace.getByLabel("保存対戦ID", { exact: true }).fill(battle.id);
+  await workspace.getByRole("button", { name: "開く", exact: true }).click();
+  await expect(workspace).toContainText("終了: unknown");
   await expect(
-    workspace.getByRole("button", { name: "開く", exact: true }),
-  ).toBeEnabled();
+    workspace.getByText(
+      "端末の保存内容を復元しました。記録された版のカタログを取得・検証できません。",
+    ),
+  ).toBeVisible();
+  await workspace.getByLabel("保存対戦ID", { exact: true }).fill(failedId);
+  await open.click();
+  await expect(
+    workspace.getByText(
+      "保存した対戦を復元できませんでした。保存対戦ID・接続状態を確認してください。保存済みのデータと未保存の入力は保持しています。",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await expect(workspace).toContainText("終了: unknown");
+  expect(failedReads).toBe(2);
   await page.reload();
   await workspace.getByLabel("保存対戦ID", { exact: true }).fill(battle.id);
   await workspace.getByRole("button", { name: "開く", exact: true }).click();
@@ -370,6 +410,22 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
     .getByRole("button", { name: "対戦ワークスペース", exact: true })
     .focus();
   await page.keyboard.press("Enter");
+  const openingRequests: string[] = [];
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (path.startsWith("/api/resources") || path === "/api/sync")
+      openingRequests.push(`${request.method()} ${path}`);
+  });
+  await workspace.getByRole("button", { name: "開く", exact: true }).click();
+  await expect(
+    workspace.getByText("構築IDまたは保存対戦IDを入力してください。", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  expect(openingRequests).toEqual([]);
+  await expect(
+    workspace.getByRole("region", { name: "対戦編集", exact: true }),
+  ).toHaveCount(0);
   await workspace
     .getByRole("button", { name: "構築一覧を更新", exact: true })
     .click();
@@ -406,6 +462,13 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
   await expect(
     workspace.getByRole("heading", { name: "選出", exact: true }),
   ).toBeVisible();
+  const editor = workspace.getByRole("region", {
+    name: "対戦編集",
+    exact: true,
+  });
+  const phaseSummary = editor.locator("p").filter({ hasText: /^対戦ID:/ });
+  await expect(editor).toHaveAttribute("data-phase", "preparing");
+  await expect(phaseSummary).toHaveText(/^対戦ID: .+ \/ 選出中$/);
   await expect(workspace.locator(".battle-center")).toBeHidden();
   await workspace.getByText("選出中の計算を表示", { exact: true }).click();
   await expect(workspace.locator(".battle-center")).toBeVisible();
@@ -550,6 +613,39 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
   await expect(
     workspace.getByRole("heading", { name: "対戦中", exact: true }),
   ).toBeVisible();
+  await expect(editor).toHaveAttribute("data-phase", "active");
+  await expect(phaseSummary).toHaveText(/^対戦ID: .+ \/ 対戦中$/);
+  const reason = workspace.getByLabel("理由", { exact: true });
+  const memo = workspace.getByRole("textbox", { name: "メモ", exact: true });
+  await reason.fill("未保存の終了理由");
+  await memo.fill("未保存のメモ");
+  const open = workspace.getByRole("button", { name: "開く", exact: true });
+  await expect(open).toBeEnabled();
+  const phaseText = await phaseSummary.textContent();
+  const currentBattleId = phaseText?.match(/^対戦ID: (\S+) \/ 対戦中$/)?.[1];
+  if (!currentBattleId) throw new Error("Current battle id missing");
+  await page.evaluate((keepId) => {
+    const get = IDBObjectStore.prototype.get;
+    IDBObjectStore.prototype.get = function (key) {
+      if (this.name === "editors" && key !== keepId)
+        throw new DOMException("Read failed", "UnknownError");
+      return get.call(this, key);
+    };
+  }, currentBattleId);
+  await workspace
+    .getByLabel("保存対戦ID", { exact: true })
+    .fill(crypto.randomUUID());
+  await open.click();
+  await expect(
+    workspace.getByText(
+      "操作・保存に失敗しました。未保存の入力は画面に保持しています。ID・合法性・接続・別タブとの競合を確認してください。",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await expect(reason).toHaveValue("未保存の終了理由");
+  await expect(memo).toHaveValue("未保存のメモ");
+  await expect(editor).toHaveAttribute("data-phase", "active");
+  await expect(phaseSummary).toHaveText(phaseText ?? "");
   await navigation
     .getByRole("button", { name: "自由計算", exact: true })
     .click();
@@ -649,6 +745,8 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
   expect(battleId).toBeTruthy();
   await saved.selectOption(battleId as string);
   await workspace.getByRole("button", { name: "開く", exact: true }).click();
+  await expect(editor).toHaveAttribute("data-phase", "active");
+  await expect(phaseSummary).toHaveText(/^対戦ID: .+ \/ 対戦中$/);
   await expect(
     opponent.getByRole("combobox", { name: "相手枠1", exact: true }).first(),
   ).toHaveValue("beta");

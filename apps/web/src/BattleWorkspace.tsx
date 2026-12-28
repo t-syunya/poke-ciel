@@ -56,6 +56,12 @@ import {
 } from "./battleSync";
 import { CatalogChoice, type NamedEntry } from "./CatalogChoice";
 
+const battleStatusLabels: Record<Battle["status"], string> = {
+  preparing: "選出中",
+  active: "対戦中",
+  finished: "終了済み",
+};
+
 function StateInput({
   value,
   onChange,
@@ -768,7 +774,7 @@ export function BattleEditorView({
         </>
       )}
       <p>
-        対戦ID: {battle.id} / {battle.status}
+        対戦ID: {battle.id} / {battleStatusLabels[battle.status]}
       </p>
       {error && <p role="alert">{error}</p>}
       {battle.status === "finished" ? (
@@ -1107,7 +1113,10 @@ export function BattleWorkspace({
       clearInterval(timer);
     };
   }, [saved, session, db]);
-  async function perform(action: (active: () => boolean) => Promise<void>) {
+  async function perform(
+    action: (active: () => boolean) => Promise<void>,
+    failureMessage = "操作・保存に失敗しました。未保存の入力は画面に保持しています。ID・合法性・接続・別タブとの競合を確認してください。",
+  ) {
     if (locked.current || !db) return;
     locked.current = true;
     setBusy(true);
@@ -1116,10 +1125,7 @@ export function BattleWorkspace({
     try {
       await action(active);
     } catch {
-      if (active())
-        setMessage(
-          "操作・保存に失敗しました。未保存の入力は画面に保持しています。ID・合法性・接続・別タブとの競合を確認してください。",
-        );
+      if (active()) setMessage(failureMessage);
     } finally {
       if (active()) {
         locked.current = false;
@@ -1208,6 +1214,9 @@ export function BattleWorkspace({
     saved && review
       ? battleConflictActions(saved.editor, review.comparison)
       : null;
+  const openFailureMessage = partyId
+    ? "対戦を準備できませんでした。構築ID・構築内容・接続状態を確認してください。未保存の入力は保持しています。"
+    : "保存した対戦を復元できませんでした。保存対戦ID・接続状態を確認してください。保存済みのデータと未保存の入力は保持しています。";
   const manualDisabled =
     (!savingEdits && (busy || candidate !== null)) || !!saved?.recoveredAs;
   const cloudConflictReview = battleConflictComparisonIsCurrentForSaved(
@@ -1443,7 +1452,8 @@ export function BattleWorkspace({
               )}
               {localBattles.map(({ id, editor }) => (
                 <option key={id} value={id}>
-                  {editor.battle.startedAt} / {editor.battle.status} / {id}
+                  {editor.battle.startedAt} /{" "}
+                  {battleStatusLabels[editor.battle.status]} / {id}
                 </option>
               ))}
             </select>
@@ -1544,22 +1554,32 @@ export function BattleWorkspace({
           type="button"
           onClick={() =>
             void perform(async (active) => {
+              if (!partyId && !battleId) {
+                if (active())
+                  setMessage("構築IDまたは保存対戦IDを入力してください。");
+                return;
+              }
               if (partyId) {
-                const prepared = await prepareSessionBattle(session, partyId, {
-                  id: crypto.randomUUID(),
-                  startedAt: new Date().toISOString(),
-                  nextPokemonId: () => crypto.randomUUID(),
-                });
+                let prepared: Awaited<ReturnType<typeof prepareSessionBattle>>;
+                try {
+                  prepared = await prepareSessionBattle(session, partyId, {
+                    id: crypto.randomUUID(),
+                    startedAt: new Date().toISOString(),
+                    nextPokemonId: () => crypto.randomUUID(),
+                  });
+                } catch {
+                  if (active()) setMessage(openFailureMessage);
+                  return;
+                }
+                if (!active()) return;
+                const existing = await db?.load(prepared.battle.id);
                 if (!active()) return;
                 setSpecies(
                   (prepared.catalog.master as { species: NamedEntry[] })
                     .species,
                 );
-                setSaved(null);
                 setFacts(prepared.catalog.master as NonNullable<typeof facts>);
                 setMaster(prepared.catalog.master as BattleCatalog);
-                const existing = await db?.load(prepared.battle.id);
-                if (!active()) return;
                 pendingStart.current = {
                   id: prepared.battle.id,
                   complete: prepared.complete,
@@ -1568,12 +1588,22 @@ export function BattleWorkspace({
                   prepared.complete();
                   pendingStart.current = null;
                   setSaved(existing);
-                } else
+                } else {
+                  setSaved(null);
                   await save(createBattleEditor(prepared.battle), active, null);
+                }
               } else {
                 let row = await db?.load(battleId);
                 if (!row) {
-                  const cloud = await session.restoreCloudBattle(battleId);
+                  let cloud: Awaited<
+                    ReturnType<typeof session.restoreCloudBattle>
+                  >;
+                  try {
+                    cloud = await session.restoreCloudBattle(battleId);
+                  } catch {
+                    if (active()) setMessage(openFailureMessage);
+                    return;
+                  }
                   if (!active()) return;
                   row = await db?.save(
                     battleId,
