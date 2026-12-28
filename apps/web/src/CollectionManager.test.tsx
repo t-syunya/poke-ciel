@@ -34,6 +34,33 @@ const catalog: CollectionCatalog = {
   rulesets: [{ id: "synthetic", nameJa: "試験ルール" }],
 };
 
+const moveCatalog: CollectionCatalog = {
+  species: [
+    { id: "alpha", nameJa: "試験甲", learnset: ["outsidemove", "tackle"] },
+    { id: "beta", nameJa: "試験乙", learnset: ["outsidemove", "bodyslam"] },
+    { id: "empty", nameJa: "習得技空", learnset: [] },
+    { id: "missing", nameJa: "習得技欠損" },
+    { id: "outside", nameJa: "候補外技", learnset: ["absentmove"] },
+  ],
+  abilities: [{ id: "pressure", nameJa: "試験特性" }],
+  items: [],
+  moves: [
+    { id: "tackle", nameJa: "試験技一" },
+    { id: "bodyslam", nameJa: "試験技二" },
+    { id: "outsidemove", nameJa: "試験外技" },
+  ],
+  rulesets: [
+    { id: "actual", nameJa: "対象ルール", species: ["alpha", "beta"] },
+    { id: "beta-only", nameJa: "乙限定ルール", species: ["beta"] },
+    { id: "no-species", nameJa: "対象なしルール" },
+    {
+      id: "all",
+      nameJa: "全対象ルール",
+      species: ["alpha", "beta", "empty", "missing", "outside"],
+    },
+  ],
+};
+
 type FieldElement = ReactElement<{
   children?: unknown;
   label?: string;
@@ -77,6 +104,50 @@ function speciesChange(
   if (!changed || changed.kind !== "individual")
     throw new Error("Species change not emitted");
   return changed;
+}
+
+function fieldsView({
+  catalog,
+  rulesetId,
+  speciesId = "alpha",
+  moves = [],
+}: {
+  catalog: CollectionCatalog;
+  rulesetId?: string | undefined;
+  speciesId?: string;
+  moves?: string[];
+}) {
+  const value = collectionResourceSchema.parse({
+    schemaVersion: 1,
+    revision: 0,
+    id: build.id,
+    kind: "individual",
+    build: { ...build, speciesId, moves },
+    memo: "",
+    boxId: null,
+  });
+  if (value.kind !== "individual") throw new Error("individual required");
+  let tree: unknown;
+  function Fields() {
+    const rendered = CollectionFields({
+      value,
+      catalog,
+      change: () => {},
+      ...(rulesetId === undefined ? {} : { rulesetId }),
+    });
+    tree = rendered;
+    return rendered;
+  }
+  const html = renderToStaticMarkup(createElement(Fields));
+  const moveEntries = (slot = 1) => {
+    const choice = descendants(tree).find(
+      (element) =>
+        element.type === CatalogChoice && element.props.label === `技${slot}`,
+    );
+    if (!choice) throw new Error(`技${slot} choice not rendered`);
+    return choice.props.entries?.map(({ id }) => id);
+  };
+  return { html, value, moveEntries };
 }
 
 it("パーティの選択枠だけを独立した個体へ差し替え、端末保存完了前には参照を変更しない", async () => {
@@ -564,6 +635,98 @@ it("種族の特性を先頭に並べ、特性・持ち物・技の全候補を�
     }),
   );
   expect(emptyAbilities).toContain("特性候補はありません。");
+});
+
+it("未指定ルールでは技候補を全件表示し、指定ルールでは習得技をカタログ順に絞る", () => {
+  for (const rulesetId of [undefined, "", "未選択"]) {
+    const view = fieldsView({
+      catalog: moveCatalog,
+      rulesetId,
+      moves: ["outsidemove"],
+    });
+    expect(view.moveEntries()).toEqual(["tackle", "bodyslam", "outsidemove"]);
+    expect(view.html).toContain('<option value="outsidemove" selected="">');
+    expect(view.html).toContain(
+      '<option value="outsidemove" selected="">試験外技</option>',
+    );
+  }
+  const filtered = fieldsView({
+    catalog: moveCatalog,
+    rulesetId: "actual",
+    speciesId: "alpha",
+    moves: ["bodyslam"],
+  });
+  expect(filtered.moveEntries()).toEqual(["tackle", "outsidemove"]);
+  expect(filtered.html).toContain('value="bodyslam" selected=""');
+  expect(filtered.html).toContain(
+    '<option value="bodyslam" selected="">試験技二（選択対象外）</option>',
+  );
+});
+
+it("候補外でも既知技の名称を残し、未知IDと名称欠損だけ名称不明と表示する", () => {
+  const unknown = fieldsView({
+    catalog: moveCatalog,
+    rulesetId: "actual",
+    speciesId: "alpha",
+    moves: ["futuremove"],
+  });
+  expect(unknown.html).toContain(
+    '<option value="futuremove" selected="">名称不明</option>',
+  );
+  expect(unknown.html).not.toContain("futuremove（選択対象外）");
+
+  const nameless = fieldsView({
+    catalog: {
+      ...moveCatalog,
+      moves: [...moveCatalog.moves, { id: "nameless" }],
+    },
+    rulesetId: "actual",
+    speciesId: "alpha",
+    moves: ["nameless"],
+  });
+  expect(nameless.html).toContain(
+    '<option value="nameless" selected="">名称不明</option>',
+  );
+  expect(nameless.html).not.toContain("名称不明（選択対象外）");
+});
+
+it("指定ルールで習得技を絞れない場合は全技へ戻さず理由を表示し選択済みの技を保持する", () => {
+  const cases = [
+    ["指定ルールのデータなし", "alpha", "unknown", /ルール/],
+    ["対象外フォルム", "alpha", "beta-only", /対象外/],
+    ["ルールに対象フォルムなし", "alpha", "no-species", /対象/],
+    ["習得技なし", "missing", "all", /習得技/],
+    ["習得技が空", "empty", "all", /習得技/],
+    ["技候補なし", "outside", "all", /(習得技|候補|指定ルール|選択できる技)/],
+  ] as const;
+  for (const [name, speciesId, rulesetId, reason] of cases) {
+    const view = fieldsView({
+      catalog: moveCatalog,
+      speciesId,
+      rulesetId,
+      moves: ["outsidemove"],
+    });
+    expect(view.moveEntries(), name).toEqual([]);
+    expect(
+      view.html.replace(
+        "日本語の候補から選択してください。形式検査は合法性の保証ではありません。",
+        "",
+      ),
+      name,
+    ).toMatch(reason);
+    expect(view.html, name).toContain(
+      '<option value="outsidemove" selected="">',
+    );
+  }
+});
+
+it("種族・フォルムまたは検査ルールを変更すると技候補を更新する", () => {
+  const entries = (speciesId: string, rulesetId: string) =>
+    fieldsView({ catalog: moveCatalog, speciesId, rulesetId }).moveEntries();
+  expect(entries("alpha", "beta-only")).toEqual([]);
+  expect(entries("alpha", "actual")).toEqual(["tackle", "outsidemove"]);
+  expect(entries("beta", "actual")).toEqual(["bodyslam", "outsidemove"]);
+  expect(entries("beta", "")).toEqual(["tackle", "bodyslam", "outsidemove"]);
 });
 
 it("種族を変更しても、特性がカタログに既知か未知かにかかわらず解除しない", () => {
