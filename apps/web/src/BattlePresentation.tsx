@@ -6,10 +6,10 @@ import type { NamedEntry } from "./CatalogChoice";
 import { type ImageUse, pokemonImage } from "./pokemonImages";
 
 export function pokemonName(species: NamedEntry[], speciesId?: string) {
+  if (speciesId === undefined) return "未知のポケモン";
   return (
-    species.find((entry) => entry.id === speciesId)?.nameJa ??
-    speciesId ??
-    "未知のポケモン"
+    species.find((entry) => entry.id === speciesId)?.nameJa?.trim() ||
+    "名称不明"
   );
 }
 
@@ -120,7 +120,7 @@ export function OpponentMock({ id }: { id?: string } = {}) {
     >
       <h3>相手の型推定</h3>
       <strong className="battle-mock-badge">モック・未接続</strong>
-      <p>合成fixtureによる配置確認用。実際の候補・確率ではありません。</p>
+      <p>配置確認用の仮データです。実際の候補・確率ではありません。</p>
       <ul>
         {opponentMockFixture.map((label) => (
           <li key={label}>{label}</li>
@@ -128,7 +128,9 @@ export function OpponentMock({ id }: { id?: string } = {}) {
       </ul>
       <h3>環境統計</h3>
       <p>モック・未接続。使用率・母数・出典は未取得です。</p>
-      <p>M06/M07の契約確定後に接続します。判明情報や計算には使用しません。</p>
+      <p>
+        実データとの接続仕様が確定したら対応します。判明情報や計算には使用しません。
+      </p>
     </section>
   );
 }

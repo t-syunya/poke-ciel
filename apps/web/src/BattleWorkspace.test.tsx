@@ -43,8 +43,12 @@ const hooks = vi.hoisted(() => ({
   cursor: 0,
   effects: [] as (() => void)[],
 }));
+const matchupWorker = vi.hoisted(() => ({ start: vi.fn() }));
 vi.mock("./battleLocal", () => ({
   openBattleLocal: vi.fn(async () => ({ close: vi.fn() })),
+}));
+vi.mock("../../../packages/battle-engine/src/worker-browser", () => ({
+  startMatchupWorker: matchupWorker.start,
 }));
 vi.mock("react", async (original) => ({
   ...(await original<typeof import("react")>()),
@@ -294,6 +298,93 @@ function loadedMaster(editor: BattleEditor): BattleCatalog {
     rulesets: [],
   };
 }
+function calculationCatalog(withNames = true): BattleCatalog {
+  return {
+    dataVersion: "v",
+    species: [
+      {
+        id: build.speciesId,
+        ...(withNames ? { nameJa: "試験個体" } : {}),
+        baseStats: {
+          hp: 100,
+          atk: 100,
+          def: 100,
+          spa: 100,
+          spd: 100,
+          spe: 100,
+        },
+        abilities: ["pressure"],
+        learnset: ["synthetic"],
+        types: ["normal"],
+      },
+    ],
+    moves: [
+      {
+        id: "synthetic",
+        ...(withNames ? { nameJa: "試験技" } : {}),
+        type: "normal",
+        category: "physical",
+        basePower: 50,
+        accuracy: 100,
+        critRatio: 1,
+      },
+    ],
+    abilities: [],
+    items: [],
+    types: [],
+    rulesets: [
+      {
+        id: "r",
+        verified: true,
+        unsupported: [],
+        species: [build.speciesId],
+        items: [],
+        minLevel: 50,
+        maxLevel: 50,
+        maxMoves: 4,
+        maxPoints: 66,
+        bannedCombinations: [],
+      },
+    ],
+  };
+}
+function calculationView(editor: BattleEditor, master: BattleCatalog) {
+  const renderBattle = () => {
+    hooks.cursor = 0;
+    return BattleCalculation({ editor, master });
+  };
+  const buttons = (tree: unknown) =>
+    elements(tree).filter((element) => element.type === "button");
+  buttons(renderBattle())[0]?.props.onClick?.();
+  buttons(renderBattle())[1]?.props.onClick?.();
+  const comparison = elements(renderBattle()).find(
+    (element) => typeof element.type === "function",
+  );
+  if (!comparison) throw new Error("Missing comparison");
+  const comparisonProps = comparison.props;
+  const comparisonType = comparison.type as (
+    props: typeof comparisonProps,
+  ) => unknown;
+  const renderComparison = () => {
+    hooks.cursor = 1;
+    return comparisonType(comparisonProps);
+  };
+  const actualResults = (tree: unknown) => {
+    const element = elements(tree).find(
+      (candidate) =>
+        (candidate.props as { title?: string }).title === "実際の状態で計算",
+    );
+    if (!element) throw new Error("Missing results");
+    return element;
+  };
+  const renderResults = (element: Node) => {
+    hooks.cursor = 3;
+    return (element.type as (props: typeof element.props) => unknown)(
+      element.props,
+    );
+  };
+  return { renderBattle, renderComparison, actualResults, renderResults };
+}
 beforeEach(() => {
   const rows = new Map<string, string>();
   vi.stubGlobal("localStorage", {
@@ -304,6 +395,7 @@ beforeEach(() => {
   hooks.effects = [];
   hooks.values = [];
   hooks.cursor = 0;
+  matchupWorker.start.mockReset();
 });
 
 it("対戦準備の状態を判定する", () => {
@@ -997,6 +1089,7 @@ it("終了サマリーは保存した選出・判明情報・結果を表示し�
     "相手の種族",
     "選出: 選出（3番目）",
     "選出: 不明",
+    "終了: 勝ち / 降参 / 保存メモ",
     "判明技: たいあたり",
     "判明特性: プレッシャー",
     "判明持ち物: なし",
@@ -1011,9 +1104,12 @@ it("終了サマリーは保存した選出・判明情報・結果を表示し�
   expect(html).not.toMatch(/<button|<input|<select/);
   expect(battle).toEqual(before);
   const fallback = renderToStaticMarkup(BattleSummary({ battle, species: [] }));
-  expect(fallback).toContain(opponent.speciesId);
-  expect(fallback).toContain("判明特性: pressure");
-  expect(fallback).toContain("判明技: tackle");
+  expect(fallback).toContain("名称不明");
+  expect(fallback).toContain("判明特性: 名称不明");
+  expect(fallback).toContain("判明技: 名称不明");
+  expect(fallback).not.toContain(opponent.speciesId);
+  expect(fallback).not.toContain("pressure");
+  expect(fallback).not.toContain("tackle");
 });
 
 it("端末の対戦一覧から構築IDなしで復元し、保存済み履歴・仮想を保持する", async () => {
@@ -1091,6 +1187,7 @@ it("端末の対戦一覧から構築IDなしで復元し、保存済み履歴�
     ).toBe(true),
   );
   expect(preparationGuide(render())).toBeUndefined();
+  expect(text(render())).not.toContain("Offline");
   expect(editor).toEqual(initial());
 });
 
@@ -1109,6 +1206,8 @@ it("終了済みの対戦状態も日本語で表示する", () => {
   );
   expect(html).toContain("/ 終了済み");
   expect(html).not.toContain("/ finished");
+  expect(html).toContain("終了: 勝ち");
+  expect(html).not.toContain("終了: win");
 });
 
 it("未保存入力中は開く操作を無効にし、空IDと準備・復元の取得失敗を日本語で案内する", async () => {
@@ -1196,6 +1295,7 @@ it("未保存入力中は開く操作を無効にし、空IDと準備・復元�
   expect(save).not.toHaveBeenCalled();
   expect(hooks.values[1]).toBe(saved);
   expect(hooks.values[12]).toBe(null);
+  expect(text(render())).not.toContain("Restore failed");
   const displayed = elements(render()).find(
     (element) => element.type === BattleEditorView,
   ) as ReactElement<{ editor: typeof editor }> | undefined;
@@ -1994,11 +2094,114 @@ it("計算対象ボタンは場・選出を変えず、対象の消失後は旧�
   expect(editor.battle.latest?.activeSlots).toEqual({ own: [], opponent: [] });
 });
 
+it("計算対象を選択済みでも計算できる技がなければ不足を案内する", () => {
+  const source = initial();
+  const own = source.battle.own[0];
+  if (!own?.startBuild) throw new Error("Missing own member");
+  own.startBuild.moves = [];
+  const editor = createBattleEditor(source.battle);
+  const view = calculationView(editor, calculationCatalog());
+  const output = text(
+    view.renderResults(view.actualResults(view.renderComparison())),
+  );
+  expect(output).toContain("計算できる技がありません。");
+  expect(output).toContain("相手の判明技を入力");
+  expect(output).toContain("「相手の全習得技を展開」を有効にしてください。");
+  expect(output).not.toContain("計算する自分と相手の対象を選んでください。");
+});
+
+it("計算入力の検査失敗は確認先と保持を案内し、修正後に再計算する", () => {
+  const editor = initial();
+  const before = structuredClone(editor);
+  const view = calculationView(editor, calculationCatalog());
+  let comparison = view.renderComparison();
+  const level = field(comparison, "レベル");
+  expect(level.props.value).toBe(50);
+  level.props.onChange?.({ target: { value: "" } });
+  comparison = view.renderComparison();
+  let output = text(view.renderResults(view.actualResults(comparison)));
+  expect(output).toContain("計算入力を確認してください。");
+  expect(output).toContain("相手のレベル・配分などを確認してください。");
+  expect(output).toContain("対戦の入力は保持しています。");
+  expect(output).not.toMatch(/Invalid|level|minimum/i);
+  expect(editor).toEqual(before);
+
+  field(comparison, "レベル").props.onChange?.({ target: { value: "50" } });
+  comparison = view.renderComparison();
+  output = text(view.renderResults(view.actualResults(comparison)));
+  expect(output).toContain("計算中");
+  expect(output).toContain("試験技");
+  expect(output).not.toContain("計算入力を確認してください。");
+  expect(editor).toEqual(before);
+});
+
+it("Worker失敗時は入力を保持して再計算経路を案内する", async () => {
+  const editor = initial();
+  const before = structuredClone(editor);
+  const view = calculationView(editor, calculationCatalog());
+  const results = view.actualResults(view.renderComparison());
+  const renderResults = () => view.renderResults(results);
+  renderResults();
+  matchupWorker.start.mockImplementation(() => {
+    throw new Error("Worker unavailable");
+  });
+  hooks.effects.at(-1)?.();
+  await vi.waitFor(() =>
+    expect(text(renderResults())).toContain("計算できませんでした。"),
+  );
+  const output = text(renderResults());
+  expect(output).toContain("対戦の入力は保持しています。");
+  expect(output).toContain(
+    "「相手の全習得技を展開」を切り替えるか、状態を変更して再試行",
+  );
+  expect(output).not.toContain("計算対象を選び直");
+  expect(output).not.toContain("未対応・候補を除外しません");
+  expect(editor).toEqual(before);
+});
+
+it("正常完了した未対応結果は操作失敗と区別し、内部IDを表示しない", async () => {
+  const editor = initial();
+  const before = structuredClone(editor);
+  const view = calculationView(editor, calculationCatalog(false));
+  const results = view.actualResults(view.renderComparison());
+  const renderResults = () => view.renderResults(results);
+  renderResults();
+  matchupWorker.start.mockImplementation(() => ({
+    run: async (requests: readonly unknown[]) => ({
+      status: "completed" as const,
+      results: requests.map(() => ({
+        status: "unsupported" as const,
+        versions: editor.battle.versions,
+        reason: "internal-unsupported-id",
+      })),
+      total: requests.length,
+    }),
+    cancel: vi.fn(),
+    dispose: vi.fn(),
+  }));
+  hooks.effects.at(-1)?.();
+  await vi.waitFor(() =>
+    expect(text(renderResults())).toContain("未対応・候補を除外しません"),
+  );
+  const output = text(renderResults());
+  expect(output).toContain("名称不明");
+  expect(output).not.toContain("計算できませんでした。");
+  expect(output).not.toContain("internal-unsupported-id");
+  expect(output).not.toContain(build.speciesId);
+  expect(output).not.toContain("synthetic");
+  expect(editor).toEqual(before);
+});
+
 it("HP入力は不明を保持し、正確値と割合値を別契約として渡す", () => {
   const editor = initial();
   const state = editor.battle.latest as BattleState;
   const change = vi.fn();
-  let tree = BattleStateFields({ state, change });
+  let tree = BattleStateFields({
+    state,
+    change,
+    battle: editor.battle,
+    species: [],
+  });
   expect(
     elements(tree).some((e) => e.type === "input" && e.props.value === 100),
   ).toBe(false);
@@ -2031,10 +2234,116 @@ it("HP入力は不明を保持し、正確値と割合値を別契約として�
       })),
     },
     change,
+    battle: editor.battle,
+    species: [],
   });
   field(tree, "HPゲージ").props.onChange?.({ target: { value: "0" } });
   expect(change.mock.lastCall?.[0].pokemon[0].state.currentHp.value).toBe(0);
   expect(state.pokemon[0]?.state.currentHp).toBeNull();
+});
+
+it("手動状態は日本語ラベルを表示し、内部値を保持して保存する", () => {
+  const state = structuredClone(initial().battle.latest) as BattleState;
+  const row = state.pokemon[0];
+  if (!row) throw new Error("Missing state");
+  row.state.status = "brn";
+  row.state.ranks.atk = 2;
+  state.weather = "rain" as BattleState["weather"];
+  state.terrain = "grassyterrain" as BattleState["terrain"];
+  state.screens.own.lightScreen = true;
+  const change = vi.fn();
+  const tree = BattleStateFields({
+    state,
+    change,
+    battle: initial().battle,
+    species: [],
+  });
+
+  const status = field(tree, "状態異常");
+  expect(status.props.value).toBe("brn");
+  const statusOptions = elements(status).filter((e) => e.type === "option");
+  expect(statusOptions.map((e) => e.props.value)).toContain("brn");
+  expect(
+    text(statusOptions.find((option) => option.props.value === "brn")),
+  ).toBe("やけど");
+  expect(field(tree, "攻撃ランク").props.value).toBe(2);
+  expect(field(tree, "天候").props.value).toBe("rain");
+  expect(field(tree, "フィールド").props.value).toBe("grassyterrain");
+  expect(field(tree, "ひかりのかべ").props.value).toBe("true");
+  expect(text(tree)).toContain("あまごい");
+  expect(text(tree)).toContain("グラスフィールド");
+  expect(text(tree)).toContain("ひかりのかべ");
+  expect(text(tree)).not.toContain(row.pokemonId);
+  expect(text(tree)).not.toContain("brn");
+  expect(text(tree)).not.toContain("atk");
+  const unknownTree = BattleStateFields({
+    state: {
+      ...state,
+      weather: "futureweather" as BattleState["weather"],
+    },
+    change,
+    battle: initial().battle,
+    species: [],
+  });
+  expect(field(unknownTree, "天候").props.value).toBe("futureweather");
+  expect(text(unknownTree)).toContain("名称不明");
+  expect(text(unknownTree)).not.toContain("futureweather");
+
+  field(tree, "天候").props.onChange?.({ target: { value: "sun" } });
+  expect(change).toHaveBeenLastCalledWith(
+    expect.objectContaining({ weather: "sun" }),
+  );
+  field(tree, "状態異常").props.onChange?.({ target: { value: "par" } });
+  expect(change).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      pokemon: expect.arrayContaining([
+        expect.objectContaining({
+          state: expect.objectContaining({ status: "par" }),
+        }),
+      ]),
+    }),
+  );
+});
+
+it("手動状態の見出しは登録順に依存せず陣営・枠・日本語名を示す", () => {
+  let editor = initial();
+  editor.battle = setOpponent(editor.battle, 1, "other", id(24));
+  editor.battle = setOpponent(editor.battle, 0, build.speciesId, id(25));
+  const species = [
+    { id: build.speciesId, nameJa: "試験個体" },
+    { id: "other" },
+  ];
+  const render = () => {
+    hooks.cursor = 0;
+    return BattleEditorView({
+      editor,
+      change: (next) => {
+        editor = next;
+      },
+      species,
+    });
+  };
+  const labels = (virtual = false) => {
+    const node = elements(render()).filter(
+      (element) => element.type === BattleStateFields,
+    )[virtual ? 1 : 0] as ReactElement<Parameters<typeof BattleStateFields>[0]>;
+    return elements(BattleStateFields(node.props))
+      .filter(
+        (element) =>
+          element.type === "legend" && text(element).includes("の枠"),
+      )
+      .map(text);
+  };
+  const expected = [
+    "自分の枠1：試験個体",
+    "相手の枠2：名称不明",
+    "相手の枠1：試験個体",
+  ];
+  expect(labels()).toEqual(expected);
+  expect(text(render())).not.toContain(id(24));
+  expect(text(render())).not.toContain(id(25));
+  button(render(), "実際から仮想を作成").props.onClick?.();
+  expect(labels(true)).toEqual(expected);
 });
 
 it("現在の特性・持ち物を実際と仮想で独立編集し、判明情報と開始時コピーを保持する", () => {
@@ -2123,6 +2432,8 @@ it("最大HP不明の割合ゲージは0〜100を割合のまま編集し、実�
     const tree = BattleStateFields({
       state: editor.virtual as BattleState,
       change,
+      battle: editor.battle,
+      species: [],
     });
     const gauge = field(tree, "割合HPゲージ（%）");
     expect(gauge.props).toMatchObject({
@@ -2366,6 +2677,43 @@ it("判明情報を明示編集し、未知・持ち物なしを分け、選出�
   expect(editor.battle.latest?.activeSlots.own).toEqual([own.id]);
   expect(editor.battle.own[0]?.startBuild).toEqual(startBuild);
   expect(editor.battle.opponent[0]).toEqual(opponent);
+});
+
+it("判明技は日本語名を優先し、名称欠損でも内部IDを表示しない", () => {
+  let editor = initial();
+  const opponent = editor.battle.opponent[0];
+  if (!opponent) throw new Error("Missing opponent");
+  editor = createBattleEditor(
+    revealBattleInfo(editor.battle, {
+      ...opponent.revealed,
+      moves: [
+        showdownIdSchema.parse("tackle"),
+        showdownIdSchema.parse("missingmove"),
+      ],
+    }),
+  );
+  const tree = BattleEditorView({
+    editor,
+    change: () => {},
+    species: [],
+    facts: {
+      moves: [{ id: "tackle", nameJa: "たいあたり" }],
+      abilities: [],
+      items: [],
+    },
+  });
+  expect(text(tree)).toContain("判明技: たいあたり、名称不明");
+  expect(text(tree)).not.toContain("tackle");
+  expect(text(tree)).not.toContain("missingmove");
+  const choices = elements(tree).filter(
+    (element) => element.type === CatalogChoice,
+  );
+  expect(choices.length).toBeGreaterThan(0);
+  for (const choice of choices)
+    expect(choice.props).toMatchObject({
+      missingNameLabel: "名称不明",
+      unknownValueLabel: "名称不明",
+    });
 });
 
 it("相手検索は上下Enterで候補を登録し、IME変換中と結果なしでは登録しない", () => {

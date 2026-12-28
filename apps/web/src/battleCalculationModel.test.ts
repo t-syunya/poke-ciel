@@ -26,12 +26,14 @@ import {
 import rawBuild from "../../../tests/fixtures/domain/build-v1.json";
 import { BattleCalculation, type BattleCatalog } from "./BattleCalculation";
 import { BattleEditorView } from "./BattleWorkspace";
-import {
+import * as calculationModel from "./battleCalculationModel";
+
+const {
   battleCalculations,
   battleSelectionEntries,
   createBattleCalculationRunner,
   opponentBaseline,
-} from "./battleCalculationModel";
+} = calculationModel;
 
 const id = (n: number) =>
   `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -412,6 +414,117 @@ describe("対戦画面の計算接続", () => {
     expect(html).toContain("統計は使用していません");
     expect(html).toContain("判明情報へ保存されません");
     expect(battle).toEqual(before);
+  });
+  it("通常表示は日本語の種族名・技名・配分ラベルを使い、内部IDを表示しない", () => {
+    const html = renderToStaticMarkup(
+      createElement(BattleCalculation, {
+        editor: createBattleEditor(fixture()),
+        master: catalog,
+      }),
+    );
+    expect(html).toContain("試験個体");
+    expect(html).toContain("たいあたり");
+    expect(html).toContain("攻撃配分");
+    expect(html).toContain("特攻配分");
+    expect(html).toContain("素早さ配分");
+    expect(html).not.toContain("atk配分");
+    expect(html).not.toContain("spa配分");
+    expect(html).not.toContain(">fixture<");
+    expect(html).not.toContain(">tackle<");
+  });
+  it("名称欠損と未知IDは名称不明と表示し、内部IDや英語の補完表示を出さない", () => {
+    const battle = fixture();
+    const opponent = battle.opponent[0];
+    if (!opponent) throw new Error("Missing opponent");
+    const revealed = revealBattleInfo(battle, {
+      ...opponent.revealed,
+      abilityId: showdownIdSchema.parse("unknownability"),
+      itemId: showdownIdSchema.parse("unknownitem"),
+      moves: [showdownIdSchema.parse("unknownmove")],
+    });
+    const missingNames: BattleCatalog = {
+      ...catalog,
+      species: catalog.species.map(({ nameJa: _, ...row }) => row),
+      moves: catalog.moves.map(({ nameJa: _, ...row }) => row),
+      abilities: [{ id: "pressure" }],
+      items: [],
+    };
+    const html = renderToStaticMarkup(
+      createElement(BattleCalculation, {
+        editor: createBattleEditor(revealed),
+        master: missingNames,
+      }),
+    );
+    expect(html.match(/>名称不明<\/option>/g)).toHaveLength(3);
+    expect(html).toContain(">名称不明</td>");
+    expect(html).not.toContain("不明・選択対象外");
+    expect(html).not.toContain(">unknownmove<");
+    expect(html).not.toContain(">unknownability</option>");
+    expect(html).not.toContain(">unknownitem</option>");
+    expect(html).not.toContain(">fixture<");
+
+    const unknownSpecies = renderToStaticMarkup(
+      createElement(BattleCalculation, {
+        editor: createBattleEditor(
+          setOpponent(fixture(), 0, "unknownspecies", id(4)),
+        ),
+        master: catalog,
+      }),
+    );
+    expect(unknownSpecies).toContain("名称不明");
+    expect(unknownSpecies).not.toContain("unknownspecies");
+  });
+  it("計算時の同期例外は日本語の案内へ変換し、最大HP不整合の診断だけを保持する", () => {
+    const catalogMismatch = renderToStaticMarkup(
+      createElement(BattleCalculation, {
+        editor: createBattleEditor(fixture()),
+        master: { ...catalog, dataVersion: "other" },
+      }),
+    );
+    expect(catalogMismatch).toContain(
+      "カタログの版が一致しません。カタログを更新して再試行してください。",
+    );
+    expect(catalogMismatch).not.toContain("Catalog version mismatch");
+
+    const stale = vi
+      .spyOn(calculationModel, "battleCalculations")
+      .mockImplementationOnce(() => {
+        throw new TypeError("Stale opponent assumption");
+      });
+    try {
+      const staleHtml = renderToStaticMarkup(
+        createElement(BattleCalculation, {
+          editor: createBattleEditor(fixture()),
+          master: catalog,
+        }),
+      );
+      expect(staleHtml).toContain(
+        "相手の計算用仮定が古くなりました。計算対象を選び直して再試行してください。",
+      );
+      expect(staleHtml).not.toContain("Stale opponent assumption");
+    } finally {
+      stale.mockRestore();
+    }
+
+    const battle = fixture();
+    const row = battle.latest?.pokemon[0];
+    if (!row) throw new Error("Missing state");
+    row.maxHp = 100;
+    row.state.currentHp = {
+      kind: "exact",
+      value: 100,
+      full: true,
+      fainted: false,
+    };
+    const maxHpMismatch = renderToStaticMarkup(
+      createElement(BattleCalculation, {
+        editor: createBattleEditor(battle),
+        master: catalog,
+      }),
+    );
+    expect(maxHpMismatch).toContain(
+      "自分の入力最大HP 100 と計算用構築の最大HP 155 が一致しません。最大HPまたは計算用構築を修正してください。",
+    );
   });
   it("未選択対象・カタログ欠落は数値を出さず説明する", () => {
     const battle = fixture();
