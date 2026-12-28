@@ -42,3 +42,5 @@ Pokémon Support はキャラクター・名称・デザインの使用依頼を
 `apps/web/src/pokeApiSprites.json` に用途別の Showdown フォルムIDと PokéAPI の画像番号を登録する。`pokemonImages.ts` が固定コミットと用途のディレクトリを結合する。対戦データからURLを受け取らない。2026-12-09 に固定版の Git tree のPNG名、[PokéAPIの番号表](https://github.com/PokeAPI/pokeapi/blob/5787c890a4d0650e4c624bf1d17e5e7286b4500c/data/v2/csv/pokemon.csv)、[Showdownの図鑑](https://play.pokemonshowdown.com/data/pokedex.json)を照合し、イラスト1,335件・アイコン386件を登録した。図鑑番号が同じでもメガ・リージョン等の対応は個別に取る。イッカネズミは両データで基本形の扱いが異なるため、3びきと4ひきを別々に照合した。
 
 個別撤回は対象用途の項目を削除し、提供元の一括停止は `enabled` を false にしてリリースする。差し替え時は次の固定版でファイルの有無とフォルムを再照合する。未登録・読込失敗時は名前と記号を表示する。GitHub 上の原本や既に端末が取得した画像は PokéCiel から削除できない。
+
+対戦画面では、手持ち6枠と対面2枠の表示名を同じカタログ種族IDから解決し、画像も同じ種族IDを台帳へ照会する。対象を切り替えたときは画像要素をURL単位で差し替え、読込中も旧対象の画像を残さない。未登録・読込失敗時は同じ解決名と記号を表示する。

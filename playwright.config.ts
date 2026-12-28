@@ -1,11 +1,27 @@
 import { defineConfig, devices } from "@playwright/test";
 
+const vite = "node apps/web/node_modules/vite/bin/vite.js";
+const trial = "--outDir node_modules/.trial-dist";
+
+// 他の作業ツリーのサーバーに接続しないよう、起動したViteのURLだけを使う。
+function server(command: string, variable: string) {
+  return {
+    command: `${command} --host 127.0.0.1`,
+    env: { NO_COLOR: "1" },
+    wait: {
+      stdout: new RegExp(
+        `Local: +(?<${variable}>http://127[.]0[.]0[.]1:[0-9]+/)`,
+      ),
+    },
+  };
+}
+
 export default defineConfig({
   testDir: "./tests/e2e",
   forbidOnly: Boolean(process.env.CI),
   retries: process.env.CI ? 2 : 0,
   reporter: process.env.CI ? "github" : "list",
-  use: { baseURL: "http://127.0.0.1:45173", trace: "retain-on-failure" },
+  use: { baseURL: process.env.PC_APP_URL, trace: "retain-on-failure" },
   projects: [
     {
       name: "chromium",
@@ -29,22 +45,11 @@ export default defineConfig({
     },
   ],
   webServer: [
-    ...[45173, 45174].map((port) => {
-      const vite = "node apps/web/node_modules/vite/bin/vite.js";
-      const trial = "--outDir node_modules/.trial-dist";
-      const build = `${vite} build apps/web --mode private-trial ${trial} && `;
-      const preview = `${vite} preview apps/web`;
-      return {
-        command: `${port === 45174 ? `${build}${preview} ${trial}` : preview} --host 127.0.0.1 --port ${port} --strictPort`,
-        url: `http://127.0.0.1:${port}`,
-        reuseExistingServer: false,
-      };
-    }),
-    {
-      command:
-        "node apps/web/node_modules/vite/bin/vite.js apps/web --host 127.0.0.1 --port 45175 --strictPort",
-      url: "http://127.0.0.1:45175/navigation-test.html",
-      reuseExistingServer: false,
-    },
+    server(`${vite} preview apps/web --port 0`, "PC_APP_URL"),
+    server(
+      `${vite} build apps/web --mode private-trial ${trial} && ${vite} preview apps/web ${trial} --port 0`,
+      "PC_TRIAL_URL",
+    ),
+    server(`${vite} apps/web`, "PC_DEV_URL"),
   ],
 });
