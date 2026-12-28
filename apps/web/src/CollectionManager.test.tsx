@@ -1,8 +1,12 @@
-import { createElement } from "react";
+import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
-import { collectionResourceSchema } from "../../../packages/domain/src/index";
+import {
+  type CollectionResource,
+  collectionResourceSchema,
+} from "../../../packages/domain/src/index";
 import build from "../../../tests/fixtures/domain/build-v1.json";
+import { CatalogChoice } from "./CatalogChoice";
 import {
   abilityChoicesForSpecies,
   assertOwnStatPoints,
@@ -14,6 +18,60 @@ import {
   movePartySlot,
   newCollection,
 } from "./CollectionManager";
+
+const catalog: CollectionCatalog = {
+  species: [
+    { id: "alpha", nameJa: "試験種族", abilities: ["pressure"] },
+    { id: "beta", nameJa: "試験第二", abilities: ["pressure", "roughskin"] },
+  ],
+  abilities: [
+    { id: "pressure", nameJa: "試験特性" },
+    { id: "roughskin", nameJa: "試験粗皮" },
+  ],
+  items: [{ id: "choiceband", nameJa: "試験道具" }],
+  moves: [{ id: "tackle", nameJa: "試験技" }],
+  rulesets: [{ id: "synthetic", nameJa: "試験ルール" }],
+};
+
+type FieldElement = ReactElement<{
+  children?: unknown;
+  label?: string;
+  onChange?: (value: string) => void;
+}>;
+
+function descendants(node: unknown): FieldElement[] {
+  if (Array.isArray(node)) return node.flatMap(descendants);
+  if (node && typeof node === "object" && "props" in node) {
+    const element = node as FieldElement;
+    return [element, ...descendants(element.props.children)];
+  }
+  return [];
+}
+
+function speciesChange(
+  value: Extract<CollectionResource, { kind: "individual" }>,
+  speciesSearchFirst: boolean,
+) {
+  let changed: CollectionResource | undefined;
+  const tree = CollectionFields({
+    value,
+    catalog,
+    speciesSearchFirst,
+    change: (next) => {
+      changed = next;
+    },
+  });
+  const choice = descendants(tree).find(
+    (element) =>
+      element.type === CatalogChoice &&
+      element.props.label === "種族・フォルム",
+  );
+  if (!choice) throw new Error("Species choice not rendered");
+  choice.props.onChange?.("");
+  if (!changed || changed.kind !== "individual")
+    throw new Error("Species change not emitted");
+  return changed;
+}
 
 it("パーティの選択枠だけを独立した個体へ差し替え、端末保存完了前には参照を変更しない", async () => {
   const party = newCollection("party", crypto.randomUUID());
@@ -420,8 +478,36 @@ it("異なる種族へ変更したときだけ有効な特性を保持し、無�
     speciesId: "alpha",
     abilityId: null,
   });
+  expect(changeSpecies(retained, "", catalog).build).toMatchObject({
+    speciesId: "",
+    abilityId: null,
+  });
   expect(changeSpecies(retained, "empty", catalog).build.abilityId).toBeNull();
   expect(retained).toEqual(original);
+});
+
+it("新規二段階の種族未選択だけ特性を保持し、既存編集と複製では解除する", () => {
+  const retained = collectionResourceSchema.parse({
+    schemaVersion: 1,
+    revision: 2,
+    id: build.id,
+    kind: "individual",
+    build: { ...build, revision: 2, speciesId: "alpha", abilityId: "pressure" },
+    memo: "原本",
+    boxId: null,
+  });
+  if (retained.kind !== "individual") throw new Error("individual required");
+  const copied = copyCollection(retained, crypto.randomUUID());
+  if (copied.kind !== "individual") throw new Error("individual required");
+  for (const value of [retained, copied])
+    expect(speciesChange(value, false).build).toMatchObject({
+      speciesId: "",
+      abilityId: null,
+    });
+  expect(speciesChange(retained, true).build).toMatchObject({
+    speciesId: "",
+    abilityId: "pressure",
+  });
 });
 
 it("パーティのルール検索は版・空枠・未知の既存ルールを保持する", () => {
@@ -482,4 +568,50 @@ it("自分の個体は全能力0で新規保存でき、既存の不明配分は
   expect(() =>
     assertOwnStatPoints(newCollection("party", crypto.randomUUID())),
   ).not.toThrow();
+});
+
+it("種族が未確定の間は種族検索だけを表示し、確定後は選択名と詳細を表示する", () => {
+  const draft = newCollection("individual", crypto.randomUUID());
+  if (draft.kind !== "individual") throw new Error("individual required");
+  const searchHtml = renderToStaticMarkup(
+    createElement(CollectionFields, {
+      value: draft,
+      catalog,
+      speciesSearchOnly: true,
+      change: () => {},
+    }),
+  );
+  expect(searchHtml).toContain("種族・フォルムを検索");
+  expect(searchHtml).not.toContain("<select");
+  for (const label of [
+    "性格を検索",
+    "特性を検索",
+    "持ち物を検索",
+    "レベル",
+    "hp 配分",
+    "技1を検索",
+    "メモ",
+    "合法性の保証ではありません",
+  ])
+    expect(searchHtml).not.toContain(label);
+
+  const selected = changeSpecies(draft, "alpha", catalog);
+  const detailHtml = renderToStaticMarkup(
+    createElement(CollectionFields, {
+      value: selected,
+      catalog,
+      change: () => {},
+    }),
+  );
+  for (const label of [
+    "試験種族",
+    "性格を検索",
+    "特性を検索",
+    "持ち物を検索",
+    "レベル",
+    "hp 配分",
+    "技1を検索",
+    "メモ",
+  ])
+    expect(detailHtml).toContain(label);
 });

@@ -234,9 +234,25 @@ test("新規登録をオフラインで端末保存し、再読込・応答消�
     exact: true,
   });
   await view.getByRole("button", { name: "新規作成", exact: true }).click();
-  await view
-    .getByRole("combobox", { name: "種族・フォルム", exact: true })
-    .selectOption("alpha");
+  await expect(
+    view.getByRole("textbox", { name: "メモ", exact: true }),
+  ).toBeHidden();
+  await expect(
+    view.getByRole("button", { name: "端末に保存して同期", exact: true }),
+  ).toBeHidden();
+  const speciesSearch = view.getByLabel("種族・フォルムを検索", {
+    exact: true,
+  });
+  await speciesSearch.fill("試験甲");
+  await speciesSearch.press("Enter");
+  await expect(
+    view.getByRole("combobox", { name: "種族・フォルム", exact: true }),
+  ).toHaveValue("alpha");
+  await expect(
+    view
+      .getByRole("combobox", { name: "種族・フォルム", exact: true })
+      .locator("option:checked"),
+  ).toHaveText("試験甲");
   await view.getByLabel("メモ", { exact: true }).fill("オフラインの新規個体");
   connected = false;
   await view.getByRole("button", { name: "端末に保存して同期" }).click();
@@ -272,6 +288,71 @@ test("新規登録をオフラインで端末保存し、再読込・応答消�
     .click();
   await expect(view).toContainText("同期状態: synced");
   expect(posts).toHaveLength(2);
+});
+
+test("新規個体は種族・フォルムの確定前に詳細入力を表示せず、再確定後も入力を保持する", async ({
+  page,
+}) => {
+  await mockOwner(page, "m04-two-stage-create");
+  await page.route("**/api/catalog**", (route) =>
+    route.fulfill({ json: abilityCatalog() }),
+  );
+  await page.goto("/");
+  await switchWorkspace(page, "個体・パーティ管理");
+  const view = page.getByRole("region", {
+    name: "個体・ボックス・パーティ管理",
+    exact: true,
+  });
+  await view.getByRole("button", { name: "新規作成", exact: true }).click();
+
+  const speciesSearch = view.getByLabel("種族・フォルムを検索", {
+    exact: true,
+  });
+  const species = view.getByRole("combobox", {
+    name: "種族・フォルム",
+    exact: true,
+  });
+  const memo = view.getByRole("textbox", { name: "メモ", exact: true });
+  await expect(speciesSearch).toBeVisible();
+  for (const field of [
+    species,
+    memo,
+    view.getByRole("region", { name: "保存前の合法性検査", exact: true }),
+    view.getByRole("button", { name: "端末に保存して同期", exact: true }),
+  ]) {
+    await expect(field).toBeHidden();
+  }
+
+  await speciesSearch.fill("試験甲");
+  const candidate = view
+    .getByRole("listbox", {
+      name: "種族・フォルムの候補",
+      exact: true,
+    })
+    .getByRole("option", { name: "試験甲", exact: true });
+  await expect(candidate).toBeVisible();
+  await speciesSearch.press("Enter");
+  await expect(species).toBeVisible();
+  await expect(species).toHaveValue("alpha");
+  await expect(species.locator("option:checked")).toHaveText("試験甲");
+  await expect(memo).toBeVisible();
+
+  await memo.fill("再確定後も保持するメモ");
+  await species.selectOption("");
+  await expect(speciesSearch).toBeVisible();
+  await expect(species).toBeHidden();
+  await expect(memo).toBeHidden();
+
+  await speciesSearch.fill("試験甲");
+  await view
+    .getByRole("listbox", {
+      name: "種族・フォルムの候補",
+      exact: true,
+    })
+    .getByRole("option", { name: "試験甲", exact: true })
+    .click();
+  await expect(species).toHaveValue("alpha");
+  await expect(memo).toHaveValue("再確定後も保持するメモ");
 });
 
 test("個体の性格を日本語で検索し、不明への変更を保存する", async ({ page }) => {
@@ -874,6 +955,19 @@ test("種族・フォルムを変更すると特性候補を限定し、有効�
   page,
 }) => {
   const extended = abilityCatalog(["pressure"], true);
+  const emptySpecies = structuredClone(
+    extended.master.species.find((entry) => entry.id === "alpha"),
+  );
+  if (!emptySpecies) throw new Error("fixture species missing");
+  Object.assign(emptySpecies, {
+    id: "empty",
+    nameJa: "試験候補なし",
+    abilities: [],
+  });
+  extended.master.species.push(emptySpecies);
+  extended.sha256 = createHash("sha256")
+    .update(encode(extended.master))
+    .digest("hex");
 
   let saved: { id: string; build: Record<string, unknown> } | undefined;
   await mockOwner(page, "m04-ability-candidates");
@@ -895,6 +989,9 @@ test("種族・フォルムを変更すると特性候補を限定し、有効�
     exact: true,
   });
   await view.getByRole("button", { name: "新規作成", exact: true }).click();
+  const speciesSearch = view.getByLabel("種族・フォルムを検索", {
+    exact: true,
+  });
   const species = view.getByRole("combobox", {
     name: "種族・フォルム",
     exact: true,
@@ -903,11 +1000,9 @@ test("種族・フォルムを変更すると特性候補を限定し、有効�
     name: "特性",
     exact: true,
   });
-  await expect(
-    view.getByText("特性候補はありません。", { exact: true }),
-  ).toBeVisible();
+  await speciesSearch.fill("試験甲");
+  await speciesSearch.press("Enter");
 
-  await species.selectOption("alpha");
   await expect(abilityChoice.locator("option")).toHaveText([
     "未選択",
     "試験特性",
@@ -926,11 +1021,19 @@ test("種族・フォルムを変更すると特性候補を限定し、有効�
     "未選択",
     "試験粗皮",
   ]);
-  await species.selectOption("");
+  await species.selectOption("empty");
+  await expect(abilityChoice.locator("option")).toHaveText(["未選択"]);
   await expect(
     view.getByText("特性候補はありません。", { exact: true }),
   ).toBeVisible();
-  await species.selectOption("alpha");
+  await species.selectOption("");
+  await expect(speciesSearch).toBeVisible();
+  await expect(abilityChoice).toBeHidden();
+  await expect(
+    view.getByText("特性候補はありません。", { exact: true }),
+  ).toBeHidden();
+  await speciesSearch.fill("試験甲");
+  await speciesSearch.press("Enter");
   await abilityChoice.selectOption("roughskin");
 
   await view

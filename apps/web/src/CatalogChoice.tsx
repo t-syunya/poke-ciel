@@ -37,6 +37,7 @@ export function CatalogChoice({
   keyboardSearch = true,
   missingNameLabel,
   unknownValueLabel,
+  searchOnly = false,
 }: {
   label: string;
   entries: NamedEntry[];
@@ -46,6 +47,7 @@ export function CatalogChoice({
   keyboardSearch?: boolean;
   missingNameLabel?: string | undefined;
   unknownValueLabel?: string | undefined;
+  searchOnly?: boolean;
 }) {
   const [query, setQuery] = useState("");
   const [highlight, setHighlight] = useState(0);
@@ -140,25 +142,27 @@ export function CatalogChoice({
           </button>
         ))}
       </div>
-      <label>
-        {label}
-        <select
-          value={value}
-          onChange={(event) => onChange(event.target.value)}
-        >
-          {empty !== undefined && <option value="">{empty}</option>}
-          {value && !selected && (
-            <option value={value}>
-              {unknownValueLabel ?? `不明・選択対象外: ${value}`}
-            </option>
-          )}
-          {options.map((entry) => (
-            <option key={entry.id} value={entry.id}>
-              {labelFor(entry)}
-            </option>
-          ))}
-        </select>
-      </label>
+      {!searchOnly && (
+        <label>
+          {label}
+          <select
+            value={value}
+            onChange={(event) => onChange(event.target.value)}
+          >
+            {empty !== undefined && <option value="">{empty}</option>}
+            {value && !selected && (
+              <option value={value}>
+                {unknownValueLabel ?? `不明・選択対象外: ${value}`}
+              </option>
+            )}
+            {options.map((entry) => (
+              <option key={entry.id} value={entry.id}>
+                {labelFor(entry)}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       {query && !filtered.length && (
         <p>検索結果はありません。選択中の値は保持します。</p>
       )}
