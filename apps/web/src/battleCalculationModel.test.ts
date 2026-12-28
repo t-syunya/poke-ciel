@@ -420,6 +420,8 @@ describe("対戦画面の計算接続", () => {
         createElement(BattleCalculation, {
           editor: createBattleEditor(battle),
           master: catalog,
+          targets: { own: id(3), opponent: "" },
+          change: () => {},
         }),
       ),
     ).toContain("準備中も計算できます");
@@ -429,6 +431,8 @@ describe("対戦画面の計算接続", () => {
         createElement(BattleCalculation, {
           editor: createBattleEditor(battle),
           master: { ...catalog, species: [] },
+          targets: { own: id(3), opponent: id(4) },
+          change: () => {},
         }),
       ),
     ).toContain("固定版カタログの対象を確認できない");

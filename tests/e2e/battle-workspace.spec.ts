@@ -3,9 +3,16 @@ import { expect, test } from "@playwright/test";
 import {
   activateBattle,
   prepareBattle,
+  revealBattleInfo,
+  setLatestState,
   setOpponent,
 } from "../../packages/domain/src/battle";
-import { individualSchema, partySchema } from "../../packages/domain/src/index";
+import {
+  individualSchema,
+  partySchema,
+  showdownIdSchema,
+  uuidSchema,
+} from "../../packages/domain/src/index";
 import { encode } from "../../packages/master/src/catalog.mjs";
 import raw from "../fixtures/domain/build-v1.json";
 import catalog from "../fixtures/m04-catalog.json";
@@ -1259,6 +1266,279 @@ test("手持ちと対面の画像を使い分け、対象切替と画像404で�
   await opponentField.screenshot({
     path: test.info().outputPath("task-66-opponent-image-missing.png"),
   });
+});
+
+test("計算対象を切り替えると中央列の場と双方の技が追従し、Undoを増やさない", async ({
+  page,
+}) => {
+  const targetSpecies = [
+    { id: "task73owna", nameJa: "自分甲" },
+    { id: "task73ownb", nameJa: "自分乙" },
+    { id: "task73oppa", nameJa: "相手甲" },
+    { id: "task73oppb", nameJa: "相手乙" },
+  ] as const;
+  const battleCatalog = structuredClone(catalog);
+  const seed = battleCatalog.master.species[0];
+  const ruleset = battleCatalog.master.rulesets[0];
+  if (!seed || !ruleset) throw new Error("Missing catalog seed");
+  battleCatalog.dataVersion = "test";
+  battleCatalog.master.dataVersion = "test";
+  battleCatalog.master.species = targetSpecies.map(({ id, nameJa }) => ({
+    ...seed,
+    id,
+    nameJa,
+  }));
+  ruleset.species = targetSpecies.map(({ id }) => id);
+  battleCatalog.sha256 = createHash("sha256")
+    .update(encode(battleCatalog.master))
+    .digest("hex");
+  const versions = {
+    rulesetId: "synthetic",
+    dataVersion: "test",
+    engineVersion: "m02-v2",
+  };
+  const ownIndividuals = targetSpecies
+    .slice(0, 2)
+    .map(({ id: speciesId }, index) => {
+      const id = crypto.randomUUID();
+      return individualSchema.parse({
+        schemaVersion: 1,
+        revision: 0,
+        kind: "individual",
+        id,
+        build: {
+          ...raw,
+          id,
+          speciesId,
+          abilityId: "pressure",
+          itemId: null,
+          natureId: "hardy",
+          level: 50,
+          moves: index === 0 ? ["tackle"] : ["bodyslam"],
+          statPoints: { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
+        },
+        boxId: null,
+        memo: "TASK-73",
+      });
+    });
+  const party = partySchema.parse({
+    schemaVersion: 1,
+    revision: 0,
+    kind: "party",
+    id: crypto.randomUUID(),
+    name: "対象切替試験",
+    ...versions,
+    slots: [
+      ownIndividuals[0]?.id,
+      ownIndividuals[1]?.id,
+      null,
+      null,
+      null,
+      null,
+    ],
+  });
+  const ownPokemonIds = [crypto.randomUUID(), crypto.randomUUID()];
+  let ownPokemonIndex = 0;
+  let battle = prepareBattle(
+    party,
+    ownIndividuals,
+    versions,
+    () => ({ status: "legal", reasons: [] }),
+    {
+      id: crypto.randomUUID(),
+      startedAt: "2026-12-28T00:00:00.000Z",
+      nextPokemonId: () => ownPokemonIds[ownPokemonIndex++] as string,
+    },
+  );
+  const [opponentA, opponentB] = [
+    uuidSchema.parse(crypto.randomUUID()),
+    uuidSchema.parse(crypto.randomUUID()),
+  ] as const;
+  for (const [index, pokemonId] of [opponentA, opponentB].entries()) {
+    battle = setOpponent(
+      battle,
+      index,
+      targetSpecies[index + 2]?.id ?? null,
+      pokemonId,
+    );
+    battle = revealBattleInfo(battle, {
+      schemaVersion: 1,
+      revision: 0,
+      pokemonId,
+      moves: [showdownIdSchema.parse(index === 0 ? "bodyslam" : "tackle")],
+      abilityId: null,
+      itemId: { kind: "unknown" },
+    });
+  }
+  if (!battle.latest) throw new Error("Missing battle state");
+  const [ownActive] = battle.own;
+  const [opponentActive] = battle.opponent;
+  if (!ownActive || !opponentActive)
+    throw new Error("Missing active battle member");
+  battle.latest.activeSlots = {
+    own: [ownActive.id],
+    opponent: [opponentActive.id],
+  };
+  const hp = [100, 80, 120, 60] as const;
+  battle.latest.pokemon.forEach((row, index) => {
+    row.maxHp = 155;
+    row.state.currentHp = {
+      kind: "exact",
+      value: hp[index] as number,
+      full: false,
+      fainted: false,
+    };
+  });
+  battle = activateBattle(setLatestState(battle, battle.latest));
+
+  await mockOwner(page, "task-73-target-e2e");
+  await page.route("**/api/catalog**", (route) =>
+    route.fulfill({ json: battleCatalog }),
+  );
+  await page.route(`**/api/resources/${battle.id}`, (route) =>
+    route.fulfill({
+      json: {
+        resourceId: battle.id,
+        revision: battle.revision,
+        payload: battle,
+      },
+    }),
+  );
+  await page.route(`**/api/resources/${battle.id}/lease`, (route) =>
+    route.fulfill({
+      json: { token: "10000000-0000-4000-8000-000000000002" },
+    }),
+  );
+  await page.route("**/api/temporary/**", (route) =>
+    route.fulfill({ status: 404 }),
+  );
+  await page.route("**/api/sync", (route) => route.abort());
+  await page.goto("/");
+  const workspace = page.getByRole("region", {
+    name: "対戦ワークスペース",
+    exact: true,
+  });
+  await workspace.getByLabel("保存対戦ID", { exact: true }).fill(battle.id);
+  await workspace.getByRole("button", { name: "開く", exact: true }).click();
+
+  const field = workspace.locator(".battle-field");
+  await expect(field).toHaveAttribute("aria-label", "実際の場");
+  const ownField = field.locator(".battle-side-own");
+  const opponentField = field.locator(".battle-side-opponent");
+  const targets = workspace.getByRole("region", {
+    name: "計算対象",
+    exact: true,
+  });
+  const actual = targets.getByRole("region", {
+    name: "実際の状態で計算",
+    exact: true,
+  });
+  const undo = workspace.getByRole("button", { name: "Undo", exact: true });
+  const expectRows = async (ownMove: string, opponentMove: string) => {
+    await expect(actual.locator("tbody tr")).toHaveCount(4);
+    await expect(actual.locator("tbody tr td:nth-child(2)")).toHaveText([
+      ownMove,
+      ownMove,
+      opponentMove,
+      opponentMove,
+    ]);
+    await expect(actual.locator("tbody tr td:last-child")).toHaveText([
+      /\d+–\d+/,
+      /\d+–\d+/,
+      /\d+–\d+/,
+      /\d+–\d+/,
+    ]);
+    await expect(actual.getByRole("alert")).toHaveText(
+      "未検証の条件を含みます。計算結果は参考値です。",
+    );
+  };
+
+  await expect(ownField).toContainText("自分甲");
+  await expect(ownField).toContainText("HP: 100 / 155");
+  await expect(opponentField).toContainText("相手甲");
+  await expect(opponentField).toContainText("HP: 120 / 155");
+  await expect(undo).toBeDisabled();
+  await expectRows("試験技一", "試験技二");
+  await workspace.locator(".battle-center").screenshot({
+    path: test.info().outputPath("task-73-target-before.png"),
+  });
+
+  await targets.getByRole("button", { name: "2: 自分乙", exact: true }).click();
+  await expect(
+    targets.getByRole("button", { name: "2: 自分乙", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await expect(field).toHaveAttribute("aria-label", "計算対象の場");
+  await expect(
+    field.getByRole("heading", { name: "自分の計算対象", exact: true }),
+  ).toBeVisible();
+  await expect(ownField).toContainText("自分乙");
+  await expect(ownField).toContainText("HP: 80 / 155");
+  await expect(ownField).toContainText("実際の場: 自分甲");
+  await expect(opponentField).toContainText("相手甲");
+  await expect(opponentField).toContainText("HP: 120 / 155");
+  await expectRows("試験技二", "試験技二");
+  await expect(undo).toBeDisabled();
+
+  await targets.getByRole("button", { name: "2: 相手乙", exact: true }).click();
+  await expect(
+    targets.getByRole("button", { name: "2: 相手乙", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await expect(
+    field.getByRole("heading", { name: "相手の計算対象", exact: true }),
+  ).toBeVisible();
+  await expect(ownField).toContainText("自分乙");
+  await expect(ownField).toContainText("HP: 80 / 155");
+  await expect(ownField).toContainText("実際の場: 自分甲");
+  await expect(opponentField).toContainText("相手乙");
+  await expect(opponentField).toContainText("HP: 60 / 155");
+  await expect(opponentField).toContainText("実際の場: 相手甲");
+  await expectRows("試験技二", "試験技一");
+  await expect(undo).toBeDisabled();
+  await workspace.locator(".battle-center").screenshot({
+    path: test.info().outputPath("task-73-target-after.png"),
+  });
+
+  await workspace
+    .getByRole("button", { name: "自分乙を場に出す", exact: true })
+    .click();
+  await workspace
+    .getByRole("button", { name: "相手乙を場に出す", exact: true })
+    .click();
+  await expect(field).toHaveAttribute("aria-label", "実際の場");
+  await expect(ownField).toContainText("自分乙");
+  await expect(ownField).toContainText("HP: 80 / 155");
+  await expect(opponentField).toContainText("相手乙");
+  await expect(opponentField).toContainText("HP: 60 / 155");
+  await expectRows("試験技二", "試験技一");
+
+  await undo.click();
+  await expect(ownField).toContainText("自分乙");
+  await expect(ownField).toContainText("HP: 80 / 155");
+  await expect(opponentField).toContainText("相手甲");
+  await expect(opponentField).toContainText("HP: 120 / 155");
+  await expectRows("試験技二", "試験技二");
+
+  await undo.click();
+  await expect(ownField).toContainText("自分甲");
+  await expect(ownField).toContainText("HP: 100 / 155");
+  await expect(opponentField).toContainText("相手甲");
+  await expect(opponentField).toContainText("HP: 120 / 155");
+  await expectRows("試験技一", "試験技二");
+
+  const redo = workspace.getByRole("button", { name: "Redo", exact: true });
+  await redo.click();
+  await expect(ownField).toContainText("自分乙");
+  await expect(ownField).toContainText("HP: 80 / 155");
+  await expect(opponentField).toContainText("相手甲");
+  await expect(opponentField).toContainText("HP: 120 / 155");
+  await expectRows("試験技二", "試験技二");
+
+  await redo.click();
+  await expect(ownField).toContainText("自分乙");
+  await expect(ownField).toContainText("HP: 80 / 155");
+  await expect(opponentField).toContainText("相手乙");
+  await expect(opponentField).toContainText("HP: 60 / 155");
+  await expectRows("試験技二", "試験技一");
 });
 
 test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・終了する", async ({

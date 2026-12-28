@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { Battle, BattleState } from "../../../packages/domain/src/battle";
+import type { CalculationTargets } from "./battleCalculationModel";
 import { hpPresentation } from "./battleHpPresentation";
 import type { NamedEntry } from "./CatalogChoice";
 
@@ -74,29 +75,54 @@ export function PokemonFrame({
 export function BattlefieldPreview({
   battle,
   species,
+  targets,
 }: {
   battle: Battle;
   species: NamedEntry[];
+  targets?: CalculationTargets;
 }) {
+  const calculationTarget = targets !== undefined;
   return (
-    <section aria-label="実際の場" className="battle-field">
+    <section
+      aria-label={calculationTarget ? "計算対象の場" : "実際の場"}
+      className="battle-field"
+    >
       {(["own", "opponent"] as const).map((side) => {
+        const activeMemberId = battle.latest?.activeSlots[side][0];
+        const displayedMemberId = calculationTarget
+          ? targets[side]
+          : activeMemberId;
         const member = battle[side].find(
-          (member) =>
-            member && member.id === battle.latest?.activeSlots[side][0],
+          (member) => member && member.id === displayedMemberId,
+        );
+        const activeMember = battle[side].find(
+          (member) => member && member.id === activeMemberId,
         );
         const row = battle.latest?.pokemon.find(
           (row) => row.pokemonId === member?.id,
         );
+        const sideLabel = side === "own" ? "自分" : "相手";
         return (
           <div key={side} className={`battle-side battle-side-${side}`}>
-            <h4>{side === "own" ? "自分の場" : "相手の場"}</h4>
+            <h4>
+              {calculationTarget
+                ? `${sideLabel}の計算対象`
+                : `${sideLabel}の場`}
+            </h4>
+            {calculationTarget && activeMemberId !== displayedMemberId && (
+              <p>
+                実際の場:{" "}
+                {activeMember
+                  ? pokemonName(species, activeMember.speciesId)
+                  : "未選択"}
+              </p>
+            )}
             <PokemonFrame
               form={member?.speciesId}
               use="artwork"
               name={pokemonName(species, member?.speciesId)}
               hp={row}
-              hpLabel={`${side === "own" ? "自分" : "相手"}の現在HP`}
+              hpLabel={`${calculationTarget ? "計算対象の" : ""}${sideLabel}の現在HP`}
             />
           </div>
         );

@@ -44,6 +44,10 @@ import {
   pokemonName,
 } from "./BattlePresentation";
 import {
+  type CalculationTargets,
+  resolveCalculationTargets,
+} from "./battleCalculationModel";
+import {
   type BattleLocal,
   type LocalBattle,
   openBattleLocal,
@@ -513,6 +517,27 @@ export function BattleEditorView({
   const [reason, setReason] = useState("");
   const [memo, setMemo] = useState("");
   const [tags, setTags] = useState("");
+  const [calculationTargets, setCalculationTargets] = useState<{
+    values: CalculationTargets;
+    followActual: Record<"own" | "opponent", boolean>;
+  }>({
+    values: {
+      own: battle.latest?.activeSlots.own[0] ?? "",
+      opponent: battle.latest?.activeSlots.opponent[0] ?? "",
+    },
+    followActual: { own: true, opponent: true },
+  });
+  const targets = resolveCalculationTargets(battle, {
+    own: calculationTargets.followActual.own
+      ? (battle.latest?.activeSlots.own[0] ?? "")
+      : calculationTargets.values.own,
+    opponent: calculationTargets.followActual.opponent
+      ? (battle.latest?.activeSlots.opponent[0] ?? "")
+      : calculationTargets.values.opponent,
+  });
+  const calculationTargetSelected =
+    !calculationTargets.followActual.own ||
+    !calculationTargets.followActual.opponent;
   const apply = (action: (editor: BattleEditor) => BattleEditor) => {
     try {
       const next = action(editor);
@@ -578,17 +603,27 @@ export function BattleEditorView({
               <>
                 <button
                   type="button"
-                  onClick={() =>
-                    apply((editor) => {
-                      const latest = structuredClone(editor.battle.latest);
-                      if (!latest) throw new Error("Finished");
-                      latest.activeSlots[side] = [member.id];
-                      return editBattle(
-                        editor,
-                        setLatestState(editor.battle, latest),
-                      );
-                    })
-                  }
+                  onClick={() => {
+                    if (
+                      !apply((editor) => {
+                        const latest = structuredClone(editor.battle.latest);
+                        if (!latest) throw new Error("Finished");
+                        latest.activeSlots[side] = [member.id];
+                        return editBattle(
+                          editor,
+                          setLatestState(editor.battle, latest),
+                        );
+                      })
+                    )
+                      return;
+                    setCalculationTargets({
+                      values: { ...targets, [side]: member.id },
+                      followActual: {
+                        ...calculationTargets.followActual,
+                        [side]: true,
+                      },
+                    });
+                  }}
                 >
                   {pokemonName(species, member.speciesId)}を場に出す
                 </button>
@@ -828,8 +863,31 @@ export function BattleEditorView({
               aria-label="実際と仮想の手動状態"
             >
               <h3>場・HP・技とダメージ</h3>
-              <BattlefieldPreview battle={battle} species={species} />
-              {master && <BattleCalculation editor={editor} master={master} />}
+              <BattlefieldPreview
+                battle={battle}
+                species={species}
+                {...(master && calculationTargetSelected ? { targets } : {})}
+              />
+              {master && (
+                <BattleCalculation
+                  editor={editor}
+                  master={master}
+                  targets={targets}
+                  change={(next) =>
+                    setCalculationTargets({
+                      values: next,
+                      followActual: {
+                        own:
+                          calculationTargets.followActual.own &&
+                          next.own === targets.own,
+                        opponent:
+                          calculationTargets.followActual.opponent &&
+                          next.opponent === targets.opponent,
+                      },
+                    })
+                  }
+                />
+              )}
               {!master && (
                 <p className="battle-section-hint">
                   技・ダメージ比較は、この対戦の検索カタログを取得すると利用できます。

@@ -7,6 +7,7 @@ import {
   finishBattle,
   prepareBattle,
   revealBattleInfo,
+  setLatestState,
   setOpponent,
   setSelection,
 } from "../../../packages/domain/src/battle";
@@ -26,6 +27,7 @@ import {
 } from "../../../packages/domain/src/index";
 import type { SyncSession } from "../../../packages/sync/src/session.mjs";
 import build from "../../../tests/fixtures/domain/build-v1.json";
+import catalogFixture from "../../../tests/fixtures/m04-catalog.json";
 import { BattleCalculation, type BattleCatalog } from "./BattleCalculation";
 import { BattlefieldPreview, PokemonFrame } from "./BattlePresentation";
 import {
@@ -35,6 +37,7 @@ import {
   BattleWorkspace,
   battlePreparationStep,
 } from "./BattleWorkspace";
+import { battleCalculations, opponentBaseline } from "./battleCalculationModel";
 import { openBattleLocal } from "./battleLocal";
 import { CatalogChoice } from "./CatalogChoice";
 
@@ -76,6 +79,7 @@ type Node = ReactElement<{
   disabled?: boolean;
   form?: string;
   name?: string;
+  hp?: BattleState["pokemon"][number];
   editor?: BattleEditor;
   "aria-label"?: string;
   "aria-live"?: string;
@@ -276,6 +280,104 @@ function twoOwnMembers() {
       ),
     ),
   );
+}
+function twoSideMembers() {
+  const editor = twoOwnMembers();
+  for (const [index, speciesId] of (
+    ["ownalpha", "ownbeta"] as const
+  ).entries()) {
+    const member = editor.battle.own[index];
+    if (!member?.startBuild) throw new Error("Missing own member");
+    member.speciesId = showdownIdSchema.parse(speciesId);
+    member.startBuild = {
+      ...member.startBuild,
+      speciesId: member.speciesId,
+      abilityId: showdownIdSchema.parse("pressure"),
+      moves: [showdownIdSchema.parse(index === 0 ? "tackle" : "bodyslam")],
+    };
+  }
+  let battle = setOpponent(editor.battle, 0, "oppalpha", id(41));
+  battle = setOpponent(battle, 1, "oppbeta", id(42));
+  for (const [slot, move] of [
+    [0, "tackle"],
+    [1, "bodyslam"],
+  ] as const) {
+    const member = battle.opponent[slot];
+    if (!member) throw new Error("Missing opponent");
+    battle = revealBattleInfo(battle, {
+      ...member.revealed,
+      moves: [showdownIdSchema.parse(move)],
+    });
+  }
+  const latest = structuredClone(battle.latest);
+  if (!latest) throw new Error("Missing latest state");
+  latest.activeSlots = {
+    own: [uuidSchema.parse(id(22))],
+    opponent: [uuidSchema.parse(id(41))],
+  };
+  const hp = new Map([
+    [id(22), 101],
+    [id(40), 102],
+    [id(41), 103],
+    [id(42), 104],
+  ]);
+  for (const row of latest.pokemon) {
+    const value = hp.get(row.pokemonId);
+    if (value === undefined) throw new Error("Missing HP");
+    row.maxHp = 155;
+    row.state.currentHp = {
+      kind: "exact",
+      value,
+      full: false,
+      fainted: false,
+    };
+  }
+  battle = setLatestState(battle, latest);
+  return createBattleEditor(battle);
+}
+function targetCatalog(): BattleCatalog {
+  const seed = catalogFixture.master.species[0];
+  if (!seed) throw new Error("Missing catalog seed");
+  const species = [
+    ["ownalpha", "自分甲"],
+    ["ownbeta", "自分乙"],
+    ["oppalpha", "相手甲"],
+    ["oppbeta", "相手乙"],
+  ].map(([id, nameJa]) => ({ ...seed, id, nameJa }));
+  return {
+    ...catalogFixture.master,
+    dataVersion: "v",
+    species,
+    rulesets: catalogFixture.master.rulesets.map((ruleset) => ({
+      ...ruleset,
+      id: "r",
+      species: species.map((entry) => entry.id),
+    })),
+  } as unknown as BattleCatalog;
+}
+function targetUi(tree: unknown) {
+  const preview = elements(tree).find((e) => e.type === BattlefieldPreview);
+  const calculation = elements(tree).find((e) => e.type === BattleCalculation);
+  if (!preview || !calculation) throw new Error("Missing calculation UI");
+  return {
+    preview: preview.props as unknown as Parameters<
+      typeof BattlefieldPreview
+    >[0],
+    calculation: calculation.props as unknown as Parameters<
+      typeof BattleCalculation
+    >[0],
+  };
+}
+function previewFrames(tree: unknown) {
+  return elements(BattlefieldPreview(targetUi(tree).preview)).filter(
+    (e) => e.type === PokemonFrame,
+  );
+}
+function clickTarget(tree: unknown, label: string) {
+  button(
+    BattleCalculation(targetUi(tree).calculation),
+    label,
+  ).props.onClick?.();
 }
 function loadedMaster(editor: BattleEditor): BattleCatalog {
   return {
@@ -1905,46 +2007,419 @@ it("競合の再送は確認した最新端末編集を使い、別タブの変�
   expect(editor).toEqual(before);
 });
 
-it("計算対象ボタンは場・選出を変えず、対象の消失後は旧計算を閉じる", () => {
-  const editor = initial();
+it("計算対象を切り替えると場と双方の技行を連動させ、対戦内容は変更しない", () => {
+  let editor = twoSideMembers();
+  const master = targetCatalog();
   const before = structuredClone(editor);
-  const master: BattleCatalog = {
-    dataVersion: "v",
-    species: [
-      {
-        id: build.speciesId,
-        nameJa: "試験個体",
-        baseStats: build.stats,
-        abilities: [],
-        learnset: [],
-        types: [],
-      },
-    ],
-    moves: [],
-    abilities: [],
-    items: [],
-    types: [],
-    rulesets: [],
-  };
   const render = () => {
     hooks.cursor = 0;
-    return BattleCalculation({ editor, master });
+    return BattleEditorView({
+      editor,
+      change: (next) => {
+        editor = next;
+      },
+      species: master.species,
+      master,
+    });
   };
-  const buttons = (tree: unknown) =>
-    elements(tree).filter((e) => e.type === "button");
-  buttons(render())[0]?.props.onClick?.();
-  buttons(render())[1]?.props.onClick?.();
-  const tree = render();
-  const comparison = elements(tree).find((e) => typeof e.type === "function");
-  expect(comparison?.props).toMatchObject({
-    targets: { own: id(22), opponent: id(23) },
+  const previewDescription = (input: unknown) => {
+    const preview = BattlefieldPreview(targetUi(input).preview);
+    return {
+      label: preview.props["aria-label"],
+      headings: elements(preview)
+        .filter((entry) => entry.type === "h4")
+        .map(text),
+      actual: elements(preview)
+        .filter(
+          (entry) => entry.type === "p" && text(entry).startsWith("実際の場: "),
+        )
+        .map(text),
+    };
+  };
+  const rows = (
+    targets: Parameters<typeof BattleCalculation>[0]["targets"],
+  ) => {
+    const calculated = battleCalculations(
+      master,
+      editor.battle,
+      opponentBaseline(master, editor.battle, targets.opponent),
+      false,
+      targets,
+    );
+    return {
+      own: [
+        ...new Set(
+          calculated
+            .filter((row) => row.side === "own")
+            .map((row) => row.moveId),
+        ),
+      ],
+      opponent: [
+        ...new Set(
+          calculated
+            .filter((row) => row.side === "opponent")
+            .map((row) => row.moveId),
+        ),
+      ],
+    };
+  };
+
+  let tree = render();
+  const initial = targetUi(tree).calculation.targets;
+  expect(initial).toEqual({ own: id(22), opponent: id(41) });
+  expect(previewFrames(tree).map((e) => e.props.name)).toEqual([
+    "自分甲",
+    "相手甲",
+  ]);
+  expect(previewDescription(tree)).toEqual({
+    label: "実際の場",
+    headings: ["自分の場", "相手の場"],
+    actual: [],
   });
+  expect(rows(initial)).toEqual({ own: ["tackle"], opponent: ["tackle"] });
+
+  clickTarget(render(), "2: 自分乙");
+  tree = render();
+  const ownTargets = targetUi(tree).calculation.targets;
+  expect(ownTargets).toEqual({ own: id(40), opponent: id(41) });
+  expect(previewFrames(tree).map((e) => e.props.name)).toEqual([
+    "自分乙",
+    "相手甲",
+  ]);
+  expect(previewFrames(tree).map((e) => e.props.form)).toEqual([
+    "ownbeta",
+    "oppalpha",
+  ]);
+  expect(previewFrames(tree)[0]?.props.hp).toMatchObject({
+    maxHp: 155,
+    state: { currentHp: { kind: "exact", value: 102 } },
+  });
+  expect(previewDescription(tree)).toEqual({
+    label: "計算対象の場",
+    headings: ["自分の計算対象", "相手の計算対象"],
+    actual: ["実際の場: 自分甲"],
+  });
+  expect(rows(ownTargets)).toEqual({
+    own: ["bodyslam"],
+    opponent: ["tackle"],
+  });
+
+  clickTarget(render(), "2: 相手乙");
+  tree = render();
+  const opponentTargets = targetUi(tree).calculation.targets;
+  expect(opponentTargets).toEqual({ own: id(40), opponent: id(42) });
+  expect(previewFrames(tree).map((e) => e.props.name)).toEqual([
+    "自分乙",
+    "相手乙",
+  ]);
+  expect(previewFrames(tree)[1]?.props.hp).toMatchObject({
+    maxHp: 155,
+    state: { currentHp: { kind: "exact", value: 104 } },
+  });
+  expect(previewDescription(tree)).toEqual({
+    label: "計算対象の場",
+    headings: ["自分の計算対象", "相手の計算対象"],
+    actual: ["実際の場: 自分甲", "実際の場: 相手甲"],
+  });
+  expect(rows(opponentTargets)).toEqual({
+    own: ["bodyslam"],
+    opponent: ["bodyslam"],
+  });
+  expect(button(tree, "Undo").props.disabled).toBe(true);
   expect(editor).toEqual(before);
-  editor.battle = setOpponent(editor.battle, 0, null, id(24));
-  expect(elements(render()).some((e) => typeof e.type === "function")).toBe(
-    false,
-  );
-  expect(editor.battle.latest?.activeSlots).toEqual({ own: [], opponent: [] });
+
+  const actualState = elements(tree).find(
+    (entry) => entry.type === BattleStateFields,
+  ) as ReactElement<Parameters<typeof BattleStateFields>[0]>;
+  actualState.props.change({
+    ...actualState.props.state,
+    pokemon: actualState.props.state.pokemon.map((row, index) =>
+      index === 0 ? { ...row, maxHp: 156 } : row,
+    ),
+  });
+  tree = render();
+  expect(targetUi(tree).calculation.targets).toEqual({
+    own: id(40),
+    opponent: id(42),
+  });
+  expect(previewFrames(tree).map((entry) => entry.props.name)).toEqual([
+    "自分乙",
+    "相手乙",
+  ]);
+  button(tree, "Undo").props.onClick?.();
+  tree = render();
+  expect(targetUi(tree).calculation.targets).toEqual({
+    own: id(40),
+    opponent: id(42),
+  });
+  expect(editor.battle).toEqual(before.battle);
+
+  const emptyActualBattle = structuredClone(editor.battle);
+  if (!emptyActualBattle.latest) throw new Error("Missing latest state");
+  emptyActualBattle.latest.activeSlots.own = [];
+  const emptyActual = BattlefieldPreview({
+    battle: emptyActualBattle,
+    species: master.species,
+    targets: { own: id(40), opponent: id(42) },
+  });
+  expect(
+    elements(emptyActual)
+      .filter(
+        (entry) => entry.type === "p" && text(entry).startsWith("実際の場: "),
+      )
+      .map(text),
+  ).toEqual(["実際の場: 未選択", "実際の場: 相手甲"]);
+});
+
+it("を場に出すとその側の計算対象と場の表示を更新する", () => {
+  let editor = twoSideMembers();
+  const master = targetCatalog();
+  const render = () => {
+    hooks.cursor = 0;
+    return BattleEditorView({
+      editor,
+      change: (next) => {
+        editor = next;
+      },
+      species: master.species,
+      master,
+    });
+  };
+
+  button(render(), "自分乙を場に出す").props.onClick?.();
+  let tree = render();
+  expect(editor.battle.latest?.activeSlots.own).toEqual([id(40)]);
+  expect(targetUi(tree).calculation.targets).toEqual({
+    own: id(40),
+    opponent: id(41),
+  });
+  expect(previewFrames(tree).map((e) => e.props.name)).toEqual([
+    "自分乙",
+    "相手甲",
+  ]);
+  expect(editor.undo).toHaveLength(1);
+
+  button(tree, "相手乙を場に出す").props.onClick?.();
+  tree = render();
+  expect(editor.battle.latest?.activeSlots.opponent).toEqual([id(42)]);
+  expect(targetUi(tree).calculation.targets).toEqual({
+    own: id(40),
+    opponent: id(42),
+  });
+  expect(previewFrames(tree).map((e) => e.props.name)).toEqual([
+    "自分乙",
+    "相手乙",
+  ]);
+  expect(editor.undo).toHaveLength(2);
+
+  button(tree, "Undo").props.onClick?.();
+  tree = render();
+  expect(editor.battle.latest?.activeSlots.opponent).toEqual([id(41)]);
+  expect(targetUi(tree).calculation.targets).toEqual({
+    own: id(40),
+    opponent: id(41),
+  });
+  expect(previewFrames(tree).map((e) => e.props.name)).toEqual([
+    "自分乙",
+    "相手甲",
+  ]);
+  expect(previewFrames(tree).map((e) => e.props.hp?.state.currentHp)).toEqual([
+    { kind: "exact", value: 102, full: false, fainted: false },
+    { kind: "exact", value: 103, full: false, fainted: false },
+  ]);
+
+  button(tree, "Undo").props.onClick?.();
+  tree = render();
+  expect(editor.battle.latest?.activeSlots.own).toEqual([id(22)]);
+  expect(targetUi(tree).calculation.targets).toEqual({
+    own: id(22),
+    opponent: id(41),
+  });
+  expect(previewFrames(tree).map((e) => e.props.name)).toEqual([
+    "自分甲",
+    "相手甲",
+  ]);
+  expect(previewFrames(tree).map((e) => e.props.hp?.state.currentHp)).toEqual([
+    { kind: "exact", value: 101, full: false, fainted: false },
+    { kind: "exact", value: 103, full: false, fainted: false },
+  ]);
+
+  button(tree, "Redo").props.onClick?.();
+  tree = render();
+  expect(targetUi(tree).calculation.targets).toEqual({
+    own: id(40),
+    opponent: id(41),
+  });
+  expect(previewFrames(tree).map((e) => e.props.name)).toEqual([
+    "自分乙",
+    "相手甲",
+  ]);
+  expect(previewFrames(tree).map((e) => e.props.hp?.state.currentHp)).toEqual([
+    { kind: "exact", value: 102, full: false, fainted: false },
+    { kind: "exact", value: 103, full: false, fainted: false },
+  ]);
+
+  button(tree, "Redo").props.onClick?.();
+  tree = render();
+  expect(targetUi(tree).calculation.targets).toEqual({
+    own: id(40),
+    opponent: id(42),
+  });
+  expect(previewFrames(tree).map((e) => e.props.name)).toEqual([
+    "自分乙",
+    "相手乙",
+  ]);
+  expect(previewFrames(tree).map((e) => e.props.hp?.state.currentHp)).toEqual([
+    { kind: "exact", value: 102, full: false, fainted: false },
+    { kind: "exact", value: 104, full: false, fainted: false },
+  ]);
+});
+
+it("カタログ未取得時も手動の場変更とUndo/Redoに表示対象を追従させる", () => {
+  let editor = twoSideMembers();
+  const species = targetCatalog().species;
+  const render = () => {
+    hooks.cursor = 0;
+    return BattleEditorView({
+      editor,
+      change: (next) => {
+        editor = next;
+      },
+      species,
+    });
+  };
+  const preview = (input: unknown) => {
+    const field = elements(input).find(
+      (entry) => entry.type === BattlefieldPreview,
+    );
+    if (!field) throw new Error("Missing battlefield preview");
+    return BattlefieldPreview(
+      field.props as Parameters<typeof BattlefieldPreview>[0],
+    );
+  };
+  const names = (input: unknown) =>
+    elements(preview(input))
+      .filter((entry) => entry.type === PokemonFrame)
+      .map((entry) => entry.props.name);
+
+  let tree = render();
+  expect(preview(tree).props["aria-label"]).toBe("実際の場");
+  expect(names(tree)).toEqual(["自分甲", "相手甲"]);
+
+  button(tree, "自分乙を場に出す").props.onClick?.();
+  tree = render();
+  expect(names(tree)).toEqual(["自分乙", "相手甲"]);
+
+  button(tree, "Undo").props.onClick?.();
+  tree = render();
+  expect(names(tree)).toEqual(["自分甲", "相手甲"]);
+
+  button(tree, "Redo").props.onClick?.();
+  tree = render();
+  expect(names(tree)).toEqual(["自分乙", "相手甲"]);
+});
+
+it("計算対象を選んだ後にカタログが失われると同じ対戦でも実際の場へ戻す", () => {
+  let editor = twoSideMembers();
+  const master = targetCatalog();
+  let available: BattleCatalog | undefined = master;
+  const render = () => {
+    hooks.cursor = 0;
+    return BattleEditorView({
+      editor,
+      change: (next) => {
+        editor = next;
+      },
+      species: master.species,
+      ...(available ? { master: available } : {}),
+    });
+  };
+  const preview = (input: unknown) => {
+    const field = elements(input).find(
+      (entry) => entry.type === BattlefieldPreview,
+    );
+    if (!field) throw new Error("Missing battlefield preview");
+    return BattlefieldPreview(
+      field.props as Parameters<typeof BattlefieldPreview>[0],
+    );
+  };
+  const frames = (input: unknown) =>
+    elements(preview(input)).filter((entry) => entry.type === PokemonFrame);
+
+  clickTarget(render(), "2: 自分乙");
+  let tree = render();
+  expect(preview(tree).props["aria-label"]).toBe("計算対象の場");
+  expect(frames(tree).map((entry) => entry.props.name)).toEqual([
+    "自分乙",
+    "相手甲",
+  ]);
+
+  available = undefined;
+  tree = render();
+  expect(preview(tree).props["aria-label"]).toBe("実際の場");
+  expect(frames(tree).map((entry) => entry.props.name)).toEqual([
+    "自分甲",
+    "相手甲",
+  ]);
+  expect(frames(tree).map((entry) => entry.props.hp?.state.currentHp)).toEqual([
+    { kind: "exact", value: 101, full: false, fainted: false },
+    { kind: "exact", value: 103, full: false, fainted: false },
+  ]);
+});
+
+it("計算対象のメンバーを置換すると旧対象の表示と比較を閉じる", () => {
+  let editor = twoSideMembers();
+  const master = targetCatalog();
+  const render = () => {
+    hooks.cursor = 0;
+    return BattleEditorView({
+      editor,
+      change: (next) => {
+        editor = next;
+      },
+      species: master.species,
+      master,
+    });
+  };
+
+  clickTarget(render(), "2: 自分乙");
+  clickTarget(render(), "2: 相手乙");
+  expect(targetUi(render()).calculation.targets).toEqual({
+    own: id(40),
+    opponent: id(42),
+  });
+
+  editor.battle = setOpponent(editor.battle, 1, "oppalpha", id(43));
+  let tree = render();
+  const calculation = targetUi(tree).calculation;
+  expect(calculation.targets).toEqual({ own: id(40), opponent: "" });
+  expect(previewFrames(tree).map((e) => e.props.name)).toEqual([
+    "自分乙",
+    "未知のポケモン",
+  ]);
+  const calculationTree = BattleCalculation(calculation);
+  expect(
+    elements(calculationTree).some(
+      (e) =>
+        e.type === "p" &&
+        text(e.props.children) ===
+          "計算対象を選んでください。準備中も計算できます。",
+    ),
+  ).toBe(true);
+  expect(
+    elements(calculationTree).some((e) => typeof e.type === "function"),
+  ).toBe(false);
+
+  button(calculationTree, "1: 自分甲").props.onClick?.();
+  tree = render();
+  expect(targetUi(tree).calculation.targets).toEqual({
+    own: id(22),
+    opponent: "",
+  });
+  expect(previewFrames(tree).map((e) => e.props.name)).toEqual([
+    "自分甲",
+    "未知のポケモン",
+  ]);
 });
 
 it("HP入力は不明を保持し、正確値と割合値を別契約として渡す", () => {
@@ -2177,7 +2652,7 @@ it("拒否したHP入力を保存値へ戻し、別項目の正常な編集後�
   field(fields(), "正確HP").props.onChange?.({ target: { value: "5" } });
   const input = () => {
     const element = field(fields(), "正確HP");
-    hooks.cursor = 5;
+    hooks.cursor = 6;
     return (
       element.type as (props: unknown) => ReactElement<{
         value: unknown;
