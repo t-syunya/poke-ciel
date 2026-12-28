@@ -284,7 +284,7 @@ export function BattleCalculation({
   editor: BattleEditor;
   master: BattleCatalog;
   targets: CalculationTargets;
-  change: (targets: CalculationTargets) => void;
+  change: (targets: CalculationTargets, side: "own" | "opponent") => void;
 }) {
   // View-only targets never change actual active slots or persisted selections.
   const resolved = resolveCalculationTargets(editor.battle, targets);
@@ -334,7 +334,9 @@ export function BattleCalculation({
                   key={member.id}
                   type="button"
                   aria-pressed={resolved[side] === member.id}
-                  onClick={() => change({ ...resolved, [side]: member.id })}
+                  onClick={() =>
+                    change({ ...resolved, [side]: member.id }, side)
+                  }
                 >
                   {index + 1}:{" "}
                   {master.species.find((row) => row.id === member.speciesId)

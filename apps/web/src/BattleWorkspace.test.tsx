@@ -2212,6 +2212,7 @@ it("を場に出すとその側の計算対象と場の表示を更新する", (
   ]);
   expect(editor.undo).toHaveLength(2);
 
+  clickTarget(tree, "2: 自分乙");
   button(tree, "Undo").props.onClick?.();
   tree = render();
   expect(editor.battle.latest?.activeSlots.opponent).toEqual([id(41)]);
@@ -2232,15 +2233,15 @@ it("を場に出すとその側の計算対象と場の表示を更新する", (
   tree = render();
   expect(editor.battle.latest?.activeSlots.own).toEqual([id(22)]);
   expect(targetUi(tree).calculation.targets).toEqual({
-    own: id(22),
+    own: id(40),
     opponent: id(41),
   });
   expect(previewFrames(tree).map((e) => e.props.name)).toEqual([
-    "自分甲",
+    "自分乙",
     "相手甲",
   ]);
   expect(previewFrames(tree).map((e) => e.props.hp?.state.currentHp)).toEqual([
-    { kind: "exact", value: 101, full: false, fainted: false },
+    { kind: "exact", value: 102, full: false, fainted: false },
     { kind: "exact", value: 103, full: false, fainted: false },
   ]);
 

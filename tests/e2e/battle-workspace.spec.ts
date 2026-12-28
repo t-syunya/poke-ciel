@@ -1271,11 +1271,17 @@ test("手持ちと対面の画像を使い分け、対象切替と画像404で�
 test("計算対象を切り替えると中央列の場と双方の技が追従し、Undoを増やさない", async ({
   page,
 }) => {
+  const longTargetNames = {
+    ownA: "TASK-73 自分側の長い表示名を持つ試験対象甲",
+    ownB: "TASK-73 自分側の長い表示名を持つ試験対象乙",
+    oppA: "TASK-73 相手側の長い表示名を持つ試験対象甲",
+    oppB: "TASK-73 相手側の長い表示名を持つ試験対象乙",
+  } as const;
   const targetSpecies = [
-    { id: "task73owna", nameJa: "自分甲" },
-    { id: "task73ownb", nameJa: "自分乙" },
-    { id: "task73oppa", nameJa: "相手甲" },
-    { id: "task73oppb", nameJa: "相手乙" },
+    { id: "task73owna", nameJa: longTargetNames.ownA },
+    { id: "task73ownb", nameJa: longTargetNames.ownB },
+    { id: "task73oppa", nameJa: longTargetNames.oppA },
+    { id: "task73oppb", nameJa: longTargetNames.oppB },
   ] as const;
   const battleCatalog = structuredClone(catalog);
   const seed = battleCatalog.master.species[0];
@@ -1288,6 +1294,9 @@ test("計算対象を切り替えると中央列の場と双方の技が追従�
     id,
     nameJa,
   }));
+  battleCatalog.master.species.sort((first, second) =>
+    first.id < second.id ? -1 : first.id > second.id ? 1 : 0,
+  );
   ruleset.species = targetSpecies.map(({ id }) => id);
   battleCatalog.sha256 = createHash("sha256")
     .update(encode(battleCatalog.master))
@@ -1453,9 +1462,9 @@ test("計算対象を切り替えると中央列の場と双方の技が追従�
     );
   };
 
-  await expect(ownField).toContainText("自分甲");
+  await expect(ownField).toContainText(longTargetNames.ownA);
   await expect(ownField).toContainText("HP: 100 / 155");
-  await expect(opponentField).toContainText("相手甲");
+  await expect(opponentField).toContainText(longTargetNames.oppA);
   await expect(opponentField).toContainText("HP: 120 / 155");
   await expect(undo).toBeDisabled();
   await expectRows("試験技一", "試験技二");
@@ -1463,80 +1472,123 @@ test("計算対象を切り替えると中央列の場と双方の技が追従�
     path: test.info().outputPath("task-73-target-before.png"),
   });
 
-  await targets.getByRole("button", { name: "2: 自分乙", exact: true }).click();
-  await expect(
-    targets.getByRole("button", { name: "2: 自分乙", exact: true }),
-  ).toHaveAttribute("aria-pressed", "true");
+  const ownTarget = targets.getByRole("button", {
+    name: `2: ${longTargetNames.ownB}`,
+    exact: true,
+  });
+  await ownTarget.click();
+  await expect(ownTarget).toHaveAttribute("aria-pressed", "true");
   await expect(field).toHaveAttribute("aria-label", "計算対象の場");
   await expect(
     field.getByRole("heading", { name: "自分の計算対象", exact: true }),
   ).toBeVisible();
-  await expect(ownField).toContainText("自分乙");
+  await expect(ownField).toContainText(longTargetNames.ownB);
   await expect(ownField).toContainText("HP: 80 / 155");
-  await expect(ownField).toContainText("実際の場: 自分甲");
-  await expect(opponentField).toContainText("相手甲");
+  await expect(ownField).toContainText(`実際の場: ${longTargetNames.ownA}`);
+  await expect(opponentField).toContainText(longTargetNames.oppA);
   await expect(opponentField).toContainText("HP: 120 / 155");
   await expectRows("試験技二", "試験技二");
   await expect(undo).toBeDisabled();
 
-  await targets.getByRole("button", { name: "2: 相手乙", exact: true }).click();
-  await expect(
-    targets.getByRole("button", { name: "2: 相手乙", exact: true }),
-  ).toHaveAttribute("aria-pressed", "true");
+  const opponentTarget = targets.getByRole("button", {
+    name: `2: ${longTargetNames.oppB}`,
+    exact: true,
+  });
+  await opponentTarget.click();
+  await expect(opponentTarget).toHaveAttribute("aria-pressed", "true");
   await expect(
     field.getByRole("heading", { name: "相手の計算対象", exact: true }),
   ).toBeVisible();
-  await expect(ownField).toContainText("自分乙");
+  await expect(ownField).toContainText(longTargetNames.ownB);
   await expect(ownField).toContainText("HP: 80 / 155");
-  await expect(ownField).toContainText("実際の場: 自分甲");
-  await expect(opponentField).toContainText("相手乙");
+  await expect(ownField).toContainText(`実際の場: ${longTargetNames.ownA}`);
+  await expect(opponentField).toContainText(longTargetNames.oppB);
   await expect(opponentField).toContainText("HP: 60 / 155");
-  await expect(opponentField).toContainText("実際の場: 相手甲");
+  await expect(opponentField).toContainText(
+    `実際の場: ${longTargetNames.oppA}`,
+  );
   await expectRows("試験技二", "試験技一");
   await expect(undo).toBeDisabled();
   await workspace.locator(".battle-center").screenshot({
     path: test.info().outputPath("task-73-target-after.png"),
   });
 
-  await workspace
-    .getByRole("button", { name: "自分乙を場に出す", exact: true })
-    .click();
-  await workspace
-    .getByRole("button", { name: "相手乙を場に出す", exact: true })
-    .click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  const center = workspace.locator(".battle-center");
+  const centerBox = await center.boundingBox();
+  if (!centerBox) throw new Error("Missing center column at 390px");
+  expect(centerBox.x).toBeGreaterThanOrEqual(0);
+  expect(centerBox.x + centerBox.width).toBeLessThanOrEqual(390);
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(390);
+  await expect
+    .poll(() =>
+      center.evaluate((element) => ({
+        columnFits: element.scrollWidth <= element.clientWidth + 1,
+        contentFits: Array.from(
+          element.querySelectorAll(
+            ".battle-field, .battle-side, .battle-comparisons > section, table",
+          ),
+        ).every((child) => child.scrollWidth <= child.clientWidth + 1),
+      })),
+    )
+    .toEqual({ columnFits: true, contentFits: true });
+  await expect(ownTarget).toBeVisible();
+  await expect(opponentTarget).toBeVisible();
+  await expect(ownField).toContainText(longTargetNames.ownB);
+  await expect(ownField).toContainText(`実際の場: ${longTargetNames.ownA}`);
+  await expect(opponentField).toContainText(longTargetNames.oppB);
+  await expect(opponentField).toContainText(
+    `実際の場: ${longTargetNames.oppA}`,
+  );
+  await expectRows("試験技二", "試験技一");
+
+  const ownSendOut = workspace.getByRole("button", {
+    name: `${longTargetNames.ownB}を場に出す`,
+    exact: true,
+  });
+  const opponentSendOut = workspace.getByRole("button", {
+    name: `${longTargetNames.oppB}を場に出す`,
+    exact: true,
+  });
+  await expect(ownSendOut).toBeVisible();
+  await expect(opponentSendOut).toBeVisible();
+  await ownSendOut.click();
+  await opponentSendOut.click();
   await expect(field).toHaveAttribute("aria-label", "実際の場");
-  await expect(ownField).toContainText("自分乙");
+  await expect(ownField).toContainText(longTargetNames.ownB);
   await expect(ownField).toContainText("HP: 80 / 155");
-  await expect(opponentField).toContainText("相手乙");
+  await expect(opponentField).toContainText(longTargetNames.oppB);
   await expect(opponentField).toContainText("HP: 60 / 155");
   await expectRows("試験技二", "試験技一");
 
   await undo.click();
-  await expect(ownField).toContainText("自分乙");
+  await expect(ownField).toContainText(longTargetNames.ownB);
   await expect(ownField).toContainText("HP: 80 / 155");
-  await expect(opponentField).toContainText("相手甲");
+  await expect(opponentField).toContainText(longTargetNames.oppA);
   await expect(opponentField).toContainText("HP: 120 / 155");
   await expectRows("試験技二", "試験技二");
 
   await undo.click();
-  await expect(ownField).toContainText("自分甲");
+  await expect(ownField).toContainText(longTargetNames.ownA);
   await expect(ownField).toContainText("HP: 100 / 155");
-  await expect(opponentField).toContainText("相手甲");
+  await expect(opponentField).toContainText(longTargetNames.oppA);
   await expect(opponentField).toContainText("HP: 120 / 155");
   await expectRows("試験技一", "試験技二");
 
   const redo = workspace.getByRole("button", { name: "Redo", exact: true });
   await redo.click();
-  await expect(ownField).toContainText("自分乙");
+  await expect(ownField).toContainText(longTargetNames.ownB);
   await expect(ownField).toContainText("HP: 80 / 155");
-  await expect(opponentField).toContainText("相手甲");
+  await expect(opponentField).toContainText(longTargetNames.oppA);
   await expect(opponentField).toContainText("HP: 120 / 155");
   await expectRows("試験技二", "試験技二");
 
   await redo.click();
-  await expect(ownField).toContainText("自分乙");
+  await expect(ownField).toContainText(longTargetNames.ownB);
   await expect(ownField).toContainText("HP: 80 / 155");
-  await expect(opponentField).toContainText("相手乙");
+  await expect(opponentField).toContainText(longTargetNames.oppB);
   await expect(opponentField).toContainText("HP: 60 / 155");
   await expectRows("試験技二", "試験技一");
 });

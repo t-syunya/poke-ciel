@@ -873,16 +873,12 @@ export function BattleEditorView({
                   editor={editor}
                   master={master}
                   targets={targets}
-                  change={(next) =>
+                  change={(next, side) =>
                     setCalculationTargets({
                       values: next,
                       followActual: {
-                        own:
-                          calculationTargets.followActual.own &&
-                          next.own === targets.own,
-                        opponent:
-                          calculationTargets.followActual.opponent &&
-                          next.opponent === targets.opponent,
+                        ...calculationTargets.followActual,
+                        [side]: false,
                       },
                     })
                   }
