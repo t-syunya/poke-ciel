@@ -166,19 +166,22 @@ test("履歴の当時版と最新版を独立した仮想下書きで比較す�
   const latest = catalogAt("m04-new");
   const battle = historyBattle(recorded.dataVersion);
   const catalogRequests: string[] = [];
+  let failHistoryRefresh = false;
   await page.route("**/api/resources?kind=battle", (route) =>
-    route.fulfill({
-      json: {
-        items: [
-          {
-            resourceId: battle.id,
-            revision: battle.revision,
-            payload: battle,
+    failHistoryRefresh
+      ? route.fulfill({ status: 500, json: {} })
+      : route.fulfill({
+          json: {
+            items: [
+              {
+                resourceId: battle.id,
+                revision: battle.revision,
+                payload: battle,
+              },
+            ],
+            nextCursor: null,
           },
-        ],
-        nextCursor: null,
-      },
-    }),
+        }),
   );
   await page.route("**/api/catalog**", (route) => {
     const path = new URL(route.request().url()).pathname;
@@ -282,10 +285,10 @@ test("履歴の当時版と最新版を独立した仮想下書きで比較す�
   });
   const latestNormalText = await latestNormal.textContent();
   const latestCriticalText = await latestCritical.textContent();
-  await recordedView
+  const recordedAttackRank = recordedView
     .getByRole("group", { name: "攻撃側", exact: true })
-    .getByLabel("atk ランク", { exact: true })
-    .fill("2");
+    .getByLabel("atk ランク", { exact: true });
+  await recordedAttackRank.fill("2");
   await expect(
     recordedView
       .getByRole("group", { name: "攻撃側", exact: true })
@@ -298,6 +301,28 @@ test("履歴の当時版と最新版を独立した仮想下書きで比較す�
   ).toHaveValue("0");
   await expect(latestNormal).toHaveText(latestNormalText ?? "");
   await expect(latestCritical).toHaveText(latestCriticalText ?? "");
+  const historyRefresh = page.waitForResponse((response) => {
+    const refreshed = new URL(response.url());
+    return (
+      refreshed.pathname === "/api/resources" &&
+      refreshed.searchParams.get("kind") === "battle"
+    );
+  });
+  await page.getByRole("button", { name: "環境統計", exact: true }).click();
+  await expect(history).toBeHidden();
+  failHistoryRefresh = true;
+  await page.getByRole("button", { name: "対戦履歴", exact: true }).click();
+  await historyRefresh;
+  await expect(
+    history.getByRole("alert").filter({ hasText: "対戦履歴を取得できません" }),
+  ).toBeVisible();
+  await expect(comparison).toBeVisible();
+  await expect(recordedAttackRank).toHaveValue("2");
+  await expect(
+    latestView
+      .getByRole("group", { name: "攻撃側", exact: true })
+      .getByLabel("atk ランク", { exact: true }),
+  ).toHaveValue("0");
   const applyUpdate = page.getByRole("button", {
     name: "保存を終えて更新を適用",
   });
@@ -390,6 +415,78 @@ test("履歴の当時版と最新版を独立した仮想下書きで比較す�
   ).toEqual([]);
   await comparison.getByRole("button", { name: "比較を閉じる" }).click();
   await expect(comparison).toHaveCount(0);
+});
+
+test("比較中に別の履歴へ切り替えると、切り替え先の個体を対象にする", async ({
+  page,
+}) => {
+  const recorded = catalogAt("m04-old");
+  const latest = catalogAt("m04-new");
+  const first = historyBattle(recorded.dataVersion);
+  const second = {
+    ...historyBattle(recorded.dataVersion),
+    startedAt: "2026-12-05T00:00:00.000Z",
+  };
+  const firstOwn = first.own.find((member) => member?.startBuild)?.id;
+  const secondOwn = second.own.find((member) => member?.startBuild)?.id;
+  if (!firstOwn || !secondOwn)
+    throw new Error("Missing history battle individual");
+  await page.route("**/api/resources?kind=battle", (route) =>
+    route.fulfill({
+      json: {
+        items: [
+          {
+            resourceId: first.id,
+            revision: first.revision,
+            payload: first,
+          },
+          {
+            resourceId: second.id,
+            revision: second.revision,
+            payload: second,
+          },
+        ],
+        nextCursor: null,
+      },
+    }),
+  );
+  await page.route("**/api/catalog**", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    return route.fulfill({
+      json: path === "/api/catalog" ? latest : recorded,
+    });
+  });
+  await page.goto(url);
+  await page.getByRole("button", { name: "対戦履歴" }).click();
+  const history = page.locator("#workspace-history");
+  const compare = history.getByRole("button", {
+    name: "当時版と最新版を比較",
+  });
+  await compare.nth(0).click();
+  const comparison = history.getByRole("region", {
+    name: "履歴の当時版と最新版の計算比較",
+  });
+  const own = comparison.getByRole("combobox", {
+    name: "履歴の自分の個体",
+  });
+  await expect(own).toHaveValue(firstOwn);
+  await expect(
+    comparison
+      .getByRole("region", { name: "通常（命中時）", exact: true })
+      .first(),
+  ).toContainText("ダメージ");
+  await compare.nth(1).click();
+  await expect(own).toHaveValue(secondOwn);
+  await expect(
+    comparison.getByText(
+      "履歴に計算できる自分の開始構築と相手の個体がありません。",
+    ),
+  ).toHaveCount(0);
+  await expect(
+    comparison
+      .getByRole("region", { name: "通常（命中時）", exact: true })
+      .first(),
+  ).toContainText("ダメージ");
 });
 
 test("最新版の503・通信失敗では保存済みの古い最新版を代用しない", async ({
@@ -614,6 +711,10 @@ for (const action of ["再検索", "履歴離脱", "ログアウト"]) {
     const history = page.getByRole("button", { name: "対戦履歴" });
     await history.click();
     await expect(page).toHaveTitle("pending");
+    const retained = page
+      .locator("#workspace-history")
+      .getByLabel("開始日時（下限）", { exact: true });
+    await retained.fill("2026-12-06T09:00:00+09:00");
     const name =
       action === "履歴離脱"
         ? "環境統計"
@@ -622,7 +723,10 @@ for (const action of ["再検索", "履歴離脱", "ログアウト"]) {
           : action;
     await page.getByRole("button", { name, exact: true }).click();
     await expect(page).toHaveTitle("aborted");
-    if (action === "履歴離脱") await history.click();
+    if (action === "履歴離脱") {
+      await history.click();
+      await expect(retained).toHaveValue("2026-12-06T09:00:00+09:00");
+    }
     const empty = page.getByText(/終了した対戦はありません/);
     if (action !== "ログアウト") await expect(empty).toBeVisible();
     await page.evaluate(() => window.dispatchEvent(new Event("finish")));

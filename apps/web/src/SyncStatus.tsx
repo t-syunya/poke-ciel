@@ -18,7 +18,7 @@ import { DiscardTemporaryPending } from "./DiscardTemporaryPending";
 import { FreeCalculation } from "./FreeCalculation";
 import { MetaStatistics } from "./MetaStatistics";
 import { TemporaryInfo } from "./TemporaryInfo";
-import { WorkspaceNavigation } from "./WorkspaceNavigation";
+import { WorkspaceNavigation, type WorkspacePage } from "./WorkspaceNavigation";
 
 function isBattleOperation(
   operation: ResourceOperationComparison,
@@ -190,9 +190,13 @@ function ConflictResolution({
 }
 
 export function SyncStatus({
+  workspacePage,
+  onNavigate,
   onUpdateSafety,
   onBattleState,
 }: {
+  workspacePage: WorkspacePage;
+  onNavigate: (page: WorkspacePage) => void;
   onUpdateSafety: (safe: boolean) => void;
   onBattleState: (id: string, active: boolean) => void;
 }) {
@@ -366,6 +370,8 @@ export function SyncStatus({
         }}
       />
       <WorkspaceNavigation
+        current={workspacePage}
+        onNavigate={onNavigate}
         dataNotice={
           !!(state.conflicts || state.blocked) && (
             <p role="alert">
@@ -382,6 +388,7 @@ export function SyncStatus({
             <BattleHistory
               key={`${current.current.owner}:${historyEpoch.current}`}
               session={current.current}
+              visible={workspacePage === "history"}
             />
           ) : null
         }

@@ -40,17 +40,21 @@ export function validPeriod({ from, to }: HistoryFilter) {
   return (from ? instant(from) : -Infinity) <= (to ? instant(to) : Infinity);
 }
 
-export function BattleHistory({ session }: { session: SyncSession }) {
+export function BattleHistory({
+  session,
+  visible,
+}: {
+  session: SyncSession;
+  visible: boolean;
+}) {
   const [filter, setFilter] = useState<HistoryFilter | null>({});
   const [rows, setRows] = useState<History | "failed" | null>(null);
-  const [comparison, setComparison] = useState<string | null>(null);
+  const [comparison, setComparison] = useState<History[number] | null>(null);
   useEffect(() => {
     let request: AbortController | undefined;
-    function refresh() {
+    function search() {
       request?.abort();
-      setRows(null);
-      setComparison(null);
-      if (document.hidden || !filter) return;
+      if (!visible || document.hidden || !filter) return;
       request = new AbortController();
       const { signal } = request;
       const generation = session.generation;
@@ -62,13 +66,17 @@ export function BattleHistory({ session }: { session: SyncSession }) {
         .searchHistory(filter, signal)
         .then(publish, () => publish("failed"));
     }
+    function refresh() {
+      search();
+      if (visible) setRows(null);
+    }
     document.addEventListener("visibilitychange", refresh);
-    refresh();
+    search();
     return () => {
       document.removeEventListener("visibilitychange", refresh);
       request?.abort();
     };
-  }, [session, filter]);
+  }, [session, filter, visible]);
 
   return (
     <>
@@ -107,7 +115,17 @@ export function BattleHistory({ session }: { session: SyncSession }) {
         <button type="submit">履歴を検索</button>
       </form>
       {filter ? (
-        results(rows, comparison, setComparison, session)
+        <>
+          {results(rows, setComparison)}
+          {comparison && (
+            <HistoryCalculation
+              key={String(comparison.id)}
+              session={session}
+              battle={comparison}
+              onClose={() => setComparison(null)}
+            />
+          )}
+        </>
       ) : (
         <p role="alert">
           開始日時の形式・時差・範囲と上下限の順序を確認してください。
@@ -119,9 +137,7 @@ export function BattleHistory({ session }: { session: SyncSession }) {
 
 function results(
   rows: History | "failed" | null,
-  comparison: string | null,
-  setComparison: (id: string | null) => void,
-  session: SyncSession,
+  setComparison: (battle: History[number] | null) => void,
 ) {
   if (rows === null) return <output>対戦履歴を取得中です。</output>;
   if (rows === "failed")
@@ -152,16 +168,9 @@ function results(
               <p>タグ：{result?.tags.join("、")}</p>
               <p>メモ：{result?.memo}</p>
             </details>
-            <button type="button" onClick={() => setComparison(String(id))}>
+            <button type="button" onClick={() => setComparison(battle)}>
               当時版と最新版を比較
             </button>
-            {comparison === String(id) && (
-              <HistoryCalculation
-                session={session}
-                battle={battle}
-                onClose={() => setComparison(null)}
-              />
-            )}
           </li>
         );
       })}

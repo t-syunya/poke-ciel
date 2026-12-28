@@ -11,5 +11,7 @@ describe("準備画面", () => {
       "承認済みアカウントでログインすると自由計算を利用できます。",
     );
     expect(html).toContain('<main class="app-main">');
+    expect(html).toContain('aria-label="機能切り替え"');
+    expect(html.match(/aria-current="page"/g)).toHaveLength(1);
   });
 });
