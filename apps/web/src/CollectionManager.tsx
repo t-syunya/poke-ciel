@@ -26,8 +26,13 @@ import {
   individualViolationFields,
   reviewCollection,
 } from "./collectionReviewModel";
-import { rulesetDisplayName, statLabels } from "./freeCalculationPresentation";
-import { NatureChoice } from "./NatureChoice";
+import {
+  catalogDisplayName,
+  rulesetDisplayName,
+  statLabels,
+  validationReasonsLabel,
+} from "./freeCalculationPresentation";
+import { NatureChoice, natureChoices } from "./NatureChoice";
 import { assertOwnStatPoints } from "./ownStatPoints";
 
 export { assertOwnStatPoints } from "./ownStatPoints";
@@ -115,11 +120,11 @@ function savedMessage(
     notices.push("端末の保存版を使用して指定ルールを検査しました。");
   if (review?.legality.status === "illegal")
     notices.push(
-      `警告: 指定ルールに違反しています（${review.legality.reasons.join(" / ")}）。`,
+      `警告: 指定ルールに違反しています（${validationReasonsLabel(review.legality.reasons)}）。`,
     );
   if (review?.legality.status === "unsupported")
     notices.push(
-      `警告: 指定ルールを確認できませんでした（${review.legality.reasons.join(" / ")}）。`,
+      `警告: 指定ルールを確認できませんでした（${validationReasonsLabel(review.legality.reasons)}）。`,
     );
   return `端末に保存しました。クラウドへの反映は同期状態を確認してください。${notices.length ? ` ${notices.join(" ")}` : ""}`;
 }
@@ -207,6 +212,153 @@ export type CollectionCatalog = {
   moves: NamedEntry[];
   rulesets: (NamedEntry & { species?: string[]; items?: string[] })[];
 };
+
+const localCollectionStatusLabels: Record<string, string> = {
+  synced: "同期済み",
+  pending: "未同期",
+  trashed: "ゴミ箱",
+  conflict: "競合",
+  blocked: "保存停止",
+};
+
+function localCollectionStatusLabel(status: string) {
+  return Object.hasOwn(localCollectionStatusLabels, status)
+    ? (localCollectionStatusLabels[status] ?? "確認が必要")
+    : "確認が必要";
+}
+
+function collectionBaseDisplayName(
+  payload: CollectionResource,
+  catalog: CollectionCatalog | undefined,
+) {
+  if (payload.kind === "individual")
+    return catalog
+      ? catalogDisplayName(catalog.species, payload.build.speciesId)
+      : "名称不明";
+  return payload.name.trim() || "名称不明";
+}
+
+function collectionMemoLabel(item: { payload: CollectionResource }) {
+  if (item.payload.kind !== "individual") return "";
+  const memo = Array.from(item.payload.memo.replace(/\s+/g, " ").trim());
+  const snippet = memo.slice(0, 24).join("");
+  return memo.length > 24 ? `${snippet}…` : snippet;
+}
+
+type CollectionIdentityField = { label: string; value: string };
+
+function catalogEntryName(
+  entries: readonly NamedEntry[] | undefined,
+  id: string | null,
+) {
+  if (!id) return "未選択";
+  return (
+    entries?.find((entry) => entry.id === id)?.nameJa?.trim() || "名称不明"
+  );
+}
+
+function collectionIndividualIdentity(
+  payload: Extract<CollectionResource, { kind: "individual" }>,
+  catalog: CollectionCatalog | undefined,
+): CollectionIdentityField[] {
+  const nature = payload.build.natureId
+    ? (natureChoices.find((entry) => entry.id === payload.build.natureId)
+        ?.nameJa ?? "名称不明")
+    : "未設定";
+  return [
+    { label: "レベル", value: `Lv${payload.build.level}` },
+    { label: "性格", value: nature },
+    {
+      label: "特性",
+      value: catalogEntryName(catalog?.abilities, payload.build.abilityId),
+    },
+    {
+      label: "持ち物",
+      value: catalogEntryName(catalog?.items, payload.build.itemId),
+    },
+  ];
+}
+
+function collectionIndividualDescription(
+  payload: Extract<CollectionResource, { kind: "individual" }>,
+  catalog: CollectionCatalog | undefined,
+) {
+  const memo = collectionMemoLabel({ payload });
+  return [
+    memo ? `メモ: ${memo}` : "",
+    ...collectionIndividualIdentity(payload, catalog).map(
+      ({ label, value }) => `${label}: ${value}`,
+    ),
+  ]
+    .filter(Boolean)
+    .join(" / ");
+}
+
+export function collectionDisplayLabels(
+  items: readonly { payload: CollectionResource }[],
+  catalog?: CollectionCatalog,
+) {
+  const baseLabels = items.map(({ payload }) =>
+    collectionBaseDisplayName(payload, catalog),
+  );
+  const baseCounts = new Map<string, number>();
+  for (const label of baseLabels)
+    baseCounts.set(label, (baseCounts.get(label) ?? 0) + 1);
+  const suffixParts = items.map((item, index) => {
+    const base = baseLabels[index] ?? "名称不明";
+    if ((baseCounts.get(base) ?? 0) < 2) return [];
+    const memo = collectionMemoLabel(item);
+    return memo ? [`メモ: ${memo}`] : [];
+  });
+  const formattedLabels = () =>
+    items.map((_, index) => {
+      const base = baseLabels[index] ?? "名称不明";
+      const suffix = suffixParts[index] ?? [];
+      return suffix.length ? `${base}（${suffix.join(" / ")}）` : base;
+    });
+  const labelCounts = (labels: readonly string[]) => {
+    const counts = new Map<string, number>();
+    for (const label of labels) counts.set(label, (counts.get(label) ?? 0) + 1);
+    return counts;
+  };
+  const labelsAfterMemo = formattedLabels();
+  const memoCounts = labelCounts(labelsAfterMemo);
+  const duplicateGroups = new Map<string, number[]>();
+  for (const [index, label] of labelsAfterMemo.entries()) {
+    if ((memoCounts.get(label) ?? 0) < 2) continue;
+    duplicateGroups.set(label, [...(duplicateGroups.get(label) ?? []), index]);
+  }
+  for (const indices of duplicateGroups.values()) {
+    const identities = indices.map((index) => {
+      const item = items[index];
+      return item?.payload.kind === "individual"
+        ? collectionIndividualIdentity(item.payload, catalog)
+        : null;
+    });
+    if (identities.some((identity) => identity === null)) continue;
+    const fields = identities[0] ?? [];
+    for (const [fieldIndex, field] of fields.entries()) {
+      const values = identities.map(
+        (identity) => identity?.[fieldIndex]?.value ?? "",
+      );
+      if (new Set(values).size < 2) continue;
+      for (const [position, index] of indices.entries()) {
+        const value = values[position];
+        if (value) suffixParts[index]?.push(`${field.label}: ${value}`);
+      }
+    }
+  }
+  const labels = formattedLabels();
+  const counts = labelCounts(labels);
+  const seen = new Map<string, number>();
+  return labels.map((label) => {
+    if (counts.get(label) === 1) return label;
+    let ordinal = (seen.get(label) ?? 0) + 1;
+    while (counts.has(`${label}（${ordinal}）`)) ordinal++;
+    seen.set(label, ordinal);
+    return `${label}（${ordinal}）`;
+  });
+}
 
 function ruleSpeciesScope(
   speciesId: string,
@@ -439,7 +591,7 @@ export function CollectionFields({
   const violationNode = (field: IndividualViolationField) => {
     const reasons = violationReasons(field);
     return reasons.length ? (
-      <p id={violationIdFor(field)}>{reasons.join(" / ")}</p>
+      <p id={violationIdFor(field)}>{validationReasonsLabel([...reasons])}</p>
     ) : null;
   };
   const abilityChoices =
@@ -498,6 +650,8 @@ export function CollectionFields({
           entries={catalog.species}
           value={value.build.speciesId}
           empty="未選択"
+          missingNameLabel="名称不明"
+          unknownValueLabel="名称不明"
           searchOnly
           {...violationAria("speciesId")}
           onChange={(selected) => change(changeSpecies(value, selected))}
@@ -513,17 +667,19 @@ export function CollectionFields({
           {showInputGuide &&
             (catalog
               ? "日本語の候補から選択してください。"
-              : "種族・フォルムと特性はカタログを取得するまで変更できず、保存済みIDを保持します。持ち物と技はIDで手入力できます。新規登録で種族を選ぶにはカタログの取得が必要です。")}
+              : "種族・フォルム・特性・持ち物・技はカタログを取得するまで変更できず、保存済みの値と未保存の入力を保持します。新規登録で種族を選ぶにはカタログの取得が必要です。")}
           形式検査は合法性の保証ではありません。
         </p>
         {onRulesetIdChange && (
-          <label>
-            ルール
-            <input
-              value={rulesetId ?? ""}
-              onChange={(event) => onRulesetIdChange(event.target.value)}
-            />
-          </label>
+          <CatalogChoice
+            label="ルール"
+            entries={partyRulesets}
+            value={rulesetId === "未選択" ? "" : (rulesetId ?? "")}
+            empty="未選択"
+            missingNameLabel="名称不明"
+            unknownValueLabel="名称不明（選択対象外）"
+            onChange={onRulesetIdChange}
+          />
         )}
         {(["speciesId", "natureId", "abilityId", "itemId"] as const).map(
           (key) =>
@@ -625,7 +781,7 @@ export function CollectionFields({
                     }[key]
                   }
                   <input
-                    readOnly={key !== "itemId"}
+                    readOnly
                     aria-describedby={
                       violationReasons(key).length
                         ? violationIdFor(key)
@@ -634,20 +790,7 @@ export function CollectionFields({
                     aria-invalid={
                       violationReasons(key).length ? true : undefined
                     }
-                    value={value.build[key] ?? ""}
-                    onChange={
-                      key === "itemId"
-                        ? (event) =>
-                            change({
-                              ...value,
-                              build: {
-                                ...value.build,
-                                itemId: (event.target.value ||
-                                  null) as typeof value.build.itemId,
-                              },
-                            })
-                        : undefined
-                    }
+                    value={value.build[key] ? "名称不明" : "未選択"}
                   />
                 </label>
                 {violationNode(key)}
@@ -768,6 +911,7 @@ export function CollectionFields({
             <label key={slot}>
               技{slot + 1}
               <input
+                readOnly
                 aria-describedby={
                   violationReasons("moves").length
                     ? violationIdFor("moves")
@@ -776,15 +920,7 @@ export function CollectionFields({
                 aria-invalid={
                   violationReasons("moves").length ? true : undefined
                 }
-                value={value.build.moves[slot] ?? ""}
-                onChange={(event) => {
-                  const moves = [...value.build.moves];
-                  moves[slot] = event.target.value as (typeof moves)[number];
-                  change({
-                    ...value,
-                    build: { ...value.build, moves: moves.filter(Boolean) },
-                  });
-                }}
+                value={value.build.moves[slot] ? "名称不明" : "空枠"}
               />
             </label>
           ),
@@ -845,12 +981,11 @@ export function CollectionFields({
               <label key={key}>
                 ルール
                 <input
-                  value={partyRulesetForInput(value.rulesetId)}
-                  onChange={(event) =>
-                    change({
-                      ...value,
-                      rulesetId: partyRulesetFromInput(event.target.value),
-                    })
+                  readOnly
+                  value={
+                    value.rulesetId === "未選択" || value.rulesetId === ""
+                      ? "未選択"
+                      : "名称不明"
                   }
                 />
               </label>
@@ -903,6 +1038,99 @@ export function CollectionFields({
           ))}
         </>
       )}
+    </>
+  );
+}
+
+export function CollectionIndividualReadOnly({
+  value,
+  catalog,
+}: {
+  value: Extract<CollectionResource, { kind: "individual" }>;
+  catalog?: CollectionCatalog | undefined;
+}) {
+  const namedValue = (
+    entries: readonly NamedEntry[] | undefined,
+    id: string | null,
+    empty: string,
+  ) => {
+    if (!id) return empty;
+    return catalog && entries
+      ? catalogDisplayName([...entries], id)
+      : "名称不明";
+  };
+  const moves = (["技1", "技2", "技3", "技4"] as const).map((label, slot) => {
+    const id = value.build.moves[slot] ?? "";
+    return {
+      label,
+      value: namedValue(catalog?.moves, id || null, "空枠"),
+    };
+  });
+  const natureId = value.build.natureId;
+  const nature = natureId
+    ? (natureChoices.find((entry) => entry.id === natureId)?.nameJa ??
+      "名称不明")
+    : "不明";
+  return (
+    <>
+      <p>形式検査は合法性の保証ではありません。</p>
+      <label>
+        種族・フォルム
+        <input
+          readOnly
+          value={namedValue(
+            catalog?.species,
+            value.build.speciesId || null,
+            "未選択",
+          )}
+        />
+      </label>
+      <label>
+        性格
+        <input readOnly value={nature} />
+      </label>
+      <label>
+        特性
+        <input
+          readOnly
+          value={namedValue(
+            catalog?.abilities,
+            value.build.abilityId,
+            "未選択",
+          )}
+        />
+      </label>
+      <label>
+        持ち物
+        <input
+          readOnly
+          value={namedValue(catalog?.items, value.build.itemId, "未選択")}
+        />
+      </label>
+      <label>
+        レベル
+        <input readOnly value={value.build.level} />
+      </label>
+      {value.build.statPoints ? (
+        (["hp", "atk", "def", "spa", "spd", "spe"] as const).map((key) => (
+          <label key={key}>
+            {statLabels[key]} 配分
+            <input readOnly value={value.build.statPoints?.[key] ?? 0} />
+          </label>
+        ))
+      ) : (
+        <p>既存の努力値配分は不明です。</p>
+      )}
+      {moves.map(({ label, value: moveLabel }) => (
+        <label key={label}>
+          {label}
+          <input readOnly value={moveLabel} />
+        </label>
+      ))}
+      <label>
+        メモ
+        <textarea readOnly value={value.memo} />
+      </label>
     </>
   );
 }
@@ -990,11 +1218,33 @@ export function CollectionManager({
     });
   }
 
+  function copyIndividualId(resourceId: string) {
+    void perform(async (active) => {
+      try {
+        if (!navigator.clipboard?.writeText)
+          throw new Error("clipboard unavailable");
+        await navigator.clipboard.writeText(resourceId);
+      } catch {
+        throw new RangeError(
+          "個体IDをコピーできませんでした。クリップボードへの書き込みを許可してから再試行してください。",
+        );
+      }
+      if (!active()) return;
+      setMessage(
+        "個体IDをコピーしました。パーティの枠や自由計算の読込先へ貼り付けられます。",
+      );
+    });
+  }
+
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [inputCatalogRevision, setInputCatalogRevision] = useState(0);
+  const [displayCatalog, setDisplayCatalog] = useState<CollectionCatalog>();
   const generation = useRef(0);
+  const displayCatalogRequest = useRef(0);
+  const kindRef = useRef(kind);
+  kindRef.current = kind;
   const inputCatalog = useRef<InputReviewCatalogCache | null>(null);
   const latestValue = useRef<CollectionResource | null>(value);
   latestValue.current = value;
@@ -1063,6 +1313,32 @@ export function CollectionManager({
     inputCatalogRevision,
   ]);
 
+  function loadDisplayCatalogFor(targetKind: CollectionResource["kind"]) {
+    const request = ++displayCatalogRequest.current;
+    const requestGeneration = generation.current;
+    if (targetKind !== "individual") return;
+    void session
+      .loadCatalog(null)
+      .then((loaded) => {
+        if (
+          request !== displayCatalogRequest.current ||
+          requestGeneration !== generation.current ||
+          kindRef.current !== targetKind
+        )
+          return;
+        setDisplayCatalog(loaded.master as CollectionCatalog);
+      })
+      .catch(() => {
+        if (
+          request !== displayCatalogRequest.current ||
+          requestGeneration !== generation.current ||
+          kindRef.current !== targetKind
+        )
+          return;
+        setDisplayCatalog(undefined);
+      });
+  }
+
   async function perform(action: (active: () => boolean) => Promise<void>) {
     const token = generation.current;
     const active = () => token === generation.current;
@@ -1082,6 +1358,18 @@ export function CollectionManager({
       if (active()) setBusy(false);
     }
   }
+
+  const itemLabelList = collectionDisplayLabels(items, displayCatalog);
+  const itemLabels = new Map(
+    items.map((item, index) => [
+      item.resourceId,
+      itemLabelList[index] ?? "名称不明",
+    ]),
+  );
+  const localItemLabels = collectionDisplayLabels(localItems, displayCatalog);
+  const destinationLabels = destinations
+    ? collectionDisplayLabels(destinations.boxes)
+    : [];
 
   return (
     <section aria-label="個体・ボックス・パーティ管理">
@@ -1114,9 +1402,13 @@ export function CollectionManager({
             value={kind}
             disabled={!!draft}
             onChange={(event) => {
-              setKind(event.target.value as CollectionResource["kind"]);
+              const nextKind = event.target.value as CollectionResource["kind"];
+              kindRef.current = nextKind;
+              displayCatalogRequest.current++;
+              setKind(nextKind);
               setItems([]);
               setLocalItems([]);
+              setDisplayCatalog(undefined);
               setCursor(null);
               setRegistrationRulesetId("");
               setMessage("");
@@ -1133,8 +1425,11 @@ export function CollectionManager({
           disabled={!!draft}
           onClick={() =>
             void perform(async (active) => {
-              const page = await session.listCollection(kind);
+              const targetKind = kind;
+              const page = await session.listCollection(targetKind);
               if (!active()) return;
+              setDisplayCatalog(undefined);
+              loadDisplayCatalogFor(targetKind);
               setItems(page.items);
               setCursor(page.nextCursor);
               if (!page.items.length)
@@ -1149,8 +1444,11 @@ export function CollectionManager({
           disabled={!!draft}
           onClick={() =>
             void perform(async (active) => {
-              const saved = await session.listLocalCollection(kind);
+              const targetKind = kind;
+              const saved = await session.listLocalCollection(targetKind);
               if (!active()) return;
+              setDisplayCatalog(undefined);
+              loadDisplayCatalogFor(targetKind);
               setLocalItems(saved);
               setMessage(
                 saved.length
@@ -1162,24 +1460,38 @@ export function CollectionManager({
         >
           端末の保存内容を表示（オフライン可）
         </button>
-        {localItems.map((item) => (
+        {localItems.map((item, index) => (
           <details key={item.resourceId}>
             <summary>
-              {item.payload.kind === "individual"
-                ? item.payload.build.speciesId
-                : item.payload.name}
-              （{item.resourceId} / 同期状態: {item.status}）
+              {localItemLabels[index] ?? "名称不明"}
+              （同期状態: {localCollectionStatusLabel(item.status)}）
             </summary>
             <p>
               端末の保存版です。同期済みの内容はオフラインでも編集できます。クラウド反映時に編集権限と競合を確認します。
             </p>
+            {item.payload.kind === "individual" && (
+              <button
+                type="button"
+                disabled={!!draft}
+                onClick={() => copyIndividualId(item.resourceId)}
+              >
+                個体IDをコピー
+              </button>
+            )}
             <fieldset disabled>
               <legend>端末に保存した入力</legend>
-              <CollectionFields
-                value={item.payload}
-                change={() => {}}
-                showInputGuide={false}
-              />
+              {item.payload.kind === "individual" ? (
+                <CollectionIndividualReadOnly
+                  value={item.payload}
+                  catalog={displayCatalog}
+                />
+              ) : (
+                <CollectionFields
+                  value={item.payload}
+                  change={() => {}}
+                  showInputGuide={false}
+                />
+              )}
             </fieldset>
             {item.status === "synced" && (
               <button
@@ -1230,12 +1542,7 @@ export function CollectionManager({
         ))}
         {items.map((item) => (
           <div key={item.resourceId}>
-            <span>
-              {item.payload.kind === "individual"
-                ? item.payload.build.speciesId
-                : item.payload.name}
-              （{item.resourceId}）
-            </span>
+            <span>{itemLabels.get(item.resourceId) ?? "名称不明"}</span>
             {item.payload.kind === "individual" && !draft && (
               <div>
                 <button type="button" onClick={() => showBoxes(item)}>
@@ -1249,11 +1556,21 @@ export function CollectionManager({
                 {destinations?.item === item && (
                   <fieldset>
                     <legend>移動先</legend>
+                    <p>
+                      移動する個体:{" "}
+                      {itemLabels.get(item.resourceId) ?? "名称不明"}
+                    </p>
+                    <p>
+                      {collectionIndividualDescription(
+                        item.payload,
+                        displayCatalog,
+                      )}
+                    </p>
                     {destinations.boxes.length === 0 && (
                       <p>移動先がありません。</p>
                     )}
                     {destinations.boxes.map(
-                      ({ payload }) =>
+                      ({ payload }, boxIndex) =>
                         payload.kind === "box" && (
                           <button
                             type="button"
@@ -1264,7 +1581,7 @@ export function CollectionManager({
                             }
                             onClick={() => move(item, payload.id)}
                           >
-                            {payload.name}（{payload.id}）へ移動
+                            {destinationLabels[boxIndex] ?? "名称不明"}へ移動
                           </button>
                         ),
                     )}
@@ -1281,6 +1598,15 @@ export function CollectionManager({
                   </fieldset>
                 )}
               </div>
+            )}
+            {item.payload.kind === "individual" && (
+              <button
+                type="button"
+                disabled={!!draft}
+                onClick={() => copyIndividualId(item.resourceId)}
+              >
+                個体IDをコピー
+              </button>
             )}
             <button
               type="button"

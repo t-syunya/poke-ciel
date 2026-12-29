@@ -468,7 +468,7 @@ test("新規ボックスを作成しゴミ箱状態を再読込後も保持し�
   await view
     .getByRole("button", { name: "端末の保存内容を表示（オフライン可）" })
     .click();
-  await expect(view).toContainText("同期状態: trashed");
+  await expect(view).toContainText("同期状態: ゴミ箱");
   await view.locator("details summary").click();
   connected = false;
   await view
@@ -550,7 +550,13 @@ test("新規登録をオフラインで端末保存し、再読込・応答消�
   await view
     .getByRole("button", { name: "端末の保存内容を表示（オフライン可）" })
     .click();
-  await expect(view).toContainText("同期状態: pending");
+  const pending = (await localIndividualStates(page, owner))[0];
+  if (!pending) throw new Error("pending local individual missing");
+  const pendingSummary = view.locator("details summary");
+  await expect(pendingSummary).toContainText("試験甲");
+  await expect(pendingSummary).toContainText("同期状態: 未同期");
+  await expect(pendingSummary).not.toContainText("alpha");
+  await expect(pendingSummary).not.toContainText(pending.resourceId);
   connected = true;
   await page.reload();
   await switchWorkspace(page, "個体・パーティ管理");
@@ -569,14 +575,119 @@ test("新規登録をオフラインで端末保存し、再読込・応答消�
   await view
     .getByRole("button", { name: "端末の保存内容を表示（オフライン可）" })
     .click();
-  await expect(view).toContainText("同期状態: synced");
+  const syncedSummary = view.locator("details summary");
+  await expect(syncedSummary).toContainText("試験甲");
+  await expect(syncedSummary).toContainText("同期状態: 同期済み");
+  await expect(syncedSummary).not.toContainText("alpha");
+  await expect(syncedSummary).not.toContainText(pending.resourceId);
   await page.reload();
   await switchWorkspace(page, "個体・パーティ管理");
   await view
     .getByRole("button", { name: "端末の保存内容を表示（オフライン可）" })
     .click();
-  await expect(view).toContainText("同期状態: synced");
+  await expect(view.locator("details summary")).toContainText(
+    "同期状態: 同期済み",
+  );
   expect(posts).toHaveLength(2);
+});
+
+test("端末一覧はカタログの日本語名と保存停止状態を表示し、名称欠損・取得失敗時は名称不明にする", async ({
+  page,
+}) => {
+  const owner = "m04-local-blocked-name";
+  const missingNameCatalog = abilityCatalog();
+  missingNameCatalog.master.species = missingNameCatalog.master.species.filter(
+    ({ id }) => id !== "alpha",
+  );
+  for (const rule of missingNameCatalog.master.rulesets)
+    rule.species = rule.species.filter((id) => id !== "alpha");
+  missingNameCatalog.sha256 = createHash("sha256")
+    .update(encode(missingNameCatalog.master))
+    .digest("hex");
+  let catalogState: "ready" | "missing-name" | "failed" = "ready";
+  let holdCatalog = false;
+  let releaseCatalog = () => {};
+  const heldCatalog = new Promise<void>((resolve) => {
+    releaseCatalog = resolve;
+  });
+  let savedId = "";
+  let savedPayload: Record<string, unknown> | undefined;
+  await mockOwner(page, owner);
+  await page.route("**/api/catalog**", async (route) => {
+    if (holdCatalog) await heldCatalog;
+    if (catalogState === "failed")
+      return route.fulfill({ status: 500, json: {} });
+    return route.fulfill({
+      json:
+        catalogState === "missing-name" ? missingNameCatalog : abilityCatalog(),
+    });
+  });
+  await page.route("**/api/resources", (route) => {
+    savedPayload = route.request().postDataJSON();
+    savedId = savedPayload?.id as string;
+    return route.fulfill({ status: 400, json: {} });
+  });
+  await page.route("**/api/resources?*", (route) =>
+    route.fulfill({
+      json: {
+        items: savedPayload
+          ? [{ resourceId: savedId, revision: 0, payload: savedPayload }]
+          : [],
+        nextCursor: null,
+      },
+    }),
+  );
+  const view = await openCollectionManager(page);
+  await view.getByRole("button", { name: "新規作成", exact: true }).click();
+  await choose(page, "種族・フォルム", "試験甲");
+  const dialog = detailDialog(view);
+  await expect(dialog).toBeVisible();
+  await dialog
+    .getByRole("button", { name: "端末に保存して同期", exact: true })
+    .click();
+  await expect(dialog).toBeHidden();
+  await expect.poll(() => savedId).not.toBe("");
+  await expect
+    .poll(async () => (await localIndividualStates(page, owner))[0]?.status)
+    .toBe("blocked");
+  await view
+    .getByRole("button", {
+      name: "未保存の変更を破棄して閉じる",
+      exact: true,
+    })
+    .click();
+
+  const local = view.getByRole("button", {
+    name: "端末の保存内容を表示（オフライン可）",
+  });
+  const summary = view.locator("details summary");
+  for (const [state, expectedName] of [
+    ["ready", "試験甲"],
+    ["missing-name", "名称不明"],
+    ["failed", "名称不明"],
+  ] as const) {
+    catalogState = state;
+    await local.click();
+    await expect(summary).toContainText(expectedName);
+    await expect(summary).toContainText("同期状態: 保存停止");
+    await expect(summary).not.toContainText(savedId);
+    await expect(summary).not.toContainText("alpha");
+  }
+
+  catalogState = "ready";
+  holdCatalog = true;
+  await local.click();
+  await expect(local).toBeEnabled();
+  await expect(summary).toContainText("名称不明");
+  await expect(summary).not.toContainText(savedId);
+  await view.getByRole("button", { name: "一覧を取得", exact: true }).click();
+  await expect(
+    view.getByRole("button", { name: "一覧を取得", exact: true }),
+  ).toBeEnabled();
+  await expect(view.getByText("名称不明", { exact: true })).toBeVisible();
+  releaseCatalog();
+  await expect(summary).toContainText("試験甲");
+  await expect(view.getByText("試験甲", { exact: true })).toBeVisible();
 });
 
 test("新規個体は種族・フォルムの確定前に詳細入力を表示せず、再確定後も入力を保持する", async ({
@@ -651,9 +762,7 @@ test("新規個体は種族・フォルムの確定前に詳細入力を表示�
   ).toBeVisible();
 
   await memo.fill("再確定後も保持するメモ");
-  await dialog
-    .getByLabel("ルール", { exact: true })
-    .fill("再確定でも保持するルール");
+  await dialog.getByLabel("ルール", { exact: true }).selectOption("synthetic");
   await species.selectOption("");
   await expect(dialog).toBeHidden();
   await expect(speciesSearch).toBeVisible();
@@ -672,7 +781,7 @@ test("新規個体は種族・フォルムの確定前に詳細入力を表示�
   await expect(species).toHaveValue("alpha");
   await expect(memo).toHaveValue("再確定後も保持するメモ");
   await expect(dialog.getByLabel("ルール", { exact: true })).toHaveValue(
-    "再確定でも保持するルール",
+    "synthetic",
   );
 });
 
@@ -755,7 +864,7 @@ test("新規個体の詳細ダイアログは取消とEscapeで下書きを保�
     .selectOption("roughskin");
   await hp.fill("4");
   await memo.fill("取消とEscapeで保持する下書き");
-  await ruleset.fill("保持する検査ルール");
+  await ruleset.selectOption("synthetic");
 
   await dialog.getByRole("button", { name: "取消", exact: true }).click();
   await expect(dialog).toBeHidden();
@@ -770,7 +879,7 @@ test("新規個体の詳細ダイアログは取消とEscapeで下書きを保�
   await expect(
     dialog.getByRole("combobox", { name: "特性", exact: true }),
   ).toHaveValue("roughskin");
-  await expect(ruleset).toHaveValue("保持する検査ルール");
+  await expect(ruleset).toHaveValue("synthetic");
   await memo.focus();
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
@@ -782,7 +891,7 @@ test("新規個体の詳細ダイアログは取消とEscapeで下書きを保�
   await expect(dialog).toBeVisible();
   await expect(memo).toHaveValue("取消とEscapeで保持する下書き");
   await expect(hp).toHaveValue("4");
-  await expect(ruleset).toHaveValue("保持する検査ルール");
+  await expect(ruleset).toHaveValue("synthetic");
   await dialog
     .getByRole("button", {
       name: "端末に保存して同期",
@@ -867,7 +976,7 @@ test("新規個体の詳細ダイアログは取消とEscapeで下書きを保�
   await expect(dialog).toBeVisible();
   const nextRuleset = dialog.getByLabel("ルール", { exact: true });
   await expect(nextRuleset).toHaveValue("");
-  await nextRuleset.fill("破棄する検査ルール");
+  await nextRuleset.selectOption("synthetic");
   await dialog.getByRole("button", { name: "取消", exact: true }).click();
   await view
     .getByRole("button", {
@@ -961,7 +1070,7 @@ test("新規個体の詳細ダイアログ内で保存版を使った入力時�
   await expect(dialog).toBeVisible();
   offline = true;
   const requestsBeforeReview = catalogRequests;
-  await dialog.getByLabel("ルール", { exact: true }).fill("synthetic");
+  await dialog.getByLabel("ルール", { exact: true }).selectOption("synthetic");
   await expect
     .poll(() => catalogRequests)
     .toBeGreaterThan(requestsBeforeReview);
@@ -1040,6 +1149,7 @@ async function openMoveList(
     owner,
     resource,
     box,
+    boxes,
     listItems,
     detailItem,
     onSync,
@@ -1047,26 +1157,44 @@ async function openMoveList(
     owner: string;
     resource: { id: string };
     box: { id: string; revision: number; name: string };
-    listItems: () => { resourceId: string; revision: number }[];
-    detailItem: () => { resourceId: string; revision: number };
+    boxes?: { id: string; revision: number; name: string }[];
+    listItems: () => {
+      resourceId: string;
+      revision: number;
+      payload?: unknown;
+    }[];
+    detailItem: (resourceId: string) => {
+      resourceId: string;
+      revision: number;
+      payload?: unknown;
+    };
     onSync: (body: unknown) => void;
   },
 ) {
   await mockOwner(page, owner);
+  await page.route("**/api/catalog**", (route) =>
+    route.fulfill({ json: abilityCatalog() }),
+  );
   await page.route("**/api/resources?*", (route) => {
     const kind = new URL(route.request().url()).searchParams.get("kind");
     return route.fulfill({
       json: {
         items:
           kind === "box"
-            ? [{ resourceId: box.id, revision: box.revision, payload: box }]
+            ? (boxes ?? [box]).map((entry) => ({
+                resourceId: entry.id,
+                revision: entry.revision,
+                payload: entry,
+              }))
             : listItems(),
         nextCursor: null,
       },
     });
   });
-  await page.route(`**/api/resources/${resource.id}`, (route) =>
-    route.fulfill({ json: detailItem() }),
+  await page.route(/\/api\/resources\/[0-9a-f-]+$/, (route) =>
+    route.fulfill({
+      json: detailItem(route.request().url().split("/").pop() ?? ""),
+    }),
   );
   await page.route(`**/api/resources/${resource.id}/lease`, (route) =>
     route.fulfill({
@@ -1098,6 +1226,7 @@ for (const [label, from, to] of [
       id: build.id,
       build: {
         ...build,
+        speciesId: "alpha",
         statPoints: { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
       },
       memo: "原本",
@@ -1123,9 +1252,18 @@ for (const [label, from, to] of [
       },
     });
     await view.getByRole("button", { name: "一覧を取得" }).click();
+    await expect(view.getByText("試験甲", { exact: true })).toBeVisible();
+    await expect(view).not.toContainText(resource.id);
+    await expect(view).not.toContainText("alpha");
     if (to) {
       await view.getByRole("button", { name: "ボックスを選ぶ" }).click();
-      await view.getByRole("button", { name: /移動先B/ }).click();
+      const destination = view.getByRole("button", {
+        name: "移動先Bへ移動",
+        exact: true,
+      });
+      await expect(destination).toBeVisible();
+      await expect(view).not.toContainText(secondBox);
+      await destination.click();
     } else await view.getByRole("button", { name: "未所属に戻す" }).click();
     await expect(view).toContainText("所属変更を端末に保存しました");
     await expect
@@ -1186,6 +1324,139 @@ test("配分不明の個体は一覧から所属を変更せず端末保存も�
   });
 });
 
+test("同種個体と同名ボックスを区別し、一覧からコピーした個体IDをパーティ枠へ渡せる", async ({
+  page,
+}) => {
+  const individualIds = [
+    "10000000-0000-4000-8000-000000000091",
+    "10000000-0000-4000-8000-000000000092",
+  ];
+  const boxIds = [
+    "10000000-0000-4000-8000-000000000093",
+    "10000000-0000-4000-8000-000000000094",
+  ];
+  const individuals = individualIds.map((id) => ({
+    schemaVersion: 1,
+    revision: 0,
+    id,
+    kind: "individual",
+    build: {
+      ...build,
+      id,
+      speciesId: "alpha",
+      statPoints: { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
+    },
+    memo: "",
+    boxId: null,
+  }));
+  const boxes = boxIds.map((id) => ({
+    schemaVersion: 1,
+    revision: 0,
+    id,
+    kind: "box",
+    name: "移動先B",
+  }));
+  if (!individuals[1] || !boxes[0] || !individualIds[1]) {
+    throw new Error("同名の個体または移動先のテストデータが不足しています");
+  }
+  let moved: unknown;
+  let created: Record<string, unknown> | undefined;
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  const view = await openMoveList(page, {
+    owner: "m04-list-identity",
+    resource: individuals[1],
+    box: boxes[0],
+    boxes,
+    listItems: () =>
+      individuals.map((payload) => ({
+        resourceId: payload.id,
+        revision: payload.revision,
+        payload,
+      })),
+    detailItem: (resourceId) => {
+      const payload = individuals.find((entry) => entry.id === resourceId);
+      if (!payload) throw new Error("individual fixture missing");
+      return { resourceId, revision: payload.revision, payload };
+    },
+    onSync: (body) => {
+      moved = body;
+    },
+  });
+  await page.route("**/api/resources", (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    created = route.request().postDataJSON();
+    return route.fulfill({
+      status: 201,
+      json: { resourceId: created?.id, revision: 0 },
+    });
+  });
+  const kind = view.getByRole("combobox", { name: "種類", exact: true });
+
+  await kind.selectOption("box");
+  await view.getByRole("button", { name: "一覧を取得" }).click();
+  await expect(view.getByText("移動先B（1）", { exact: true })).toBeVisible();
+  await expect(view.getByText("移動先B（2）", { exact: true })).toBeVisible();
+  for (const id of boxIds) await expect(view).not.toContainText(id);
+
+  await kind.selectOption("individual");
+  await view.getByRole("button", { name: "一覧を取得" }).click();
+  await expect(view.getByText("試験甲（1）", { exact: true })).toBeVisible();
+  await expect(view.getByText("試験甲（2）", { exact: true })).toBeVisible();
+  for (const id of individualIds) await expect(view).not.toContainText(id);
+  const secondRow = view
+    .locator("div")
+    .filter({ hasText: "試験甲（2）" })
+    .last();
+  await secondRow
+    .getByRole("button", { name: "個体IDをコピー", exact: true })
+    .click();
+  await expect(view).toContainText("個体IDをコピーしました");
+  await expect(view).not.toContainText(individualIds[1]);
+  const copiedId = await page.evaluate(() => navigator.clipboard.readText());
+  expect(copiedId).toBe(individualIds[1]);
+  await page.evaluate(() => {
+    Object.defineProperty(Clipboard.prototype, "writeText", {
+      configurable: true,
+      value: () => Promise.reject(new Error("denied")),
+    });
+  });
+  await secondRow
+    .getByRole("button", { name: "個体IDをコピー", exact: true })
+    .click();
+  await expect(view.getByRole("alert")).toContainText(
+    "個体IDをコピーできませんでした",
+  );
+
+  await secondRow.getByRole("button", { name: "ボックスを選ぶ" }).click();
+  await expect(
+    view.getByText("移動する個体: 試験甲（2）", { exact: true }),
+  ).toBeVisible();
+  await view
+    .getByRole("button", { name: "移動先B（2）へ移動", exact: true })
+    .click();
+  await expect
+    .poll(() => moved)
+    .toMatchObject({
+      resourceId: individualIds[1],
+      payload: { boxId: boxIds[1] },
+    });
+
+  await kind.selectOption("party");
+  await view.getByRole("button", { name: "新規作成", exact: true }).click();
+  await choose(page, "ルール", "synthetic", "名称不明");
+  await enabledField(page, "名前").fill("コピーした個体の構築");
+  await enabledField(page, "枠1 個体ID（空欄で空枠）").fill(copiedId);
+  await view
+    .getByRole("button", { name: "端末に保存して同期", exact: true })
+    .click();
+  await expect
+    .poll(() => created)
+    .toMatchObject({
+      kind: "party",
+      slots: [individualIds[1], null, null, null, null, null],
+    });
+});
+
 test("配分不明の個体は保存せず入力を保持し、配分確定後の再試行で保存できる", async ({
   page,
 }) => {
@@ -1216,10 +1487,10 @@ test("配分不明の個体は保存せず入力を保持し、配分確定後�
     name: "端末に保存して同期",
     exact: true,
   });
-  await ruleset.fill("synthetic");
-  await expect(ability).toHaveAccessibleDescription("Ability unavailable");
+  await ruleset.selectOption("synthetic");
+  await expect(ability).toHaveAccessibleDescription("特性が利用できません");
   await memo.fill("配分確定前の入力");
-  await expect(ability).toHaveAccessibleDescription("Ability unavailable");
+  await expect(ability).toHaveAccessibleDescription("特性が利用できません");
 
   await save.click();
   await expect(view.getByRole("alert")).toContainText(
@@ -1237,7 +1508,7 @@ test("配分不明の個体は保存せず入力を保持し、配分確定後�
   await save.click();
   await expect(
     view.locator("output").filter({ hasText: "端末に保存しました" }),
-  ).toContainText("Ability unavailable");
+  ).toContainText("特性が利用できません");
   await expect
     .poll(() => synced)
     .toMatchObject({
@@ -1679,7 +1950,12 @@ test("パーティのカタログ取得失敗では入力を保持し、再試�
   await view.getByRole("button", { name: "一覧を取得" }).click();
   await view.getByRole("button", { name: "編集", exact: true }).click();
   await expect(view.getByRole("alert")).toContainText("保持しています");
-  await expect(enabledField(page, "ルール")).toHaveValue("unknownexistingrule");
+  const unavailableRule = view.getByLabel("ルール", { exact: true });
+  await expect(unavailableRule).toHaveValue("名称不明");
+  await expect(unavailableRule).not.toBeEditable();
+  await expect(view.locator('input[value="unknownexistingrule"]')).toHaveCount(
+    0,
+  );
   catalogAvailable = true;
   await view
     .getByRole("button", { name: "カタログ取得を再試行", exact: true })
@@ -1716,6 +1992,8 @@ test("パーティのカタログ取得失敗では入力を保持し、再試�
     .selectOption("synthetic");
   await verify.click();
   await expect(review.locator("pre")).toContainText(catalog.dataVersion);
+  await expect(review.locator("pre")).toContainText('"partyId"');
+  await expect(review.locator("pre")).toContainText(individual.id);
   await verify.click();
   await expect(review.locator("pre")).toContainText(catalog.dataVersion);
   await view
@@ -1723,7 +2001,9 @@ test("パーティのカタログ取得失敗では入力を保持し、再試�
     .fill(individual.id);
   await expect(review.locator("pre")).toHaveCount(0);
   await verify.click();
-  await expect(review).toContainText("Duplicate individual");
+  await expect(review).toContainText("非合法");
+  await expect(review).toContainText("同じ個体が重複しています");
+  await expect(review).not.toContainText("Duplicate individual");
   await expect(review).toContainText(
     "ルール違反だけでは保存・同期を制限しません",
   );
@@ -1788,7 +2068,9 @@ test("パーティのカタログ取得失敗では入力を保持し、再試�
   const local = view.locator("details");
   await expect(local).toContainText("ルール: 未選択");
   await local.locator("summary").click();
-  await expect(local.getByLabel("ルール", { exact: true })).toHaveValue("");
+  await expect(local.getByLabel("ルール", { exact: true })).toHaveValue(
+    "未選択",
+  );
 });
 
 test("保存済みボックスの編集を端末保存し、リース競合の比較・再送・ログアウトを扱う", async ({
@@ -1870,7 +2152,7 @@ test("保存済みボックスの編集を端末保存し、リース競合の�
     .getByRole("button", { name: "端末の保存内容を表示（オフライン可）" })
     .click();
   const local = view.locator("details");
-  await expect(local).toContainText("同期状態: conflict");
+  await expect(local).toContainText("同期状態: 競合");
   await local.locator("summary").click();
   await expect(local.getByLabel("名前", { exact: true })).toHaveValue(
     "編集を保持",
@@ -1926,7 +2208,7 @@ test("同期済みボックスをオフライン編集して再読込し、保�
   await view
     .getByRole("button", { name: "端末の保存内容を表示（オフライン可）" })
     .click();
-  await expect(view).toContainText("同期状態: synced");
+  await expect(view).toContainText("同期状態: 同期済み");
   await view.locator("details summary").click();
   connected = false;
   await page.context().setOffline(true);
@@ -2092,7 +2374,7 @@ async function saveCatalogSelection(page: Page, rule: string) {
     await expect(field).not.toHaveAttribute("aria-invalid", "true");
   }
   if (rule) {
-    await ruleset.fill(rule);
+    await ruleset.selectOption(rule);
     await expect(abilityChoice.locator("option")).toHaveText([
       "未選択",
       "試験粗皮（選択対象外）",
@@ -2120,31 +2402,30 @@ async function saveCatalogSelection(page: Page, rule: string) {
       "試験外道具（選択対象外）",
     );
     for (const [field, reason] of [
-      [abilityChoice, "Ability unavailable"],
-      [itemChoice, "Item unavailable"],
-      [moveChoice, "Moves unavailable"],
+      [abilityChoice, "特性が利用できません"],
+      [itemChoice, "持ち物が利用できません"],
+      [moveChoice, "技が利用できません"],
     ] as const) {
       await expect(field).toHaveAccessibleDescription(reason);
       await expect(field).toHaveAttribute("aria-invalid", "true");
       await expect(dialog.getByText(reason, { exact: true })).toBeVisible();
     }
-    await ruleset.fill("");
-    await ruleset.fill("unspecified-rule");
+    await ruleset.selectOption("");
     for (const field of [abilityChoice, itemChoice, moveChoice]) {
       await expect(field).toHaveAccessibleDescription("");
       await expect(field).not.toHaveAttribute("aria-invalid", "true");
     }
-    await ruleset.fill(rule);
+    await ruleset.selectOption(rule);
     await expect(abilityChoice).toHaveAccessibleDescription(
-      "Ability unavailable",
+      "特性が利用できません",
     );
     await memo.fill("検査後に編集");
     await expect(abilityChoice).toHaveAccessibleDescription(
-      "Ability unavailable",
+      "特性が利用できません",
     );
     await memo.fill("未保存の入力");
     await expect(abilityChoice).toHaveAccessibleDescription(
-      "Ability unavailable",
+      "特性が利用できません",
     );
   } else {
     await expect(abilityChoice.locator("option")).toHaveText([
@@ -2180,14 +2461,14 @@ async function saveCatalogSelection(page: Page, rule: string) {
     .filter({ hasText: "端末に保存しました" });
   await expect(savedMessage).toBeVisible();
   if (rule) {
-    await expect(savedMessage).toContainText("Ability unavailable");
-    await expect(savedMessage).toContainText("Item unavailable");
-    await expect(savedMessage).toContainText("Moves unavailable");
+    await expect(savedMessage).toContainText("特性が利用できません");
+    await expect(savedMessage).toContainText("持ち物が利用できません");
+    await expect(savedMessage).toContainText("技が利用できません");
     await expect
       .poll(() => catalogRequests)
       .toBeGreaterThan(requestsBeforeSave);
   } else {
-    await expect(savedMessage).not.toContainText("Ability unavailable");
+    await expect(savedMessage).not.toContainText("特性が利用できません");
     expect(catalogRequests).toBe(requestsBeforeSave);
   }
   await expect(dialog).toBeHidden();
@@ -2265,7 +2546,7 @@ test("保存済み個体編集で指定ルールとフォルム変更に応じ�
   ]);
   await expect(item.locator("option:checked")).toHaveText("試験外道具");
 
-  await ruleset.fill("synthetic");
+  await ruleset.selectOption("synthetic");
   await expect(ability.locator("option")).toHaveText([
     "未選択",
     "試験特性",
@@ -2301,7 +2582,7 @@ test("保存済み個体編集で指定ルールとフォルム変更に応じ�
     "試験外道具（必須・選択対象外）",
   );
 
-  await ruleset.fill("");
+  await ruleset.selectOption("");
   await expect(ability.locator("option")).toHaveText([
     "未選択",
     "試験粗皮",
@@ -2356,7 +2637,7 @@ test("保存済み個体編集で指定ルールとフォルム変更に応じ�
     "試験技二",
     "試験技一",
   ]);
-  await ruleset.fill("synthetic");
+  await ruleset.selectOption("synthetic");
   await expect(move.locator("option")).toHaveText(["空枠", "試験技一"]);
   await memo.fill("未保存メモ");
   await choose(page, "種族・フォルム", "試験甲・形態");
@@ -2367,7 +2648,7 @@ test("保存済み個体編集で指定ルールとフォルム変更に応じ�
   ]);
   await expect(move).toHaveValue("tackle");
   await expect(memo).toHaveValue("未保存メモ");
-  await ruleset.fill("");
+  await ruleset.selectOption("");
   await expect(move.locator("option")).toHaveText([
     "空枠",
     "試験技二",
@@ -2377,30 +2658,26 @@ test("保存済み個体編集で指定ルールとフォルム変更に応じ�
   await expect(memo).toHaveValue("未保存メモ");
 });
 
-test("読込中は種族と特性を固定し、取得後も未保存のメモを保持する", async ({
+test("読込中は種族と特性を名称不明で固定し、取得後も未保存のメモを保持する", async ({
   page,
 }) => {
   let releaseCatalog = () => {};
   const held = new Promise<void>((resolve) => {
     releaseCatalog = resolve;
   });
-  let first = true;
   const view = await openSavedIndividual(page, async (route) => {
-    if (first) {
-      first = false;
-      await held;
-    }
+    await held;
     await route.fulfill({ json: abilityCatalog(["roughskin"]) });
   });
   const species = view.getByLabel("種族・フォルム", { exact: true });
-  await expect(species).toHaveValue("alpha");
+  await expect(species).toHaveValue("名称不明");
   await expect(species).not.toBeEditable();
   await expect(view.getByLabel("特性", { exact: true })).not.toBeEditable();
   await view
     .getByRole("textbox", { name: "メモ", exact: true })
     .fill("未保存の変更");
   await expect(view.getByLabel("特性", { exact: true })).toHaveValue(
-    "pressure",
+    "名称不明",
   );
   releaseCatalog();
   await expect(
@@ -2415,6 +2692,11 @@ test("読込中は種族と特性を固定し、取得後も未保存のメモ�
   await expect(
     view.getByRole("combobox", { name: "特性", exact: true }),
   ).toHaveValue("pressure");
+  await expect(
+    view
+      .getByRole("combobox", { name: "特性", exact: true })
+      .locator("option:checked"),
+  ).toHaveText("試験特性");
 });
 
 test("個体のルール検査は保留中の変更を最新入力で再検査し、取得に失敗しても下書きを保持する", async ({
@@ -2495,13 +2777,13 @@ test("個体のルール検査は保留中の変更を最新入力で再検査�
   await expect(ability).toHaveAccessibleDescription("");
   mode = "hold";
   await ability.selectOption("pressure");
-  await ruleset.fill("synthetic");
+  await ruleset.selectOption("synthetic");
   await holdStarted;
   await ability.selectOption("roughskin");
   await memo.fill("検査中の編集");
   await expect(ability).toHaveAccessibleDescription("");
   releaseHold();
-  await expect(ability).toHaveAccessibleDescription("Ability unavailable");
+  await expect(ability).toHaveAccessibleDescription("特性が利用できません");
   await expect(memo).toHaveValue("検査中の編集");
 
   await view
@@ -2523,7 +2805,7 @@ test("個体のルール検査は保留中の変更を最新入力で再検査�
       (window as Window & { catalogResponses?: number }).catalogResponses ?? 0,
   );
   mode = "fail";
-  await ruleset.fill("synthetic");
+  await ruleset.selectOption("synthetic");
   await expect.poll(() => failedRequests).toBe(failedBefore + 1);
   await expect(ability).toHaveAccessibleDescription("");
   await expect
@@ -2545,12 +2827,12 @@ test("個体のルール検査は保留中の変更を最新入力で再検査�
   const level = view.getByLabel("レベル", { exact: true });
   await level.fill("49");
   await expect.poll(() => catalogRequests).toBeGreaterThan(requestsBeforeRetry);
-  await expect(ability).toHaveAccessibleDescription("Ability unavailable");
+  await expect(ability).toHaveAccessibleDescription("特性が利用できません");
   await level.fill("50");
-  await expect(ability).toHaveAccessibleDescription("Ability unavailable");
+  await expect(ability).toHaveAccessibleDescription("特性が利用できません");
   const requestsBeforeMemo = catalogRequests;
   await memo.fill("再検査後も保持");
-  await expect(ability).toHaveAccessibleDescription("Ability unavailable");
+  await expect(ability).toHaveAccessibleDescription("特性が利用できません");
   await expect.poll(() => catalogRequests).toBe(requestsBeforeMemo);
 
   mode = "offline";
@@ -2561,7 +2843,7 @@ test("個体のルール検査は保留中の変更を最新入力で再検査�
   const savedMessage = view
     .locator("output")
     .filter({ hasText: "端末に保存しました" });
-  await expect(savedMessage).toContainText("Ability unavailable");
+  await expect(savedMessage).toContainText("特性が利用できません");
   await expect(savedMessage).toContainText(
     "端末の保存版を使用して指定ルールを検査しました。",
   );
@@ -2614,8 +2896,8 @@ test("個体の保存時検査が失敗したら保存せず入力を保持し�
     name: "端末に保存して同期",
     exact: true,
   });
-  await ruleset.fill("synthetic");
-  await expect(ability).toHaveAccessibleDescription("Ability unavailable");
+  await ruleset.selectOption("synthetic");
+  await expect(ability).toHaveAccessibleDescription("特性が利用できません");
   await memo.fill("保存時検査失敗後も保持");
   const requestsBeforeSave = catalogRequests;
   mode = "fail";
@@ -2634,7 +2916,7 @@ test("個体の保存時検査が失敗したら保存せず入力を保持し�
   const savedMessage = view
     .locator("output")
     .filter({ hasText: "端末に保存しました" });
-  await expect(savedMessage).toContainText("Ability unavailable");
+  await expect(savedMessage).toContainText("特性が利用できません");
   await expect
     .poll(() => synced)
     .toMatchObject({
@@ -2682,11 +2964,11 @@ test("新規個体の保存時検査が失敗しても下書きとルールを�
     .selectOption("roughskin");
   const ruleset = dialog.getByLabel("ルール", { exact: true });
   const memo = dialog.getByRole("textbox", { name: "メモ", exact: true });
-  await ruleset.fill("synthetic");
+  await ruleset.selectOption("synthetic");
   await memo.fill("新規保存時検査失敗後も保持");
   await expect(
     dialog.getByRole("combobox", { name: "特性", exact: true }),
-  ).toHaveAccessibleDescription("Ability unavailable");
+  ).toHaveAccessibleDescription("特性が利用できません");
   const save = dialog.getByRole("button", {
     name: "端末に保存して同期",
     exact: true,
@@ -2712,13 +2994,24 @@ test("新規個体の保存時検査が失敗しても下書きとルールを�
     });
   await expect(
     view.locator("output").filter({ hasText: "端末に保存しました" }),
-  ).toContainText("Ability unavailable");
+  ).toContainText("特性が利用できません");
 });
 
-test("未対応の指定ルールは違反と誤表示せず、確認できない警告付きで保存する", async ({
+test("未対応の指定ルールは違反と誤表示せず、確認できない旨を日本語の警告で表示して保存する", async ({
   page,
 }) => {
   const draft = savedIndividualDraft();
+  let saving = false;
+  const unsupportedCatalog = abilityCatalog(["pressure"], false, "m04-new");
+  const rule = unsupportedCatalog.master.rulesets.find(
+    ({ id }) => id === "synthetic",
+  );
+  if (!rule) throw new Error("fixture ruleset missing");
+  // 未検証カタログは受理されないため、保存時に選択済みのルールがなくなる状況を作る。
+  rule.id = "replacement";
+  unsupportedCatalog.sha256 = createHash("sha256")
+    .update(encode(unsupportedCatalog.master))
+    .digest("hex");
   let synced: Record<string, unknown> | undefined;
   await page.route(`**/api/resources/${draft.resourceId}/lease`, (route) =>
     route.fulfill({
@@ -2733,10 +3026,12 @@ test("未対応の指定ルールは違反と誤表示せず、確認できな�
   });
   const view = await openSavedIndividual(
     page,
-    (route) => route.fulfill({ json: abilityCatalog() }),
+    (route) =>
+      route.fulfill({ json: saving ? unsupportedCatalog : abilityCatalog() }),
     draft,
   );
-  await view.getByLabel("ルール", { exact: true }).fill("unknown-rule");
+  await view.getByLabel("ルール", { exact: true }).selectOption("synthetic");
+  saving = true;
   await view
     .getByRole("button", { name: "端末に保存して同期", exact: true })
     .click();
@@ -2744,7 +3039,10 @@ test("未対応の指定ルールは違反と誤表示せず、確認できな�
     .locator("output")
     .filter({ hasText: "端末に保存しました" });
   await expect(savedMessage).toContainText(
-    "指定ルールを確認できませんでした（Unknown or unsupported ruleset）",
+    "指定ルールを確認できませんでした（未対応のルールです）",
+  );
+  await expect(savedMessage).not.toContainText(
+    "Unknown or unsupported ruleset",
   );
   await expect(savedMessage).not.toContainText("指定ルールに違反しています");
   await expect.poll(() => synced).toBeDefined();
@@ -2790,7 +3088,7 @@ test("個体の入力時と保存時に保存版カタログを使った場合�
     "端末の保存版で検索しています。指定ルールは入力時と保存時に自動検査します。",
   );
   const requestsBeforeReview = catalogRequests;
-  await view.getByLabel("ルール", { exact: true }).fill("synthetic");
+  await view.getByLabel("ルール", { exact: true }).selectOption("synthetic");
   await expect
     .poll(() => catalogRequests)
     .toBeGreaterThan(requestsBeforeReview);
@@ -2858,11 +3156,12 @@ test("作成競合の修正画面では個体の自動ルール検査を案内�
   );
 });
 
-test("カタログ取得失敗と未知IDでは入力を置換せず、内部IDを露出しない", async ({
+test("カタログ取得失敗と未知IDでは入力を置換せず、日本語名で復元して内部IDを露出しない", async ({
   page,
 }) => {
   let available = false;
   const draft = savedIndividualDraft("futureability");
+  draft.payload.build.moves = ["tackle"];
   const view = await openSavedIndividual(
     page,
     (route) =>
@@ -2873,23 +3172,29 @@ test("カタログ取得失敗と未知IDでは入力を置換せず、内部ID�
   );
   const species = view.getByLabel("種族・フォルム", { exact: true });
   const ability = view.getByLabel("特性", { exact: true });
+  const item = view.getByLabel("持ち物", { exact: true });
+  const move1 = view.getByLabel("技1", { exact: true });
+  const move2 = view.getByLabel("技2", { exact: true });
   await expect(view.getByRole("alert")).toContainText("保持しています");
   await expect(view).toContainText(
-    "種族・フォルムと特性はカタログを取得するまで変更できず、保存済みIDを保持します。持ち物と技はIDで手入力できます。新規登録で種族を選ぶにはカタログの取得が必要です。",
+    "種族・フォルム・特性・持ち物・技はカタログを取得するまで変更できず、保存済みの値と未保存の入力を保持します。新規登録で種族を選ぶにはカタログの取得が必要です。",
   );
+  await expect(view.getByText("名称不明", { exact: true })).toHaveCount(1);
   const retry = view.getByRole("button", { name: /カタログ取得を再試行/ });
   await expect(retry).toBeVisible();
-  await expect(species).not.toBeEditable();
-  await expect(ability).not.toBeEditable();
-  await expect(ability).toHaveValue("futureability");
+  for (const field of [species, ability, item, move1, move2]) {
+    await expect(field).not.toBeEditable();
+  }
+  await expect(species).toHaveValue("名称不明");
+  await expect(ability).toHaveValue("名称不明");
+  await expect(item).toHaveValue("未選択");
+  await expect(move1).toHaveValue("名称不明");
+  await expect(move2).toHaveValue("空枠");
+  for (const rawId of [draft.resourceId, "alpha", "futureability", "tackle"])
+    await expect(view).not.toContainText(rawId);
   const memo = view.getByRole("textbox", { name: "メモ", exact: true });
-  const item = enabledField(page, "持ち物");
-  const move = enabledField(page, "技2");
-  await expect(item).toBeEditable();
-  await expect(move).toBeEditable();
   await memo.fill("未保存の変更");
-  await item.fill("choiceband");
-  await move.fill("tackle");
+  await expect(move1).toHaveValue("名称不明");
   available = true;
   await retry.click();
   await expect(view.getByLabel(/種族・フォルムを検索/)).toBeVisible();
@@ -2906,31 +3211,52 @@ test("カタログ取得失敗と未知IDでは入力を置換せず、内部ID�
     name: "持ち物",
     exact: true,
   });
-  const moveChoice = view.getByRole("combobox", { name: "技2", exact: true });
+  const move1Choice = view.getByRole("combobox", {
+    name: "技1",
+    exact: true,
+  });
+  const move2Choice = view.getByRole("combobox", {
+    name: "技2",
+    exact: true,
+  });
   await expect(speciesChoice).toHaveValue("alpha");
   await expect(speciesChoice.locator("option:checked")).toHaveText("試験甲");
   await expect(abilityChoice).toHaveValue("futureability");
   await expect(abilityChoice.locator("option:checked")).toHaveText("名称不明");
-  await expect(itemChoice).toHaveValue("choiceband");
-  await expect(itemChoice.locator("option:checked")).toHaveText("試験道具");
-  await expect(moveChoice).toHaveValue("tackle");
-  await expect(moveChoice.locator("option:checked")).toHaveText("試験技一");
+  await expect(itemChoice).toHaveValue("");
+  await expect(itemChoice.locator("option:checked")).toHaveText("未選択");
+  await expect(move1Choice).toHaveValue("tackle");
+  await expect(move1Choice.locator("option:checked")).toHaveText("試験技一");
+  await expect(move2Choice).toHaveValue("");
+  await expect(move2Choice.locator("option:checked")).toHaveText("空枠");
   await expect(
     speciesChoice.locator("option", { hasText: "alpha" }),
   ).toHaveCount(0);
   await expect(
     abilityChoice.locator("option", { hasText: "futureability" }),
   ).toHaveCount(0);
+  await expect(
+    itemChoice.locator("option", { hasText: "choiceband" }),
+  ).toHaveCount(0);
+  await expect(
+    move1Choice.locator("option", { hasText: "tackle" }),
+  ).toHaveCount(0);
 });
 
 test("種族を検索・変更してもカタログ外の特性を名称不明のまま保持する", async ({
   page,
 }) => {
+  const draft = savedIndividualDraft("futureability");
   const view = await openSavedIndividual(
     page,
     (route) => route.fulfill({ json: abilityCatalog() }),
-    savedIndividualDraft("futureability"),
+    draft,
   );
+  await expect(
+    view.locator("span").filter({ hasText: /^試験甲$/ }),
+  ).toHaveCount(1);
+  await expect(view).not.toContainText(draft.resourceId);
+  await expect(view).not.toContainText("alpha");
   await expect(
     view.getByLabel("種族・フォルムを検索", { exact: true }),
   ).toBeVisible();
