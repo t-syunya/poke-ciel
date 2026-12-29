@@ -9,7 +9,12 @@ import {
   SyncSession,
 } from "../../../packages/sync/src/session.mjs";
 import { AuthControls } from "./AuthControls";
-import { BattleHistory } from "./BattleHistory";
+import {
+  BattleHistory,
+  emptyHistoryImportState,
+  type HistoryImportState,
+  hasHistoryImportCandidate,
+} from "./BattleHistory";
 import { BattleWorkspace } from "./BattleWorkspace";
 import { openBattleLocal } from "./battleLocal";
 import { recoverSavedBattles } from "./battleSync";
@@ -255,6 +260,28 @@ export function SyncStatus({
   );
   const [resolving, setResolving] = useState(false);
   const current = useRef<SyncSession | null>(null);
+  const historyImport = useRef<{
+    owner: string;
+    generation: number;
+    state: HistoryImportState;
+  } | null>(null);
+  const [, setHistoryImportRevision] = useState(0);
+  const onHistoryImportState = useCallback(
+    (state: HistoryImportState, generation: number, owner: string | null) => {
+      const session = current.current;
+      if (
+        !session ||
+        owner === null ||
+        session.generation !== generation ||
+        session.owner !== owner
+      )
+        return;
+      historyImport.current = { owner, generation, state };
+      setHistoryImportRevision((value) => value + 1);
+      if (hasHistoryImportCandidate(state)) onUpdateSafety(false);
+    },
+    [onUpdateSafety],
+  );
   const loggedOut = useRef(false);
   const broadcast = useRef<BroadcastChannel | null>(null);
   const historyEpoch = useRef(0);
@@ -282,7 +309,16 @@ export function SyncStatus({
         if (!active) return;
         if (value.status !== "ready") historyEpoch.current++;
         setState(value);
-        if (value.status === "ready") setAuthenticated(true);
+        if (value.status === "ready") {
+          setAuthenticated(true);
+          const imported = historyImport.current;
+          if (
+            imported &&
+            (imported.owner !== session.owner ||
+              imported.generation !== session.generation)
+          )
+            historyImport.current = null;
+        }
         if (value.status === "signed_out") {
           battleRecovering.current = true;
           setBattleRecoveryMessage("");
@@ -295,7 +331,11 @@ export function SyncStatus({
           setResourceId("");
           editing.current = false;
           calculationUnsaved.current = false;
+          historyImport.current = null;
         }
+        const historyUnsaved =
+          !!historyImport.current &&
+          hasHistoryImportCandidate(historyImport.current.state);
         onUpdateSafety(
           value.status === "ready" &&
             value.pending === 0 &&
@@ -306,6 +346,7 @@ export function SyncStatus({
             !battleEditing.current &&
             !battleRecovering.current &&
             !calculationUnsaved.current &&
+            !historyUnsaved &&
             !temporaryEditing.current,
         );
       },
@@ -373,6 +414,13 @@ export function SyncStatus({
       session.hide();
     };
   }, [onUpdateSafety]);
+  const historySession = current.current;
+  const activeHistoryImport =
+    historySession &&
+    historyImport.current?.owner === historySession.owner &&
+    historyImport.current.generation === historySession.generation
+      ? historyImport.current.state
+      : emptyHistoryImportState;
   return (
     <section aria-label="保存と同期">
       <AuthControls
@@ -403,6 +451,8 @@ export function SyncStatus({
               key={`${current.current.owner}:${historyEpoch.current}`}
               session={current.current}
               visible={workspacePage === "history"}
+              importState={activeHistoryImport}
+              onImportState={onHistoryImportState}
             />
           ) : null
         }
