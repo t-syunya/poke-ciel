@@ -406,6 +406,18 @@ export function prepareBattle(
     },
   });
 }
+export function checkBattleStart<
+  Result extends { status: string; reasons: string[] },
+>(
+  input: unknown,
+  checkTeam: (rulesetId: string, builds: Build[]) => Result,
+): Result {
+  const battle = battleSchema.parse(input);
+  const builds = battle.own.flatMap((slot) =>
+    slot?.startBuild ? [slot.startBuild] : [],
+  );
+  return checkTeam(battle.versions.rulesetId, structuredClone(builds));
+}
 function editable(input: unknown) {
   const battle = battleSchema.parse(input);
   if (battle.status === "finished") throw new TypeError("Battle finished");
