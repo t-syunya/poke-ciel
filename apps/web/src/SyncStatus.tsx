@@ -14,6 +14,7 @@ import {
   emptyHistoryImportState,
   type HistoryImportState,
   hasHistoryImportCandidate,
+  type PendingTrashMove,
 } from "./BattleHistory";
 import { BattleWorkspace } from "./BattleWorkspace";
 import { openBattleLocal } from "./battleLocal";
@@ -284,6 +285,7 @@ export function SyncStatus({
   );
   const loggedOut = useRef(false);
   const broadcast = useRef<BroadcastChannel | null>(null);
+  const pendingMove = useRef<PendingTrashMove | null>(null);
   const historyEpoch = useRef(0);
   const onTemporaryEditing = useCallback(
     (value: boolean) => {
@@ -322,6 +324,7 @@ export function SyncStatus({
         if (value.status === "signed_out") {
           battleRecovering.current = true;
           setBattleRecoveryMessage("");
+          pendingMove.current = null;
           setAuthenticated(false);
           setResolving(false);
           setError("");
@@ -448,6 +451,7 @@ export function SyncStatus({
           state.status === "ready" &&
           current.current?.owner === "poke-ciel-private-trial" ? (
             <BattleHistory
+              pendingMove={pendingMove}
               key={`${current.current.owner}:${historyEpoch.current}`}
               session={current.current}
               visible={workspacePage === "history"}

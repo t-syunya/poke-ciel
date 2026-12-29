@@ -383,11 +383,20 @@ export class Resources {
     const state = trash
       ? "deleted_at IS NOT NULL AND deleted_at>?"
       : "deleted_at IS NULL";
+    // 種別だけが欠けた長期対戦も検証し、空のゴミ箱として返さない。
+    const missingBattle =
+      trash && kind === "battle"
+        ? `OR (json_extract(payload,'$.kind') IS NULL
+         AND json_type(payload,'$.startedAt')='text'
+         AND json_type(payload,'$.partyId')='text'
+         AND json_type(payload,'$.own') IS NOT NULL
+         AND json_type(payload,'$.opponent') IS NOT NULL)`
+        : "";
     const stateArgs = trash ? [this.now() - TRASH_MS] : [];
     const result = await this.statement(
       `SELECT * FROM resources WHERE owner_id=? AND ${state} AND id>?
        AND EXISTS(SELECT 1 FROM resource_access WHERE user_id=resources.owner_id AND status='approved')
-       AND (? IS NULL OR json_extract(payload,'$.kind')=?) ORDER BY id LIMIT 51`,
+       AND (? IS NULL OR json_extract(payload,'$.kind')=? ${missingBattle}) ORDER BY id LIMIT 51`,
       owner,
       ...stateArgs,
       after,
@@ -400,9 +409,15 @@ export class Resources {
     const items = rows.slice(0, 50).flatMap((row) => {
       try {
         const payload = longTermResourceSchema.parse(JSON.parse(row.payload));
+        if (
+          trash &&
+          kind === "battle" &&
+          (payload.id !== row.id || payload.revision !== row.revision)
+        )
+          reject(503, "unavailable");
         return [{ resourceId: row.id, revision: row.revision, payload }];
       } catch {
-        if (kind === "battle" && !trash) reject(503, "unavailable");
+        if (kind === "battle") reject(503, "unavailable");
         return [];
       }
     });

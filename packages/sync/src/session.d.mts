@@ -115,6 +115,7 @@ export class SyncSession {
     filter?: HistoryFilter,
     signal?: AbortSignal,
   ): Promise<DeepReadonly<Battle[]>>;
+  listTrashHistory(signal?: AbortSignal): Promise<DeepReadonly<Battle[]>>;
   importHistory(text: string): Promise<{
     imported: number;
     resourceIds: string[];

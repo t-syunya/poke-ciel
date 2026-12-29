@@ -1789,6 +1789,124 @@ test("history rebuilds after one restart and rejects duplicates, cycles, and rep
   }
 });
 
+test("ゴミ箱履歴は全ページから終了済みの本人対戦だけを日時降順で返す", async () => {
+  const f = fixture();
+  await f.session.tick();
+  const old = historyBattle();
+  old.startedAt = "2026-12-05T00:00:00.000Z";
+  const fresh = historyBattle();
+  const active = battleResource();
+  const responses = [
+    historyPage([old, active], "v1.next"),
+    historyPage([fresh]),
+  ];
+  const paths = [];
+  const controller = new AbortController();
+  f.session.request = async (url, options) => {
+    paths.push(url);
+    assert.equal(
+      new Headers(options.headers).get("X-Expected-Owner"),
+      f.session.owner,
+    );
+    assert.equal(options.credentials, "same-origin");
+    assert.equal(options.cache, "no-store");
+    assert.ok(options.signal instanceof AbortSignal);
+    assert.equal(options.signal.aborted, false);
+    return responses.shift();
+  };
+  const result = await f.session.listTrashHistory(controller.signal);
+  assert.deepEqual(paths, [
+    "/api/resources/trash?kind=battle",
+    "/api/resources/trash?kind=battle&cursor=v1.next",
+  ]);
+  assert.deepEqual(
+    result.map((battle) => battle.id),
+    [fresh.id, old.id],
+  );
+  assert.ok(Object.isFrozen(result));
+  assert.ok(Object.isFrozen(result[0].result.tags));
+  assert.deepEqual(responses, []);
+  f.session.request = async () => historyPage([]);
+  assert.deepEqual(await f.session.listTrashHistory(), []);
+});
+
+test("ゴミ箱履歴は先頭への再取得を一度だけ行い、重複と循環を拒否する", async () => {
+  const [first, second, third] = Array.from({ length: 3 }, historyBattle);
+  const cases = [
+    {
+      responses: [historyPage([first], "v1.next"), 503],
+      error: /collection unavailable/,
+    },
+    {
+      responses: [
+        historyPage([first], "v1.first"),
+        400,
+        historyPage([second], "v1.next"),
+        historyPage([third]),
+      ],
+      ids: [second.id, third.id],
+    },
+    {
+      responses: [historyPage([first], "v1.next"), historyPage([first])],
+      error: /duplicate history item/,
+    },
+    {
+      responses: [
+        historyPage([first], "v1.first"),
+        historyPage([second], "v1.second"),
+        historyPage([third], "v1.first"),
+      ],
+      error: /repeated history cursor/,
+    },
+    {
+      responses: [
+        historyPage([first], "v1.first"),
+        400,
+        historyPage([second], "v1.second"),
+        400,
+      ],
+      error: /repeated history restart/,
+    },
+  ];
+  for (const { responses, ids, error } of cases) {
+    const f = fixture();
+    await f.session.tick();
+    f.session.request = async (url) => {
+      assert.ok(url.startsWith("/api/resources/trash?kind=battle"));
+      const next = responses.shift();
+      return typeof next === "number"
+        ? new Response(null, { status: next })
+        : next;
+    };
+    if (error) await assert.rejects(f.session.listTrashHistory(), error);
+    else {
+      const result = await f.session.listTrashHistory();
+      assert.deepEqual(
+        new Set(result.map((battle) => battle.id)),
+        new Set(ids),
+      );
+    }
+    assert.deepEqual(responses, []);
+  }
+});
+
+test("ゴミ箱履歴は取得中にセッションが変わると破棄する", async () => {
+  const f = fixture();
+  await f.session.tick();
+  const delayed = Promise.withResolvers();
+  let signal;
+  f.session.request = async (url, options) => {
+    assert.equal(url, "/api/resources/trash?kind=battle");
+    signal = options.signal;
+    return delayed.promise;
+  };
+  const pending = f.session.listTrashHistory();
+  f.session.hide();
+  delayed.resolve(historyPage([historyBattle()]));
+  await assert.rejects(pending, /session changed/);
+  assert.ok(signal.aborted);
+});
+
 test("history rejects broken continuations without changing the source", async () => {
   const { session } = fixture();
   await assert.rejects(session.searchHistory(), /session unavailable/);
