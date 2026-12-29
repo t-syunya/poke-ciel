@@ -207,6 +207,25 @@ test("battle public contracts detach start copies, validate state and exclude te
   );
 });
 
+test("battle start check revalidates only own start builds against the pinned rule", () => {
+  const battle = b.setSelection(opponent(), "own", id(101), {
+    status: "selected",
+    order: 1,
+  });
+  const before = structuredClone(battle);
+  const calls = [];
+  const reasons = ["Level", "Moves unavailable"];
+  const result = b.checkBattleStart(battle, (rulesetId, builds) => {
+    calls.push({ rulesetId, ids: builds.map((entry) => entry.id) });
+    builds[0].level = 1;
+    return { status: "illegal", reasons };
+  });
+  assert.deepEqual(calls, [{ rulesetId: versions.rulesetId, ids: [build.id] }]);
+  assert.deepEqual(result, { status: "illegal", reasons });
+  assert.deepEqual(battle, before);
+  assert.throws(() => b.checkBattleStart(null, legal), TypeError);
+});
+
 test("durable battle editing preserves independent Undo, virtual state and terminal cleanup", () => {
   const battle = opponent();
   const editor = e.createBattleEditor(battle);

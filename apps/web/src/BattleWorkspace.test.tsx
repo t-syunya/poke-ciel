@@ -338,6 +338,19 @@ function initial(speciesId = build.speciesId) {
     ),
   );
 }
+function startable(editor: BattleEditor, level = 50): BattleEditor {
+  const battle = structuredClone(editor.battle);
+  for (const member of battle.own) {
+    if (!member?.startBuild) continue;
+    member.startBuild = {
+      ...member.startBuild,
+      abilityId: showdownIdSchema.parse("pressure"),
+      level,
+      statPoints: { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
+    };
+  }
+  return createBattleEditor(battle);
+}
 function activeSavedBattle(version: string, battleId: number) {
   const prepared = initial();
   const editor = createBattleEditor({
@@ -923,6 +936,8 @@ it("選出中の計算を開閉しても入力を保ち、明示開始1回で相
   const own = editor.battle.own[0];
   const opponent = editor.battle.opponent[0];
   if (!own || !opponent) throw new Error("Missing members");
+  const master = calculationCatalog();
+  editor = startable(editor);
   editor = createBattleEditor(
     setSelection(
       setSelection(editor.battle, "own", own.id, {
@@ -945,6 +960,7 @@ it("選出中の計算を開閉しても入力を保ち、明示開始1回で相
         editor={editor}
         change={change}
         species={[{ id: build.speciesId, nameJa: "試験甲" }]}
+        master={master}
       />,
     );
   };
@@ -954,6 +970,7 @@ it("選出中の計算を開閉しても入力を保ち、明示開始1回で相
       editor,
       change,
       species: [{ id: build.speciesId, nameJa: "試験甲" }],
+      master,
     });
   }
   expect(render().props["data-phase"]).toBe("preparing");
@@ -1010,6 +1027,77 @@ it("選出中の計算を開閉しても入力を保ち、明示開始1回で相
     status: "selected",
     order: 1,
   });
+});
+
+it("開始判定の失敗理由を表示して選出を保持し、適合した再操作だけ開始する", () => {
+  const master = calculationCatalog();
+  let editor = startable(initial(), 51);
+  const own = editor.battle.own[0];
+  if (!own) throw new Error("Missing own member");
+  editor = createBattleEditor(
+    setSelection(editor.battle, "own", own.id, {
+      status: "selected",
+      order: 1,
+    }),
+  );
+  const before = structuredClone(editor);
+  const change = vi.fn((next: BattleEditor) => {
+    editor = next;
+  });
+  let currentMaster: BattleCatalog | undefined;
+  const render = () => {
+    hooks.cursor = 0;
+    return BattleEditorView({
+      editor,
+      change,
+      species: master.species,
+      ...(currentMaster ? { master: currentMaster } : {}),
+    });
+  };
+  const alertText = () => {
+    const alert = elements(render()).find(
+      (element) => element.props.role === "alert",
+    );
+    return text(alert?.props.children);
+  };
+
+  expect(alertText()).toBe("");
+  button(render(), "対戦開始").props.onClick?.();
+  expect(change).not.toHaveBeenCalled();
+  expect(editor).toEqual(before);
+  expect(alertText()).toContain("カタログを確認できないため");
+
+  currentMaster = master;
+  hooks.effects = [];
+  expect(alertText()).toContain("カタログを確認できないため");
+  hooks.effects[0]?.();
+  expect(alertText()).toBe("");
+  button(render(), "対戦開始").props.onClick?.();
+  expect(change).not.toHaveBeenCalled();
+  expect(editor).toEqual(before);
+  expect(alertText()).toContain("対戦を開始できません");
+  expect(alertText()).toContain("レベルがルールの範囲外です");
+  expect(alertText()).toContain("選出と入力は保持しています");
+
+  button(render(), "対戦開始").props.onClick?.();
+  expect(change).not.toHaveBeenCalled();
+  expect(editor).toEqual(before);
+
+  currentMaster = { ...master, rulesets: [] };
+  button(render(), "対戦開始").props.onClick?.();
+  expect(change).not.toHaveBeenCalled();
+  expect(alertText()).toContain("未対応のルールです");
+
+  editor = startable(editor);
+  currentMaster = master;
+  button(render(), "対戦開始").props.onClick?.();
+  expect(change).toHaveBeenCalledTimes(1);
+  expect(editor.battle.status).toBe("active");
+  expect(editor.battle.own[0]?.selection).toEqual({
+    status: "selected",
+    order: 1,
+  });
+  expect(alertText()).toBe("");
 });
 
 it("保存した対戦中editorを開き直すと保存状態を表示し、Undoで選出途中と6枠を復元する", async () => {
