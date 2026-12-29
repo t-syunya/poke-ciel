@@ -2838,9 +2838,13 @@ test("作成競合の修正画面では個体の自動ルール検査を案内�
     .click();
   await expect(view).toContainText("端末に保存しました");
 
+  // 再読み込み前に初回送信を確認し、5秒間隔の再送が終わるまで待つ。
+  await expect.poll(() => posts).toBe(1);
   await page.reload();
   await switchWorkspace(page, "データ管理");
-  await expect(page.getByLabel("保存と同期")).toContainText("競合 1 件");
+  await expect(page.getByLabel("保存と同期")).toContainText("競合 1 件", {
+    timeout: 15000,
+  });
   await page.getByRole("button", { name: "最新版と比較", exact: true }).click();
   const conflict = page.getByRole("group", {
     name: "新規作成の修正",
