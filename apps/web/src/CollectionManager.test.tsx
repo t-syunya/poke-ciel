@@ -1,6 +1,6 @@
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
   type CollectionResource,
   collectionResourceSchema,
@@ -11,7 +11,9 @@ import {
   assertOwnStatPoints,
   type CollectionCatalog,
   CollectionFields,
+  CollectionIndividualReadOnly,
   changeSpecies,
+  collectionDisplayLabels,
   copyCollection,
   copyPartyMember,
   movePartySlot,
@@ -185,6 +187,8 @@ type FieldElement = ReactElement<{
   label?: string;
   entries?: { id: string; nameJa?: string }[];
   keepOrder?: boolean;
+  onClick?: () => void;
+  readOnly?: boolean;
   value?: string;
   onChange?: (value: string) => void;
 }>;
@@ -198,23 +202,28 @@ function descendants(node: unknown): FieldElement[] {
   return [];
 }
 
+function collectionFieldsTree(props: Parameters<typeof CollectionFields>[0]) {
+  let tree: unknown;
+  function Fields() {
+    tree = CollectionFields(props);
+    return null;
+  }
+  renderToStaticMarkup(createElement(Fields));
+  return tree;
+}
+
 function speciesChange(
   value: Extract<CollectionResource, { kind: "individual" }>,
   speciesId: string,
 ) {
   let changed: CollectionResource | undefined;
-  let tree: unknown;
-  function Fields() {
-    tree = CollectionFields({
-      value,
-      catalog,
-      change: (next) => {
-        changed = next;
-      },
-    });
-    return null;
-  }
-  renderToStaticMarkup(createElement(Fields));
+  const tree = collectionFieldsTree({
+    value,
+    catalog,
+    change: (next) => {
+      changed = next;
+    },
+  });
   const choice = descendants(tree).find(
     (element) =>
       element.type === CatalogChoice &&
@@ -429,6 +438,164 @@ it("パーティの選択枠だけを独立した個体へ差し替え、端末�
   expect(source).toEqual(sourceBefore);
 });
 
+it("一覧表示は同種個体・同名ボックス・名称欠損を内部IDなしで区別する", () => {
+  const individual = collectionResourceSchema.parse({
+    schemaVersion: 1,
+    revision: 0,
+    id: build.id,
+    kind: "individual",
+    build: {
+      ...build,
+      speciesId: "alpha",
+      statPoints: { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
+    },
+    memo: "",
+    boxId: null,
+  });
+  if (individual.kind !== "individual") throw new Error("individual required");
+  const duplicate = copyCollection(individual, crypto.randomUUID());
+  if (duplicate.kind !== "individual") throw new Error("individual required");
+  const memoed = copyCollection(individual, crypto.randomUUID());
+  if (memoed.kind !== "individual") throw new Error("individual required");
+  memoed.memo = "先発";
+  const labels = collectionDisplayLabels(
+    [{ payload: individual }, { payload: duplicate }, { payload: memoed }],
+    catalog,
+  );
+  expect(labels).toEqual([
+    "試験種族（1）",
+    "試験種族（2）",
+    "試験種族（メモ: 先発）",
+  ]);
+  expect(collectionDisplayLabels([{ payload: memoed }], catalog)).toEqual([
+    "試験種族",
+  ]);
+  for (const { payload } of [
+    { payload: individual },
+    { payload: duplicate },
+    { payload: memoed },
+  ])
+    for (const label of labels) expect(label).not.toContain(payload.id);
+
+  const unknown = collectionDisplayLabels(
+    [{ payload: individual }, { payload: duplicate }],
+    undefined,
+  );
+  expect(unknown).toEqual(["名称不明（1）", "名称不明（2）"]);
+
+  const boxes = ["移動先B", "移動先B", "移動先B（1）"].map((name) =>
+    collectionResourceSchema.parse({
+      schemaVersion: 1,
+      revision: 0,
+      id: crypto.randomUUID(),
+      kind: "box",
+      name,
+    }),
+  );
+  const boxLabels = collectionDisplayLabels(
+    boxes.map((payload) => ({ payload })),
+    undefined,
+  );
+  expect(boxLabels).toEqual(["移動先B（2）", "移動先B（3）", "移動先B（1）"]);
+  for (const id of boxes.map(({ id }) => id))
+    for (const label of boxLabels) expect(label).not.toContain(id);
+});
+
+it("同種個体は同じメモでも異なる日本語の構成品目で区別する", () => {
+  const source = collectionResourceSchema.parse({
+    schemaVersion: 1,
+    revision: 0,
+    id: build.id,
+    kind: "individual",
+    build: {
+      ...build,
+      speciesId: "alpha",
+      statPoints: { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
+    },
+    memo: "同じメモ",
+    boxId: null,
+  });
+  if (source.kind !== "individual") throw new Error("individual required");
+  const makeIndividual = (
+    id: string,
+    overrides: {
+      natureId?: string | null;
+      abilityId?: string | null;
+      itemId?: string | null;
+    },
+  ) => {
+    const value = collectionResourceSchema.parse({
+      ...source,
+      id,
+      build: { ...source.build, id, ...overrides },
+    });
+    if (value.kind !== "individual") throw new Error("individual required");
+    return value;
+  };
+  const first = makeIndividual(crypto.randomUUID(), {
+    natureId: "hardy",
+    abilityId: "pressure",
+  });
+  const second = makeIndividual(crypto.randomUUID(), {
+    natureId: "adamant",
+    abilityId: "roughskin",
+    itemId: "choiceband",
+  });
+
+  expect(
+    collectionDisplayLabels([{ payload: first }, { payload: second }], catalog),
+  ).toEqual([
+    "試験種族（メモ: 同じメモ / 性格: がんばりや / 特性: 試験特性 / 持ち物: 未選択）",
+    "試験種族（メモ: 同じメモ / 性格: いじっぱり / 特性: 試験粗皮 / 持ち物: 試験道具）",
+  ]);
+});
+
+it("端末一覧の個体詳細は候補を生成せず選択値だけを日本語表示する", () => {
+  const value = collectionResourceSchema.parse({
+    schemaVersion: 1,
+    revision: 0,
+    id: build.id,
+    kind: "individual",
+    build: {
+      ...build,
+      speciesId: "alpha",
+      natureId: "hardy",
+      abilityId: "pressure",
+      itemId: "choiceband",
+      moves: ["tackle"],
+    },
+    memo: "端末のメモ",
+    boxId: null,
+  });
+  if (value.kind !== "individual") throw new Error("individual required");
+  const html = renderToStaticMarkup(
+    createElement(CollectionIndividualReadOnly, { value, catalog }),
+  );
+  for (const label of [
+    "種族・フォルム",
+    "性格",
+    "特性",
+    "持ち物",
+    "技1",
+    "メモ",
+  ])
+    expect(html).toContain(label);
+  for (const text of [
+    "試験種族",
+    "がんばりや",
+    "試験特性",
+    "試験道具",
+    "試験技",
+    "端末のメモ",
+  ])
+    expect(html).toContain(text);
+  expect(html).not.toContain("<option");
+  expect(html).not.toContain("<button");
+  expect(html).not.toContain('role="combobox"');
+  for (const rawId of [value.id, "alpha", "pressure", "choiceband", "tackle"])
+    expect(html).not.toContain(rawId);
+});
+
 it("新規下書きは毎回独立し、個体は種族入力まで保存できず、パーティは6空枠を持つ", () => {
   const id = crypto.randomUUID();
   const individual = newCollection("individual", id);
@@ -522,8 +689,24 @@ it("個体の全計算項目と4技枠を原本を変更せず表示する", () 
     expect(html).toContain(label);
   expect(html.match(/max="32"/g)).toHaveLength(6);
   expect(html).toContain(
-    "種族・フォルムと特性はカタログを取得するまで変更できず、保存済みIDを保持します。持ち物と技はIDで手入力できます。新規登録で種族を選ぶにはカタログの取得が必要です。",
+    "種族・フォルム・特性・持ち物・技はカタログを取得するまで変更できず、保存済みの値と未保存の入力を保持します。新規登録で種族を選ぶにはカタログの取得が必要です。",
   );
+  expect(html).toContain(
+    '<label>種族・フォルム<input readOnly="" value="名称不明"/></label>',
+  );
+  expect(html).toContain(
+    '<label>特性<input readOnly="" value="未選択"/></label>',
+  );
+  expect(html).toContain(
+    '<label>持ち物<input readOnly="" value="未選択"/></label>',
+  );
+  expect(html).toContain(
+    '<label>技1<input readOnly="" value="名称不明"/></label>',
+  );
+  expect(
+    html.match(/<label>技[2-4]<input readOnly="" value="空枠"\/><\/label>/g),
+  ).toHaveLength(3);
+  expect(html).not.toContain('value="synthetic"');
   expect(html).toContain("合法性の保証ではありません");
   const viewOnly = renderToStaticMarkup(
     createElement(CollectionFields, {
@@ -532,21 +715,92 @@ it("個体の全計算項目と4技枠を原本を変更せず表示する", () 
       showInputGuide: false,
     }),
   );
-  expect(viewOnly).not.toContain("持ち物と技はIDで手入力できます。");
+  expect(viewOnly).not.toContain("カタログを取得するまで変更できず");
   expect(viewOnly).toContain("形式検査は合法性の保証ではありません。");
   expect(value).toEqual(original);
 });
 
-it("個体の違反理由を各入力の説明と近傍の段落へ表示し、未対応の理由を出さない", () => {
+it("カタログ未取得時も内部IDを保持し、取得後は日本語名で表示する", () => {
+  const value = collectionResourceSchema.parse({
+    schemaVersion: 1,
+    revision: 0,
+    id: build.id,
+    kind: "individual",
+    build: {
+      ...build,
+      speciesId: "alpha",
+      abilityId: "pressure",
+      itemId: "choiceband",
+      moves: ["tackle"],
+    },
+    memo: "",
+    boxId: null,
+  });
+  const original = structuredClone(value);
+  const change = vi.fn();
+  const tree = collectionFieldsTree({ value, change });
+  const withoutCatalog = renderToStaticMarkup(
+    createElement(CollectionFields, { value, change }),
+  );
+  for (const label of ["種族・フォルム", "特性", "持ち物", "技1"])
+    expect(withoutCatalog).toContain(
+      `<label>${label}<input readOnly="" value="名称不明"/></label>`,
+    );
+  expect(withoutCatalog).toContain(
+    '<label>技2<input readOnly="" value="空枠"/></label>',
+  );
+  for (const rawId of ["alpha", "pressure", "choiceband", "tackle"])
+    expect(withoutCatalog).not.toContain(rawId);
+  const locked = descendants(tree).filter(
+    (element) =>
+      element.type === "input" &&
+      ["名称不明", "未選択", "空枠"].includes(String(element.props.value)),
+  );
+  expect(locked).toHaveLength(7);
+  for (const input of locked) expect(input.props.onChange).toBeUndefined();
+  expect(change).not.toHaveBeenCalled();
+  expect(value).toEqual(original);
+
+  const withCatalog = renderToStaticMarkup(
+    createElement(CollectionFields, { value, catalog, change }),
+  );
+  expect(withCatalog).toContain(
+    '<option value="alpha" selected="">試験種族</option>',
+  );
+  expect(withCatalog).toContain(
+    '<option value="pressure" selected="">試験特性</option>',
+  );
+  expect(withCatalog).toContain(
+    '<option value="choiceband" selected="">試験道具</option>',
+  );
+  expect(withCatalog).toContain(
+    '<option value="tackle" selected="">試験技</option>',
+  );
+  expect(value).toEqual(original);
+});
+
+it("個体の違反理由を日本語で各入力の説明と近傍へ表示し、内部理由は英語のまま保持する", () => {
   const expectedFields = [
-    ["speciesId", "Species unavailable"],
-    ["natureId", "Nature unavailable"],
-    ["abilityId", "Ability unavailable"],
-    ["itemId", "Item unavailable / Required form item"],
-    ["level", "Level"],
-    ["moves", "Moves unavailable / Move combination"],
-    ["statPoints", "Stat points"],
-  ] as const satisfies readonly (readonly [IndividualViolationField, string])[];
+    ["speciesId", ["Species unavailable"], "種族が利用できません"],
+    ["natureId", ["Nature unavailable"], "性格が利用できません"],
+    ["abilityId", ["Ability unavailable"], "特性が利用できません"],
+    [
+      "itemId",
+      ["Item unavailable", "Required form item"],
+      "持ち物が利用できません / フォルムに必要な持ち物がありません",
+    ],
+    ["level", ["Level"], "レベルがルールの範囲外です"],
+    [
+      "moves",
+      ["Moves unavailable", "Move combination"],
+      "技が利用できません / 禁止された技の組み合わせです",
+    ],
+    ["statPoints", ["Stat points"], "能力配分がルールの範囲外です"],
+  ] as const satisfies readonly (readonly [
+    IndividualViolationField,
+    readonly string[],
+    string,
+  ])[];
   const value = collectionResourceSchema.parse({
     schemaVersion: 1,
     revision: 0,
@@ -565,13 +819,19 @@ it("個体の違反理由を各入力の説明と近傍の段落へ表示し、�
     memo: "",
     boxId: null,
   });
-  const reasons = expectedFields.flatMap(([, text]) => text.split(" / "));
+  const reasons = expectedFields.flatMap(([, fieldReasons]) => fieldReasons);
+  const violations = individualViolationFields("synthetic", reasons);
+  expect(violations).toEqual(
+    Object.fromEntries(
+      expectedFields.map(([field, fieldReasons]) => [field, fieldReasons]),
+    ),
+  );
   const html = renderToStaticMarkup(
     createElement(CollectionFields, {
       value,
       catalog,
       change: () => {},
-      violations: individualViolationFields("synthetic", reasons),
+      violations,
     }),
   );
   const controls = [...html.matchAll(/<(?:input|select)\b[^>]*>/g)].map(
@@ -611,7 +871,7 @@ it("個体の違反理由を各入力の説明と近傍の段落へ表示し、�
       new RegExp(`<p\\b[^>]*\\bid="${escaped}"[^>]*>([^<]*)</p>`),
     )?.[1];
   };
-  for (const [field, expected] of expectedFields) {
+  for (const [field, , expected] of expectedFields) {
     const fieldControls = controlsFor(field);
     expect(fieldControls, field).not.toHaveLength(0);
     for (const control of fieldControls) {
@@ -628,16 +888,17 @@ it("個体の違反理由を各入力の説明と近傍の段落へ表示し、�
     }
   }
 
-  const unsupportedHtml = renderToStaticMarkup(
+  const unknownHtml = renderToStaticMarkup(
     createElement(CollectionFields, {
       value,
       catalog,
       change: () => {},
-      violations: individualViolationFields("synthetic", ["Future check"]),
+      violations: { level: ["Future check"] },
     }),
   );
-  expect(unsupportedHtml).not.toContain("Future check");
-  expect(unsupportedHtml).not.toContain('aria-invalid="true"');
+  expect(unknownHtml).toContain("確認が必要な条件");
+  expect(unknownHtml).not.toContain("Future check");
+  expect(unknownHtml).toContain('aria-invalid="true"');
 });
 
 it("新規個体は未所属で、保存済み個体の所属IDを表示・変更しない", () => {
@@ -766,6 +1027,20 @@ it("登録編集に日本語の種族・特性・道具・4技検索を表示し
     "名称不明",
   ])
     expect(html).toContain(label);
+  const speciesSearch = renderToStaticMarkup(
+    createElement(CollectionFields, {
+      value,
+      catalog,
+      speciesSearchOnly: true,
+      change: () => {},
+    }),
+  );
+  expect(speciesSearch).toMatch(
+    /<button[^>]*role="option"[^>]*>名称不明<\/button>/,
+  );
+  expect(speciesSearch).not.toMatch(
+    /<button[^>]*role="option"[^>]*>synthetic<\/button>/,
+  );
   expect(html).not.toContain("不明・選択対象外");
   expect(value).toEqual(original);
 });
@@ -1512,6 +1787,16 @@ it("パーティのルール候補は日本語名・名称欠損の番号・未�
   expect(unknown).toContain('<option value="nameless">名称不明（2）</option>');
   expect(unknown).toContain('<option value="blank">名称不明（3）</option>');
   expect(unknownValue).toEqual(original);
+  const withoutCatalog = renderToStaticMarkup(
+    createElement(CollectionFields, {
+      value: unknownValue,
+      change: () => {},
+    }),
+  );
+  expect(withoutCatalog).toContain(
+    '<label>ルール<input readOnly="" value="名称不明"/></label>',
+  );
+  expect(withoutCatalog).not.toContain("unknown");
 });
 
 it("パーティの未選択ルールを空の入力と保存用の値で往復し、元データを変更しない", () => {
@@ -1622,19 +1907,151 @@ it("種族が未確定の間は種族検索だけを表示し、確定後は選�
     expect(detailHtml).toContain(label);
 });
 
-it("個体のルール入力欄は登録用の変更処理がある場合だけ表示する", () => {
+it("個体のルール欄は登録用の変更処理がある場合だけ日本語のカタログ選択になる", () => {
   const draft = newCollection("individual", crypto.randomUUID());
   const without = renderToStaticMarkup(
     createElement(CollectionFields, { value: draft, change: () => {} }),
   );
-  expect(without).not.toContain("ルール<input");
-  const withRule = renderToStaticMarkup(
+  expect(without).not.toContain("ルールを検索");
+  const changed: string[] = [];
+  const tree = collectionFieldsTree({
+    value: draft,
+    catalog,
+    change: () => {},
+    rulesetId: "synthetic",
+    onRulesetIdChange: (rulesetId) => changed.push(rulesetId),
+  });
+  const ruleChoice = descendants(tree).find(
+    (element) =>
+      element.type === CatalogChoice && element.props.label === "ルール",
+  );
+  expect(ruleChoice).toBeDefined();
+  ruleChoice?.props.onChange?.("beta");
+  expect(changed).toEqual(["beta"]);
+  const withRule = renderToStaticMarkup(tree as ReactElement);
+  expect(withRule).toContain("ルールを検索");
+  expect(withRule).toContain('<option value="">未選択</option>');
+  expect(withRule).toContain(
+    '<option value="synthetic" selected="">試験ルール</option>',
+  );
+
+  const emptyRule = renderToStaticMarkup(
     createElement(CollectionFields, {
       value: draft,
+      catalog,
       change: () => {},
-      rulesetId: "synthetic",
+      rulesetId: "未選択",
       onRulesetIdChange: () => {},
     }),
   );
-  expect(withRule).toContain('ルール<input value="synthetic"');
+  expect(emptyRule).toContain('<option value="" selected="">未選択</option>');
+
+  const unknownRule = renderToStaticMarkup(
+    createElement(CollectionFields, {
+      value: draft,
+      catalog,
+      change: () => {},
+      rulesetId: "futurerule",
+      onRulesetIdChange: () => {},
+    }),
+  );
+  expect(unknownRule).toContain(
+    '<option value="futurerule" selected="">名称不明（選択対象外）</option>',
+  );
+});
+
+it("CollectionReview は合法性の表示だけを日本語化し、内部レポートと開始時コピーを保持する", async () => {
+  const party = collectionResourceSchema.parse({
+    schemaVersion: 1,
+    revision: 0,
+    id: crypto.randomUUID(),
+    kind: "party",
+    name: "構築",
+    rulesetId: "synthetic",
+    dataVersion: "v1",
+    engineVersion: "m02-v2",
+    slots: [null, null, null, null, null, null],
+  });
+  if (party.kind !== "party") throw new Error("party required");
+  const hooks = { values: [] as unknown[], cursor: 0 };
+  vi.resetModules();
+  vi.doMock("react", async () => {
+    const actual = await vi.importActual<typeof import("react")>("react");
+    return {
+      ...actual,
+      useState: () => [hooks.values[hooks.cursor++], () => {}],
+      useEffect: () => {},
+    };
+  });
+  try {
+    const { CollectionReview } = await import("./CollectionReview");
+    const session = {} as Parameters<typeof CollectionReview>[0]["session"];
+    const renderReview = (report: unknown) => {
+      hooks.values = [{ value: party }, report, "", false];
+      hooks.cursor = 0;
+      return renderToStaticMarkup(
+        CollectionReview({ session, value: party }) as ReactElement,
+      );
+    };
+
+    const snapshot = {
+      partyId: party.id,
+      slots: [null, null, null, null, null, null],
+    };
+    const ready = { status: "ready", stale: false, snapshot };
+    const readyOriginal = structuredClone(ready);
+    const readyHtml = renderReview(ready);
+    expect(readyHtml).toContain("開始時コピー（対戦は作成していません）");
+    expect(readyHtml).toContain(party.id);
+    expect(ready).toEqual(readyOriginal);
+
+    const cases = [
+      [
+        "非合法",
+        {
+          status: "rejected",
+          stale: false,
+          legality: {
+            status: "illegal",
+            reasons: ["Species unavailable", "Unknown check"],
+          },
+        },
+        "合法性: 非合法 / 種族が利用できません / 確認が必要な条件",
+        ["illegal", "Species unavailable", "Unknown check"],
+      ],
+      [
+        "未対応",
+        {
+          status: "rejected",
+          stale: true,
+          legality: {
+            status: "unsupported",
+            reasons: ["Unknown or unsupported ruleset"],
+          },
+        },
+        "合法性: 未対応 / 未対応のルールです",
+        ["unsupported", "Unknown or unsupported ruleset"],
+      ],
+      [
+        "制限なし",
+        {
+          status: "rejected",
+          stale: false,
+          legality: { status: "unrestricted", reasons: [] },
+        },
+        "合法性: ルール未指定（合法性制約なし）",
+        ["unrestricted"],
+      ],
+    ] as const;
+    for (const [label, report, expected, hidden] of cases) {
+      const original = structuredClone(report);
+      const html = renderReview(report);
+      expect(html, label).toContain(expected);
+      for (const text of hidden) expect(html, label).not.toContain(text);
+      expect(report, label).toEqual(original);
+    }
+  } finally {
+    vi.doUnmock("react");
+    vi.resetModules();
+  }
 });

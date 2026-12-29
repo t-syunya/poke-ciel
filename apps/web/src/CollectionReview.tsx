@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { CollectionResource } from "../../../packages/domain/src/index";
 import type { SyncSession } from "../../../packages/sync/src/session.mjs";
 import { reviewCollection } from "./collectionReviewModel";
+import { legalitySummary } from "./freeCalculationPresentation";
 
 export function CollectionReview({
   session,
@@ -81,10 +82,9 @@ export function CollectionReview({
               合法性:{" "}
               {report.legality.status === "unrestricted"
                 ? "ルール未指定（合法性制約なし）"
-                : report.legality.status}{" "}
+                : legalitySummary(report.legality)}{" "}
               {report.legality.status === "illegal" &&
                 "ルール違反だけでは保存・同期を制限しません。"}
-              {report.legality.reasons.join(" / ")}
             </output>
           )}
         </>
