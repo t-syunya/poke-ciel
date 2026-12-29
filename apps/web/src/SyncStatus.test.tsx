@@ -2118,37 +2118,70 @@ it("履歴が空でも本人の対戦分析と分析・遭遇記録なしを表�
   cleanup?.();
 });
 
-it("履歴のゴミ箱移動は確認を取り消すと通信も一覧状態も変えない", async () => {
+function historyFixture() {
   harness.slots = [];
   harness.effects = [];
   const page = Object.assign(new EventTarget(), { hidden: false });
   vi.stubGlobal("document", page);
   const row = historyRow();
-  const searchHistory = vi.fn().mockResolvedValue([row]);
-  const restoreCloudBattle = vi.fn();
-  const trashCollection = vi.fn();
-  const listLocalCollection = vi.fn();
-  const listTrashHistory = vi.fn();
+  const draft = { resourceId: row.id, payload: row, revision: row.revision };
+  const pendingMove = { current: null };
   const session = {
     generation: 0,
     owner: "alice",
+    searchHistory: vi.fn().mockResolvedValue([row]),
+    restoreCloudBattle: vi.fn().mockResolvedValue(draft),
+    trashCollection: vi.fn().mockResolvedValue(undefined),
+    listLocalCollection: vi.fn().mockResolvedValue([]),
+    listTrashHistory: vi
+      .fn<SyncSession["listTrashHistory"]>()
+      .mockResolvedValue([]),
+  };
+  const view = (visible = true) => {
+    harness.cursor = 0;
+    return BattleHistory({
+      session: session as unknown as SyncSession,
+      visible,
+      pendingMove,
+    });
+  };
+  async function openConfirmation() {
+    view();
+    const cleanup = harness.effect?.() as () => void;
+    await vi.waitFor(() =>
+      expect(buttonByText(view(), "ゴミ箱へ移動")).toBeDefined(),
+    );
+    buttonByText(view(), "ゴミ箱へ移動")?.props.onClick?.();
+    view();
+    return cleanup;
+  }
+  function openTrash() {
+    buttonByText(view(), "ゴミ箱の履歴を表示")?.props.onClick?.();
+    view();
+    return harness.effect?.() as () => void;
+  }
+  return {
+    page,
+    row,
+    draft,
+    pendingMove,
+    session,
+    view,
+    openConfirmation,
+    openTrash,
+  };
+}
+
+it("履歴のゴミ箱移動は確認を取り消すと通信も一覧状態も変えない", async () => {
+  const { session, view, openConfirmation } = historyFixture();
+  const {
     searchHistory,
     restoreCloudBattle,
     trashCollection,
     listLocalCollection,
     listTrashHistory,
-  } as unknown as SyncSession;
-  const view = () => {
-    harness.cursor = 0;
-    return BattleHistory({ session, visible: true });
-  };
-  view();
-  const cleanup = harness.effect?.() as () => void;
-  await vi.waitFor(() =>
-    expect(buttonByText(view(), "ゴミ箱へ移動")).toBeDefined(),
-  );
-  buttonByText(view(), "ゴミ箱へ移動")?.props.onClick?.();
-  view();
+  } = session;
+  const cleanup = await openConfirmation();
   expect(buttonByText(view(), "移動する")).toBeDefined();
   expect(buttonByText(view(), "取消")).toBeDefined();
   buttonByText(view(), "取消")?.props.onClick?.();
@@ -2164,8 +2197,6 @@ it("履歴のゴミ箱移動は確認を取り消すと通信も一覧状態も�
 });
 
 it("履歴移動の確定失敗ではエラーを出し原本を残す", async () => {
-  const page = Object.assign(new EventTarget(), { hidden: false });
-  vi.stubGlobal("document", page);
   const cases: {
     loadFailed?: boolean;
     trashFailed?: boolean;
@@ -2176,46 +2207,28 @@ it("履歴移動の確定失敗ではエラーを出し原本を残す", async (
     ...["conflict", "blocked"].map((status) => ({ status })),
   ];
   for (const scenario of cases) {
-    harness.slots = [];
-    harness.effects = [];
-    const row = historyRow();
-    const searchHistory = vi.fn().mockResolvedValue([row]);
-    const restoreCloudBattle = scenario.loadFailed
-      ? vi.fn().mockRejectedValue(new Error("410 deleted"))
-      : vi
-          .fn()
-          .mockResolvedValue({ resourceId: row.id, payload: row, revision: 0 });
-    const trashCollection = scenario.trashFailed
-      ? vi.fn().mockRejectedValue(new Error("trash failed"))
-      : vi.fn().mockResolvedValue(undefined);
-    const listLocalCollection = vi
-      .fn()
-      .mockResolvedValue(
-        scenario.status
-          ? [{ resourceId: row.id, status: scenario.status, payload: row }]
-          : [],
-      );
-    const listTrashHistory = vi.fn();
-    const session = {
-      generation: 0,
-      owner: "alice",
-      searchHistory,
+    const { session, view, row, openConfirmation } = historyFixture();
+    const {
       restoreCloudBattle,
       trashCollection,
       listLocalCollection,
       listTrashHistory,
-    } as unknown as SyncSession;
-    const view = () => {
-      harness.cursor = 0;
-      return BattleHistory({ session, visible: true });
-    };
-    view();
-    const cleanup = harness.effect?.() as () => void;
-    await vi.waitFor(() =>
-      expect(buttonByText(view(), "ゴミ箱へ移動")).toBeDefined(),
-    );
-    buttonByText(view(), "ゴミ箱へ移動")?.props.onClick?.();
-    view();
+    } = session;
+    if (scenario.loadFailed)
+      restoreCloudBattle.mockRejectedValue(new Error("410 deleted"));
+    else
+      restoreCloudBattle.mockResolvedValue({
+        resourceId: row.id,
+        payload: row,
+        revision: 0,
+      });
+    if (scenario.trashFailed)
+      trashCollection.mockRejectedValue(new Error("trash failed"));
+    if (scenario.status)
+      listLocalCollection.mockResolvedValue([
+        { resourceId: row.id, status: scenario.status, payload: row },
+      ]);
+    const cleanup = await openConfirmation();
     buttonByText(view(), "移動する")?.props.onClick?.();
     await vi.waitFor(() =>
       expect(renderToStaticMarkup(view())).toContain(
@@ -2243,45 +2256,16 @@ it.each([
   false,
   true,
 ])("再送後の移動確認（画面の再生成 %s）", async (remount) => {
-  const pendingMove = { current: null };
-  harness.slots = [];
-  harness.effects = [];
-  const page = Object.assign(new EventTarget(), { hidden: false });
-  vi.stubGlobal("document", page);
-  const row = historyRow();
-  const searchHistory = vi
-    .fn()
-    .mockResolvedValueOnce([row])
-    .mockResolvedValue([]);
-  const listTrashHistory = vi.fn().mockResolvedValue([row]);
+  const { row, session, pendingMove, view, openConfirmation } =
+    historyFixture();
+  const { searchHistory, listLocalCollection, listTrashHistory } = session;
+  searchHistory.mockResolvedValueOnce([row]).mockResolvedValue([]);
+  listTrashHistory.mockResolvedValue([row]);
   let localStatus = "pending";
-  const listLocalCollection = vi.fn(async () => [
+  listLocalCollection.mockImplementation(async () => [
     { resourceId: row.id, status: localStatus, payload: row },
   ]);
-  const session = {
-    generation: 0,
-    owner: "alice",
-    searchHistory,
-    restoreCloudBattle: vi.fn().mockResolvedValue({
-      resourceId: row.id,
-      payload: row,
-      revision: row.revision,
-    }),
-    trashCollection: vi.fn().mockResolvedValue(undefined),
-    listLocalCollection,
-    listTrashHistory,
-  } as unknown as SyncSession;
-  const view = () => {
-    harness.cursor = 0;
-    return BattleHistory({ session, visible: true, pendingMove });
-  };
-  view();
-  let cleanup = harness.effect?.() as () => void;
-  await vi.waitFor(() =>
-    expect(buttonByText(view(), "ゴミ箱へ移動")).toBeDefined(),
-  );
-  buttonByText(view(), "ゴミ箱へ移動")?.props.onClick?.();
-  view();
+  let cleanup = await openConfirmation();
   buttonByText(view(), "移動する")?.props.onClick?.();
   await vi.waitFor(() =>
     expect(renderToStaticMarkup(view())).toContain(
@@ -2327,43 +2311,15 @@ it.each([
 it.each([
   1, 2,
 ])("履歴移動後のローカル確認が%i回失敗した場合の再確認", async (failures) => {
-  harness.slots = [];
-  harness.effects = [];
-  const page = Object.assign(new EventTarget(), { hidden: false });
-  vi.stubGlobal("document", page);
-  const row = historyRow();
+  const { row, session, page, view, openConfirmation } = historyFixture();
+  const { searchHistory, listTrashHistory } = session;
   let localReads = 0;
-  const searchHistory = vi.fn().mockResolvedValue([row]);
-  const listTrashHistory = vi.fn().mockResolvedValue([]);
-  const listLocalCollection = vi.fn(async () => {
+  session.listLocalCollection.mockImplementation(async () => {
     localReads++;
     if (localReads <= failures) throw new Error("local failed");
     return [{ resourceId: row.id, status: "trashed", payload: row }];
   });
-  const session = {
-    generation: 0,
-    owner: "alice",
-    searchHistory,
-    restoreCloudBattle: vi.fn().mockResolvedValue({
-      resourceId: row.id,
-      payload: row,
-      revision: row.revision,
-    }),
-    trashCollection: vi.fn().mockResolvedValue(undefined),
-    listLocalCollection,
-    listTrashHistory,
-  } as unknown as SyncSession;
-  const view = () => {
-    harness.cursor = 0;
-    return BattleHistory({ session, visible: true });
-  };
-  view();
-  const cleanup = harness.effect?.() as () => void;
-  await vi.waitFor(() =>
-    expect(buttonByText(view(), "ゴミ箱へ移動")).toBeDefined(),
-  );
-  buttonByText(view(), "ゴミ箱へ移動")?.props.onClick?.();
-  view();
+  const cleanup = await openConfirmation();
   vi.useFakeTimers();
   try {
     buttonByText(view(), "移動する")?.props.onClick?.();
@@ -2398,38 +2354,12 @@ it.each([
   true,
   false,
 ])("移動の再照合で原本保持を断定しない（取得失敗 %s）", async (offline) => {
-  harness.slots = [];
-  harness.effects = [];
-  const page = Object.assign(new EventTarget(), { hidden: false });
-  vi.stubGlobal("document", page);
-  const row = historyRow();
-  const session = {
-    generation: 0,
-    owner: "alice",
-    searchHistory: vi.fn().mockResolvedValueOnce([row]).mockResolvedValue([]),
-    restoreCloudBattle: vi.fn().mockResolvedValue({
-      resourceId: row.id,
-      payload: row,
-      revision: row.revision,
-    }),
-    trashCollection: vi.fn().mockResolvedValue(undefined),
-    listLocalCollection: offline
-      ? vi.fn().mockRejectedValue(new Error("local failed"))
-      : vi.fn().mockResolvedValue([]),
-    listTrashHistory: vi.fn().mockResolvedValue([]),
-  } as unknown as SyncSession;
-  const view = () => {
-    harness.cursor = 0;
-    return BattleHistory({ session, visible: true });
-  };
-  view();
+  const { row, session, view, openConfirmation } = historyFixture();
+  session.searchHistory.mockResolvedValueOnce([row]).mockResolvedValue([]);
+  if (offline)
+    session.listLocalCollection.mockRejectedValue(new Error("local failed"));
+  const cleanup = await openConfirmation();
   const unmount = harness.effects[0]?.() as () => void;
-  const cleanup = harness.effect?.() as () => void;
-  await vi.waitFor(() =>
-    expect(buttonByText(view(), "ゴミ箱へ移動")).toBeDefined(),
-  );
-  buttonByText(view(), "ゴミ箱へ移動")?.props.onClick?.();
-  view();
   buttonByText(view(), "移動する")?.props.onClick?.();
   await vi.waitFor(() =>
     expect(renderToStaticMarkup(view())).toContain(
@@ -2449,52 +2379,20 @@ it.each([
 });
 
 it("結果不明でもゴミ箱を確認でき、再取得時の再照合で操作を戻す", async () => {
-  harness.slots = [];
-  harness.effects = [];
-  const page = Object.assign(new EventTarget(), { hidden: false });
-  vi.stubGlobal("document", page);
-  const row = historyRow();
-  const searchHistory = vi
-    .fn()
+  const { row, session, view, openConfirmation } = historyFixture();
+  const { searchHistory, listTrashHistory, listLocalCollection } = session;
+  searchHistory
     .mockResolvedValueOnce([row])
-    .mockRejectedValueOnce(new Error("offline"))
-    .mockResolvedValue([row]);
-  const listTrashHistory = vi
-    .fn()
-    .mockRejectedValueOnce(new Error("offline"))
-    .mockResolvedValue([]);
-  const listLocalCollection = vi
-    .fn()
+    .mockRejectedValueOnce(new Error("offline"));
+  listTrashHistory.mockRejectedValueOnce(new Error("offline"));
+  listLocalCollection
     .mockResolvedValueOnce([
       { resourceId: row.id, status: "synced", payload: row },
     ])
     .mockResolvedValue([
       { resourceId: row.id, status: "conflict", payload: row },
     ]);
-  const session = {
-    generation: 0,
-    owner: "alice",
-    searchHistory,
-    restoreCloudBattle: vi.fn().mockResolvedValue({
-      resourceId: row.id,
-      payload: row,
-      revision: row.revision,
-    }),
-    trashCollection: vi.fn().mockResolvedValue(undefined),
-    listLocalCollection,
-    listTrashHistory,
-  } as unknown as SyncSession;
-  const view = () => {
-    harness.cursor = 0;
-    return BattleHistory({ session, visible: true });
-  };
-  view();
-  const cleanupHistory = harness.effect?.() as () => void;
-  await vi.waitFor(() =>
-    expect(buttonByText(view(), "ゴミ箱へ移動")).toBeDefined(),
-  );
-  buttonByText(view(), "ゴミ箱へ移動")?.props.onClick?.();
-  view();
+  const cleanupHistory = await openConfirmation();
   buttonByText(view(), "移動する")?.props.onClick?.();
   await vi.waitFor(() =>
     expect(renderToStaticMarkup(view())).toContain(
@@ -2528,44 +2426,16 @@ it("結果不明でもゴミ箱を確認でき、再取得時の再照合で操�
 });
 
 it("一覧照合が失敗し続けても履歴を自動取得し続けない", async () => {
-  harness.slots = [];
-  harness.effects = [];
-  const page = Object.assign(new EventTarget(), { hidden: false });
-  vi.stubGlobal("document", page);
-  const row = historyRow();
-  const searchHistory = vi
-    .fn()
+  const { row, session, view, openConfirmation } = historyFixture();
+  const { searchHistory, listTrashHistory, listLocalCollection } = session;
+  searchHistory
     .mockResolvedValueOnce([row])
     .mockRejectedValue(new Error("offline"));
-  const listTrashHistory = vi.fn().mockRejectedValue(new Error("offline"));
-  const session = {
-    generation: 0,
-    owner: "alice",
-    searchHistory,
-    restoreCloudBattle: vi.fn().mockResolvedValue({
-      resourceId: row.id,
-      payload: row,
-      revision: row.revision,
-    }),
-    trashCollection: vi.fn().mockResolvedValue(undefined),
-    listLocalCollection: vi
-      .fn()
-      .mockResolvedValue([
-        { resourceId: row.id, status: "synced", payload: row },
-      ]),
-    listTrashHistory,
-  } as unknown as SyncSession;
-  const view = () => {
-    harness.cursor = 0;
-    return BattleHistory({ session, visible: true });
-  };
-  view();
-  const cleanup = harness.effect?.() as () => void;
-  await vi.waitFor(() =>
-    expect(buttonByText(view(), "ゴミ箱へ移動")).toBeDefined(),
-  );
-  buttonByText(view(), "ゴミ箱へ移動")?.props.onClick?.();
-  view();
+  listTrashHistory.mockRejectedValue(new Error("offline"));
+  listLocalCollection.mockResolvedValue([
+    { resourceId: row.id, status: "synced", payload: row },
+  ]);
+  const cleanup = await openConfirmation();
   buttonByText(view(), "移動する")?.props.onClick?.();
   await vi.waitFor(() =>
     expect(renderToStaticMarkup(view())).toContain(
@@ -2581,41 +2451,13 @@ it("一覧照合が失敗し続けても履歴を自動取得し続けない", a
 });
 
 it("再送待ちの監視は画面を離れたら取得を続けない", async () => {
-  harness.slots = [];
-  harness.effects = [];
-  const page = Object.assign(new EventTarget(), { hidden: false });
-  vi.stubGlobal("document", page);
-  const row = historyRow();
+  const { row, session, view, openConfirmation } = historyFixture();
+  const { searchHistory, listTrashHistory, listLocalCollection } = session;
   let localStatus = "pending";
-  const searchHistory = vi.fn().mockResolvedValue([row]);
-  const listTrashHistory = vi.fn().mockResolvedValue([]);
-  const listLocalCollection = vi.fn(async () => [
+  listLocalCollection.mockImplementation(async () => [
     { resourceId: row.id, status: localStatus, payload: row },
   ]);
-  const session = {
-    generation: 0,
-    owner: "alice",
-    searchHistory,
-    restoreCloudBattle: vi.fn().mockResolvedValue({
-      resourceId: row.id,
-      payload: row,
-      revision: row.revision,
-    }),
-    trashCollection: vi.fn().mockResolvedValue(undefined),
-    listLocalCollection,
-    listTrashHistory,
-  } as unknown as SyncSession;
-  const view = (visible = true) => {
-    harness.cursor = 0;
-    return BattleHistory({ session, visible });
-  };
-  view();
-  const cleanup = harness.effect?.() as () => void;
-  await vi.waitFor(() =>
-    expect(buttonByText(view(), "ゴミ箱へ移動")).toBeDefined(),
-  );
-  buttonByText(view(), "ゴミ箱へ移動")?.props.onClick?.();
-  view();
+  const cleanup = await openConfirmation();
   buttonByText(view(), "移動する")?.props.onClick?.();
   await vi.waitFor(() =>
     expect(renderToStaticMarkup(view())).toContain(
@@ -2633,61 +2475,23 @@ it("再送待ちの監視は画面を離れたら取得を続けない", async (
 
 it("履歴移動中に画面を離れても処理状態を解除し、送信後は結果を引き継ぐ", async () => {
   for (const sent of [false, true]) {
-    harness.slots = [];
-    harness.effects = [];
-    const page = Object.assign(new EventTarget(), { hidden: false });
-    vi.stubGlobal("document", page);
-    const row = historyRow();
-    const load = deferred<{
-      resourceId: string;
-      payload: typeof row;
-      revision: number;
-    }>();
+    const { row, draft, session, view, openConfirmation } = historyFixture();
+    const load = deferred<typeof draft>();
     const trash = deferred<void>();
-    const trashCollection = vi.fn(() => trash.promise);
-    const session = {
-      generation: 0,
-      owner: "alice",
-      searchHistory: vi.fn().mockResolvedValue([row]),
-      restoreCloudBattle: vi.fn(() =>
-        sent
-          ? Promise.resolve({
-              resourceId: row.id,
-              payload: row,
-              revision: row.revision,
-            })
-          : load.promise,
-      ),
-      trashCollection,
-      listLocalCollection: vi
-        .fn()
-        .mockResolvedValue([
-          { resourceId: row.id, status: "trashed", payload: row },
-        ]),
-      listTrashHistory: vi.fn().mockResolvedValue([]),
-    } as unknown as SyncSession;
-    const view = (visible = true) => {
-      harness.cursor = 0;
-      return BattleHistory({ session, visible });
-    };
-    view();
-    const cleanup = harness.effect?.() as () => void;
-    await vi.waitFor(() =>
-      expect(buttonByText(view(), "ゴミ箱へ移動")).toBeDefined(),
-    );
-    buttonByText(view(), "ゴミ箱へ移動")?.props.onClick?.();
-    view();
+    const { trashCollection, restoreCloudBattle, listLocalCollection } =
+      session;
+    if (!sent) restoreCloudBattle.mockReturnValue(load.promise);
+    trashCollection.mockReturnValue(trash.promise);
+    listLocalCollection.mockResolvedValue([
+      { resourceId: row.id, status: "trashed", payload: row },
+    ]);
+    const cleanup = await openConfirmation();
     buttonByText(view(), "移動する")?.props.onClick?.();
     if (sent)
       await vi.waitFor(() => expect(trashCollection).toHaveBeenCalled());
     view(false);
     if (sent) trash.resolve();
-    else
-      load.resolve({
-        resourceId: row.id,
-        payload: row,
-        revision: row.revision,
-      });
+    else load.resolve(draft);
     if (sent) {
       await vi.waitFor(() =>
         expect(renderToStaticMarkup(view(false))).toContain(
@@ -2711,50 +2515,30 @@ it("履歴移動中に画面を離れても処理状態を解除し、送信後�
 });
 
 it("履歴移動はローカルのtrashed確認後だけゴミ箱一覧へ切り替える", async () => {
-  harness.slots = [];
-  harness.effects = [];
-  const page = Object.assign(new EventTarget(), { hidden: false });
-  vi.stubGlobal("document", page);
-  const row = historyRow();
-  const events: string[] = [];
-  const searchHistory = vi.fn().mockResolvedValue([row]);
-  const restoreCloudBattle = vi.fn(async () => {
-    events.push("load");
-    return { resourceId: row.id, payload: row, revision: row.revision };
-  });
-  const trashCollection = vi.fn(async () => {
-    events.push("trash");
-  });
-  const local =
-    deferred<{ resourceId: string; status: string; payload: typeof row }[]>();
-  const listLocalCollection = vi.fn(() => {
-    events.push("local");
-    return local.promise;
-  });
-  const trashHistory = deferred<(typeof row)[]>();
-  const listTrashHistory = vi.fn(
-    (_signal: AbortSignal) => trashHistory.promise,
-  );
-  const session = {
-    generation: 0,
-    owner: "alice",
-    searchHistory,
+  const { row, draft, session, view, openConfirmation } = historyFixture();
+  const {
     restoreCloudBattle,
     trashCollection,
     listLocalCollection,
     listTrashHistory,
-  } as unknown as SyncSession;
-  const view = () => {
-    harness.cursor = 0;
-    return BattleHistory({ session, visible: true });
-  };
-  view();
-  const cleanupSearch = harness.effect?.() as () => void;
-  await vi.waitFor(() =>
-    expect(buttonByText(view(), "ゴミ箱へ移動")).toBeDefined(),
-  );
-  buttonByText(view(), "ゴミ箱へ移動")?.props.onClick?.();
-  view();
+  } = session;
+  const events: string[] = [];
+  restoreCloudBattle.mockImplementation(async () => {
+    events.push("load");
+    return draft;
+  });
+  trashCollection.mockImplementation(async () => {
+    events.push("trash");
+  });
+  const local =
+    deferred<{ resourceId: string; status: string; payload: typeof row }[]>();
+  listLocalCollection.mockImplementation(() => {
+    events.push("local");
+    return local.promise;
+  });
+  const trashHistory = deferred<(typeof row)[]>();
+  listTrashHistory.mockReturnValue(trashHistory.promise);
+  const cleanupSearch = await openConfirmation();
   buttonByText(view(), "移動する")?.props.onClick?.();
   await vi.waitFor(() => expect(listLocalCollection).toHaveBeenCalledOnce());
   expect(events).toEqual(["load", "trash", "local"]);
@@ -2789,30 +2573,14 @@ it("履歴移動はローカルのtrashed確認後だけゴミ箱一覧へ切り
 });
 
 it("履歴移動の確認は対象を表示し、検索実行で解除する", async () => {
-  harness.slots = [];
-  harness.effects = [];
-  const page = Object.assign(new EventTarget(), { hidden: false });
-  vi.stubGlobal("document", page);
-  const first = historyRow();
+  const { row: first, session, view, openConfirmation } = historyFixture();
   const second = historyRow();
   first.startedAt = "2026-12-05T00:00:00.000Z";
   second.startedAt = "2026-12-06T00:00:00.000Z";
-  const searchHistory = vi
-    .fn()
+  session.searchHistory
     .mockResolvedValueOnce([first, second])
     .mockResolvedValue([second]);
-  const session = { generation: 0, searchHistory } as unknown as SyncSession;
-  const view = () => {
-    harness.cursor = 0;
-    return BattleHistory({ session, visible: true });
-  };
-  view();
-  const cleanupInitial = harness.effect?.() as () => void;
-  await vi.waitFor(() =>
-    expect(buttonByText(view(), "ゴミ箱へ移動")).toBeDefined(),
-  );
-  buttonByText(view(), "ゴミ箱へ移動")?.props.onClick?.();
-  view();
+  const cleanupInitial = await openConfirmation();
   const confirmation = descendants(view()).find(
     (node) =>
       node.type === "section" &&
@@ -2854,22 +2622,9 @@ it("履歴移動の確認は対象を表示し、検索実行で解除する", a
 });
 
 it("履歴の検索条件はゴミ箱を往復しても入力欄と検索・出力対象で一致する", async () => {
-  harness.slots = [];
-  harness.effects = [];
-  const page = Object.assign(new EventTarget(), { hidden: false });
-  vi.stubGlobal("document", page);
-  const row = historyRow(["決勝"]);
-  const searchHistory = vi.fn().mockResolvedValue([row]);
-  const listTrashHistory = vi.fn().mockResolvedValue([]);
-  const session = {
-    generation: 0,
-    searchHistory,
-    listTrashHistory,
-  } as unknown as SyncSession;
-  const view = () => {
-    harness.cursor = 0;
-    return BattleHistory({ session, visible: true });
-  };
+  const { session, view } = historyFixture();
+  const { searchHistory } = session;
+  searchHistory.mockResolvedValue([historyRow(["決勝"])]);
   view();
   const cleanupInitial = harness.effect?.() as () => void;
   await vi.waitFor(() =>
@@ -2929,28 +2684,15 @@ it("履歴の検索条件はゴミ箱を往復しても入力欄と検索・出�
 });
 
 it("ゴミ箱一覧は取得中・空・失敗を区別し、詳細を表示して復元操作を出さない", async () => {
-  harness.slots = [];
-  harness.effects = [];
-  const page = Object.assign(new EventTarget(), { hidden: false });
-  vi.stubGlobal("document", page);
+  const { session, view: emptyView, openTrash } = historyFixture();
   const escaped = deferred<ReturnType<typeof historyRow>[]>();
-  const listTrashHistory = vi.fn((_signal?: AbortSignal) => escaped.promise);
-  const emptySession = {
-    generation: 0,
-    owner: "alice",
-    listTrashHistory,
-  } as unknown as SyncSession;
-  const emptyView = () => {
-    harness.cursor = 0;
-    return BattleHistory({ session: emptySession, visible: true });
-  };
-  emptyView();
-  buttonByText(emptyView(), "ゴミ箱の履歴を表示")?.props.onClick?.();
-  emptyView();
+  const { listTrashHistory } = session;
+  listTrashHistory.mockReturnValue(escaped.promise);
+  const cleanupEmpty = openTrash();
   expect(renderToStaticMarkup(emptyView())).toContain(
     "ゴミ箱の対戦履歴を取得中です。",
   );
-  const cleanupEmpty = harness.effect?.() as () => void;
+
   expect(listTrashHistory.mock.calls[0]?.[0]).toBeInstanceOf(AbortSignal);
   escaped.resolve([]);
   await vi.waitFor(() =>
@@ -2960,83 +2702,33 @@ it("ゴミ箱一覧は取得中・空・失敗を区別し、詳細を表示し�
   );
   cleanupEmpty();
 
-  harness.slots = [];
-  harness.effects = [];
-  const failedSession = {
-    generation: 0,
-    owner: "alice",
-    listTrashHistory: vi.fn().mockRejectedValue(new Error("offline")),
-  } as unknown as SyncSession;
-  const failedView = () => {
-    harness.cursor = 0;
-    return BattleHistory({
-      session: failedSession,
-      visible: true,
-    });
-  };
-  failedView();
-  buttonByText(failedView(), "ゴミ箱の履歴を表示")?.props.onClick?.();
-  failedView();
-  const cleanupFailed = harness.effect?.() as () => void;
+  const failed = historyFixture();
+  failed.session.listTrashHistory.mockRejectedValue(new Error("offline"));
+  const cleanupFailed = failed.openTrash();
   await vi.waitFor(() =>
-    expect(renderToStaticMarkup(failedView())).toContain(
+    expect(renderToStaticMarkup(failed.view())).toContain(
       "ゴミ箱の対戦履歴を取得できません。画面を開き直してください。",
     ),
   );
   cleanupFailed();
 
-  harness.slots = [];
-  harness.effects = [];
-  const row = historyRow();
-  const detailSession = {
-    generation: 0,
-    owner: "alice",
-    listTrashHistory: vi.fn().mockResolvedValue([row]),
-  } as unknown as SyncSession;
-  const detailView = () => {
-    harness.cursor = 0;
-    return BattleHistory({
-      session: detailSession,
-      visible: true,
-    });
-  };
-  detailView();
-  buttonByText(detailView(), "ゴミ箱の履歴を表示")?.props.onClick?.();
-  detailView();
-  const cleanupDetail = harness.effect?.() as () => void;
+  const detail = historyFixture();
+  detail.session.listTrashHistory.mockResolvedValue([detail.row]);
+  const cleanupDetail = detail.openTrash();
   await vi.waitFor(() =>
-    expect(renderToStaticMarkup(detailView())).toContain("本人メモ"),
+    expect(renderToStaticMarkup(detail.view())).toContain("本人メモ"),
   );
-  expect(renderToStaticMarkup(detailView())).not.toContain("元に戻す");
+  expect(renderToStaticMarkup(detail.view())).not.toContain("元に戻す");
   cleanupDetail();
 });
 
 it("ゴミ箱一覧はabort・画面非表示・generation・owner変化後の結果を反映しない", async () => {
-  const page = Object.assign(new EventTarget(), { hidden: false });
-  vi.stubGlobal("document", page);
   for (const stale of ["abort", "hidden", "generation", "owner"] as const) {
-    harness.slots = [];
-    harness.effects = [];
-    page.hidden = false;
-    const row = historyRow();
+    const { page, row, session, view, openTrash } = historyFixture();
     const pending = deferred<ReturnType<typeof historyRow>[]>();
-    const listTrashHistory = vi.fn((_signal: AbortSignal) => pending.promise);
-    const session = {
-      generation: 0,
-      owner: "alice",
-      listTrashHistory,
-    };
-    const view = () => {
-      harness.cursor = 0;
-      return BattleHistory({
-        session: session as unknown as SyncSession,
-        visible: true,
-      });
-    };
-    view();
-    buttonByText(view(), "ゴミ箱の履歴を表示")?.props.onClick?.();
-    view();
-    const cleanup = harness.effect?.() as () => void;
+    const { listTrashHistory } = session;
+    listTrashHistory.mockReturnValue(pending.promise);
+    const cleanup = openTrash();
     const signal = listTrashHistory.mock.calls[0]?.[0];
     if (stale === "abort") cleanup();
     if (stale === "hidden") {

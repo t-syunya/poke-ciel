@@ -126,6 +126,11 @@ export function TemporaryInfo({
   }, [view, changeNewPayload]);
 
   const editorEnvelope = state.envelope ?? state.draft;
+  function saveEdit(payload: unknown) {
+    return view.edit(battleId, payload, (input, expected, onPersisted) =>
+      session.saveTemporary(battleId, "edit", input, expected, onPersisted),
+    );
+  }
 
   return (
     <section aria-label="対戦の一時情報" hidden={!available}>
@@ -404,20 +409,7 @@ export function TemporaryInfo({
                   key={`${selected.battleId}:${editorEnvelope.revision}`}
                   payload={editorEnvelope.payload}
                   onEditing={reportEditing}
-                  save={(payload) =>
-                    view.edit(
-                      battleId,
-                      payload,
-                      (input, expected, onPersisted) =>
-                        session.saveTemporary(
-                          battleId,
-                          "edit",
-                          input,
-                          expected,
-                          onPersisted,
-                        ),
-                    )
-                  }
+                  save={saveEdit}
                 />
               )}
             {!state.conflict &&
@@ -429,20 +421,7 @@ export function TemporaryInfo({
                   battleId={selected.battleId}
                   payload={editorEnvelope.payload}
                   onEditing={reportEditing}
-                  save={(payload) =>
-                    view.edit(
-                      battleId,
-                      payload,
-                      (input, expected, onPersisted) =>
-                        session.saveTemporary(
-                          battleId,
-                          "edit",
-                          input,
-                          expected,
-                          onPersisted,
-                        ),
-                    )
-                  }
+                  save={saveEdit}
                 />
               )}
             {!state.conflict &&
@@ -453,20 +432,7 @@ export function TemporaryInfo({
                   key={`${selected.battleId}:${editorEnvelope.revision}`}
                   payload={editorEnvelope.payload}
                   onEditing={reportEditing}
-                  save={(payload) =>
-                    view.edit(
-                      battleId,
-                      payload,
-                      (input, expected, onPersisted) =>
-                        session.saveTemporary(
-                          battleId,
-                          "edit",
-                          input,
-                          expected,
-                          onPersisted,
-                        ),
-                    )
-                  }
+                  save={saveEdit}
                 />
               )}
           </fieldset>

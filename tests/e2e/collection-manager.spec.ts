@@ -71,6 +71,15 @@ function savedIndividualDraft(abilityId = "pressure") {
   return { resourceId: id, revision: 0, payload: resource };
 }
 
+async function openCollectionManager(page: Page) {
+  await page.goto("/");
+  await switchWorkspace(page, "個体・パーティ管理");
+  return page.getByRole("region", {
+    name: "個体・ボックス・パーティ管理",
+    exact: true,
+  });
+}
+
 async function openSavedIndividual(
   page: Page,
   catalogHandler: (route: Route) => Promise<void> | void,
@@ -86,12 +95,7 @@ async function openSavedIndividual(
   await page.route(`**/api/resources/${draft.resourceId}`, (route) =>
     route.fulfill({ json: draft }),
   );
-  await page.goto("/");
-  await switchWorkspace(page, "個体・パーティ管理");
-  const view = page.getByRole("region", {
-    name: "個体・ボックス・パーティ管理",
-    exact: true,
-  });
+  const view = await openCollectionManager(page);
   await view.getByRole("button", { name: "一覧を取得" }).click();
   await view.getByRole("button", { name: "編集", exact: true }).click();
   return view;
@@ -354,12 +358,7 @@ test("新規ボックスを作成しゴミ箱状態を再読込後も保持し�
       revision++;
       return route.fulfill({ json: { resourceId: saved?.id, revision } });
     });
-  await page.goto("/");
-  await switchWorkspace(page, "個体・パーティ管理");
-  const view = page.getByRole("region", {
-    name: "個体・ボックス・パーティ管理",
-    exact: true,
-  });
+  const view = await openCollectionManager(page);
   await view
     .getByRole("combobox", { name: "種類", exact: true })
     .selectOption("box");
@@ -434,12 +433,7 @@ test("新規登録をオフラインで端末保存し、再読込・応答消�
       json: { resourceId: saved?.id, revision: 0, payload: saved },
     }),
   );
-  await page.goto("/");
-  await switchWorkspace(page, "個体・パーティ管理");
-  const view = page.getByRole("region", {
-    name: "個体・ボックス・パーティ管理",
-    exact: true,
-  });
+  const view = await openCollectionManager(page);
   const dialog = detailDialog(view);
   await view.getByRole("button", { name: "新規作成", exact: true }).click();
   await expect(
@@ -514,12 +508,7 @@ test("新規個体は種族・フォルムの確定前に詳細入力を表示�
   await page.route("**/api/catalog**", (route) =>
     route.fulfill({ json: abilityCatalog() }),
   );
-  await page.goto("/");
-  await switchWorkspace(page, "個体・パーティ管理");
-  const view = page.getByRole("region", {
-    name: "個体・ボックス・パーティ管理",
-    exact: true,
-  });
+  const view = await openCollectionManager(page);
   const dialog = detailDialog(view);
   await view.getByRole("button", { name: "新規作成", exact: true }).click();
 
@@ -634,12 +623,7 @@ test("新規個体の詳細ダイアログは取消とEscapeで下書きを保�
       json: { resourceId: payload.id, revision: 0 },
     });
   });
-  await page.goto("/");
-  await switchWorkspace(page, "個体・パーティ管理");
-  const view = page.getByRole("region", {
-    name: "個体・ボックス・パーティ管理",
-    exact: true,
-  });
+  const view = await openCollectionManager(page);
   const create = view.getByRole("button", {
     name: "新規作成",
     exact: true,
@@ -850,12 +834,7 @@ test("新規個体は検索用カタログ取得に失敗しても詳細を表�
       ? route.fulfill({ json: abilityCatalog() })
       : route.fulfill({ status: 503, json: {} }),
   );
-  await page.goto("/");
-  await switchWorkspace(page, "個体・パーティ管理");
-  const view = page.getByRole("region", {
-    name: "個体・ボックス・パーティ管理",
-    exact: true,
-  });
+  const view = await openCollectionManager(page);
   const dialog = detailDialog(view);
   await view.getByRole("button", { name: "新規作成", exact: true }).click();
 
@@ -938,12 +917,7 @@ test("個体の性格を日本語で検索し、不明への変更を保存す�
     sent = route.request().postDataJSON();
     return route.fulfill({ status: 409, json: { error: "revision_conflict" } });
   });
-  await page.goto("/");
-  await switchWorkspace(page, "個体・パーティ管理");
-  const view = page.getByRole("region", {
-    name: "個体・ボックス・パーティ管理",
-    exact: true,
-  });
+  const view = await openCollectionManager(page);
   await view.getByRole("button", { name: "一覧を取得" }).click();
   await view.getByRole("button", { name: "編集", exact: true }).click();
   await expect(view.getByLabel(/所属/)).toHaveCount(0);
@@ -1131,12 +1105,7 @@ test("個体・パーティの一覧取得失敗はalertで通知し、ボック
   await page.route("**/api/resources?*", (route) =>
     route.fulfill({ status: 503, json: {} }),
   );
-  await page.goto("/");
-  await switchWorkspace(page, "個体・パーティ管理");
-  const view = page.getByRole("region", {
-    name: "個体・ボックス・パーティ管理",
-    exact: true,
-  });
+  const view = await openCollectionManager(page);
   const list = view.getByRole("button", { name: "一覧を取得", exact: true });
   const kind = view.getByRole("combobox", { name: "種類", exact: true });
   await list.click();
@@ -1241,12 +1210,7 @@ for (const [label, width, height] of [
       };
       return route.fulfill({ json: { resourceId: partyId, revision } });
     });
-    await page.goto("/");
-    await switchWorkspace(page, "個体・パーティ管理");
-    const view = page.getByRole("region", {
-      name: "個体・ボックス・パーティ管理",
-      exact: true,
-    });
+    const view = await openCollectionManager(page);
     await view
       .getByRole("combobox", { name: "種類", exact: true })
       .selectOption("party");
@@ -1551,12 +1515,7 @@ test("パーティのカタログ取得失敗では入力を保持し、再試�
       json: { resourceId: individual.id, revision: 0, payload: individual },
     }),
   );
-  await page.goto("/");
-  await switchWorkspace(page, "個体・パーティ管理");
-  const view = page.getByRole("region", {
-    name: "個体・ボックス・パーティ管理",
-    exact: true,
-  });
+  const view = await openCollectionManager(page);
   await view
     .getByRole("combobox", { name: "種類", exact: true })
     .selectOption("party");
@@ -1705,12 +1664,7 @@ test("保存済みボックスの編集を端末保存し、リース競合の�
     sent = route.request().postDataJSON();
     return route.fulfill({ status: 409, json: { error: "revision_conflict" } });
   });
-  await page.goto("/");
-  await switchWorkspace(page, "個体・パーティ管理");
-  const view = page.getByRole("region", {
-    name: "個体・ボックス・パーティ管理",
-    exact: true,
-  });
+  const view = await openCollectionManager(page);
   await expect(view).toBeVisible();
   await view
     .getByRole("combobox", { name: "種類", exact: true })
@@ -1796,12 +1750,7 @@ test("同期済みボックスをオフライン編集して再読込し、保�
       ? route.fulfill({ json: { resourceId: saved?.id, revision: 1 } })
       : route.abort();
   });
-  await page.goto("/");
-  await switchWorkspace(page, "個体・パーティ管理");
-  const view = page.getByRole("region", {
-    name: "個体・ボックス・パーティ管理",
-    exact: true,
-  });
+  const view = await openCollectionManager(page);
   await view
     .getByRole("combobox", { name: "種類", exact: true })
     .selectOption("box");
@@ -1887,12 +1836,7 @@ async function saveCatalogSelection(page: Page, rule: string) {
     });
   });
 
-  await page.goto("/");
-  await switchWorkspace(page, "個体・パーティ管理");
-  const view = page.getByRole("region", {
-    name: "個体・ボックス・パーティ管理",
-    exact: true,
-  });
+  const view = await openCollectionManager(page);
   const dialog = detailDialog(view);
   await view.getByRole("button", { name: "新規作成", exact: true }).click();
   const speciesSearch = view.getByLabel("種族・フォルムを検索", {
