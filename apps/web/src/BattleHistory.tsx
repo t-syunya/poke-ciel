@@ -325,8 +325,9 @@ export function BattleHistory({
     onImportState?.(next, generation, owner);
   }
   const onAuthenticationLost = useCallback(() => {
-    if (session.generation === generation) session.hide();
-  }, [session, generation]);
+    if (session.generation === generation && session.owner === owner)
+      session.hide();
+  }, [session, generation, owner]);
   function currentTrashMove(
     target: NonNullable<typeof trashMoveTarget.current>,
   ) {

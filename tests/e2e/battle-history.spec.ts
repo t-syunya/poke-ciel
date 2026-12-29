@@ -1147,6 +1147,136 @@ for (const action of ["再検索", "履歴離脱", "ログアウト"]) {
   });
 }
 
+for (const action of ["別人切替", "ログアウト"] as const) {
+  test(`${action}中に保留した検索と詳細応答を破棄し旧履歴を操作しない`, async ({
+    page,
+  }) => {
+    let currentOwner = owner;
+    const detail = items[0];
+    if (!detail) throw new Error("history item is unavailable");
+    const writes: string[] = [];
+    page.on("request", (request) => {
+      const { pathname } = new URL(request.url());
+      if (
+        !["GET", "HEAD"].includes(request.method()) &&
+        pathname.startsWith("/api/resources")
+      )
+        writes.push(`${request.method()} ${pathname}`);
+    });
+    await page.route("**/api/me", (route) =>
+      route.fulfill({ json: { id: currentOwner } }),
+    );
+    await page.route("**/api/auth/sign-out", (route) =>
+      route.fulfill({ json: {} }),
+    );
+    await page.route("**/api/resources/**", (route) =>
+      route.fulfill({ status: 404, json: {} }),
+    );
+    await page.addInitScript(
+      ({ listed, detail }) => {
+        const request = window.fetch;
+        let searches = 0;
+        let details = 0;
+        const pending: (() => void)[] = [];
+        const state = {
+          pending: 0,
+          settled: 0,
+          release() {
+            const responses = pending.splice(0);
+            state.pending = 0;
+            for (const respond of responses) respond();
+            return responses.length;
+          },
+        };
+        Object.assign(window, { historyRaceState: state });
+        const hold = (response: Response) => {
+          const promise = new Promise<Response>((resolve) => {
+            pending.push(() => resolve(response));
+            state.pending = pending.length;
+          });
+          void promise.finally(() => {
+            state.settled++;
+          });
+          return promise;
+        };
+        window.fetch = (input, init) => {
+          const requestUrl =
+            input instanceof Request ? input.url : String(input);
+          const url = new URL(requestUrl, window.location.href);
+          if (
+            url.pathname === "/api/resources" &&
+            url.searchParams.get("kind") === "battle"
+          ) {
+            searches++;
+            return searches === 1
+              ? Promise.resolve(
+                  Response.json({ items: listed, nextCursor: null }),
+                )
+              : hold(Response.json({ items: listed, nextCursor: null }));
+          }
+          if (url.pathname === `/api/resources/${detail.resourceId}`) {
+            details++;
+            return details === 1
+              ? hold(
+                  Response.json({
+                    resourceId: detail.resourceId,
+                    revision: detail.revision,
+                    payload: detail.payload,
+                  }),
+                )
+              : request(input, init);
+          }
+          return request(input, init);
+        };
+      },
+      { listed: items, detail },
+    );
+
+    const history = await openHistory(page);
+    const race = (operation: "pending" | "settled" | "release") =>
+      page.evaluate((operation) => {
+        const state = (
+          window as unknown as {
+            historyRaceState: {
+              pending: number;
+              settled: number;
+              release: () => number;
+            };
+          }
+        ).historyRaceState;
+        return operation === "release" ? state.release() : state[operation];
+      }, operation);
+    await history.locator("summary").click();
+    await expect(history.getByText("メモ：本人メモ")).toBeVisible();
+    await history.getByRole("button", { name: "ゴミ箱へ移動" }).click();
+    await history.getByRole("button", { name: "移動する" }).click();
+    await history.getByRole("button", { name: "履歴を検索" }).click();
+    await expect.poll(() => race("pending")).toBe(2);
+
+    if (action === "別人切替") {
+      currentOwner = "other-history-owner";
+      await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    } else {
+      await page
+        .getByRole("button", { name: "ログアウト", exact: true })
+        .click();
+    }
+    await expect(page.locator("#workspace-history")).toHaveCount(0);
+    await expect(
+      page.getByText("本人確認ができるまで対戦履歴は表示されません。"),
+    ).toBeVisible();
+    expect(await race("release")).toBe(2);
+    await expect.poll(() => race("settled")).toBe(2);
+    await page.waitForTimeout(200);
+
+    await expect(page.locator("#workspace-history")).toHaveCount(0);
+    await expect(page.locator("#workspace-history details")).toHaveCount(0);
+    await expect(page.getByText(/本人メモ/)).toHaveCount(0);
+    await expect(page.getByText(/ゴミ箱への移動/)).toHaveCount(0);
+    expect(writes).toEqual([]);
+  });
+}
+
 test("履歴の次ページが失敗したら部分結果も空表示も出さない", async ({
   page,
 }) => {
