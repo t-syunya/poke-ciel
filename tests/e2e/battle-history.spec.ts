@@ -1172,13 +1172,20 @@ async function openTrashMove(
     route: Route,
     apply: () => { resourceId: string; revision: number },
   ) => Promise<void>,
+  onRestore?: (
+    route: Route,
+    actions: {
+      apply: () => { resourceId: string; revision: number };
+      expire: () => void;
+    },
+  ) => Promise<void>,
 ) {
   const battle = structuredClone(payload);
   const writes: string[] = [];
   let revision = battle.revision;
   let liveItems = [{ resourceId: battle.id, revision, payload: battle }];
   let trashItems: typeof liveItems = [];
-  const reads = { trash: 0 };
+  const reads = { history: 0, restore: 0, trash: 0 };
   await page.route("**/api/resources**", (route) => {
     const request = route.request();
     const { pathname, search } = new URL(request.url());
@@ -1186,6 +1193,7 @@ async function openTrashMove(
       writes.push(`${request.method()} ${pathname}`);
     if (pathname === "/api/resources" && search === "?kind=battle") {
       expect(request.headers()["x-expected-owner"]).toBe(owner);
+      reads.history++;
       return route.fulfill({ json: { items: liveItems, nextCursor: null } });
     }
     if (pathname === "/api/resources/trash") {
@@ -1193,10 +1201,23 @@ async function openTrashMove(
       reads.trash++;
       return route.fulfill({ json: { items: trashItems, nextCursor: null } });
     }
-    if (pathname === `/api/resources/${battle.id}`)
+    if (pathname === `/api/resources/${battle.id}`) {
+      const current = trashItems[0]?.payload ?? liveItems[0]?.payload ?? battle;
       return route.fulfill({
-        json: { resourceId: battle.id, revision, payload: battle },
+        json: { resourceId: battle.id, revision, payload: current },
       });
+    }
+    if (pathname === `/api/resources/${battle.id}/state`) {
+      const current = trashItems[0]?.payload ?? liveItems[0]?.payload ?? battle;
+      return route.fulfill({
+        json: {
+          resourceId: battle.id,
+          revision: current.revision,
+          payload: current,
+          deleted: trashItems.length > 0,
+        },
+      });
+    }
     if (pathname === `/api/resources/${battle.id}/lease`)
       return route.fulfill({ json: { token: crypto.randomUUID() } });
     if (pathname === `/api/resources/${battle.id}/trash`)
@@ -1209,6 +1230,25 @@ async function openTrashMove(
         ];
         return { resourceId: battle.id, revision };
       });
+    if (pathname === `/api/resources/${battle.id}/restore`) {
+      reads.restore++;
+      const input = request.postDataJSON() as { baseRevision: number };
+      const current = trashItems[0]?.payload ?? battle;
+      if (onRestore)
+        return onRestore(route, {
+          apply: () => {
+            revision = input.baseRevision + 1;
+            const updated = { ...current, revision };
+            liveItems = [{ resourceId: battle.id, revision, payload: updated }];
+            trashItems = [];
+            return { resourceId: battle.id, revision };
+          },
+          expire: () => {
+            liveItems = [];
+            trashItems = [];
+          },
+        });
+    }
     return route.fulfill({ status: 404, json: {} });
   });
   const history = await openHistory(page);
@@ -1347,4 +1387,213 @@ test("本人限定のゴミ箱一覧は空と取得失敗を区別する", async
       .getByRole("alert")
       .filter({ hasText: "ゴミ箱の対戦履歴を取得できません。" }),
   ).toBeVisible();
+});
+
+test("ゴミ箱の対戦履歴を復元すると通常履歴へ戻り、成功を表示する", async ({
+  page,
+}) => {
+  const { history, battle, reads, writes } = await openTrashMove(
+    page,
+    (route, apply) => route.fulfill({ json: apply() }),
+    (route, actions) => route.fulfill({ json: actions.apply() }),
+  );
+  await history.getByRole("button", { name: "移動する" }).click();
+  await history.getByRole("button", { name: "元に戻す" }).click();
+  await expect(history.getByText("対戦履歴を元に戻しました。")).toBeVisible();
+  await expect(
+    history.getByRole("heading", { name: "ゴミ箱にある対戦履歴" }),
+  ).toHaveCount(0);
+  await expect(history.locator("summary")).toContainText(battle.startedAt);
+  expect(reads.restore).toBe(1);
+  expect(reads.trash).toBe(2);
+  expect(reads.history).toBeGreaterThanOrEqual(2);
+  expect(writes.filter((value) => value.endsWith("/restore"))).toHaveLength(1);
+});
+
+test("ゴミ箱の復元が409競合なら上書きせず再取得した一覧を表示する", async ({
+  page,
+}) => {
+  const { history, battle, reads } = await openTrashMove(
+    page,
+    (route, apply) => route.fulfill({ json: apply() }),
+    (route) => route.fulfill({ status: 409, json: {} }),
+  );
+  await history.getByRole("button", { name: "移動する" }).click();
+  await history.getByRole("button", { name: "元に戻す" }).click();
+  await expect(
+    history.getByText("競合したため、上書きせず最新の一覧を再取得しました。"),
+  ).toBeVisible();
+  await expect(history.locator("summary")).toContainText(battle.startedAt);
+  await expect(history.getByRole("button", { name: "元に戻す" })).toBeVisible();
+  await expect(history.getByText("対戦履歴を元に戻しました。")).toHaveCount(0);
+  expect(reads.restore).toBe(1);
+  expect(reads.trash).toBe(2);
+  expect(reads.history).toBeGreaterThanOrEqual(2);
+});
+
+test("ゴミ箱の復元は503後に自動再送され、送信待ちを競合と表示しない", async ({
+  page,
+}) => {
+  let restoreWrites = 0;
+  const { history, battle } = await openTrashMove(
+    page,
+    (route, apply) => route.fulfill({ json: apply() }),
+    (route, actions) => {
+      restoreWrites++;
+      return restoreWrites === 1
+        ? route.fulfill({ status: 503, json: {} })
+        : route.fulfill({ json: actions.apply() });
+    },
+  );
+  await history.getByRole("button", { name: "移動する" }).click();
+  await history.getByRole("button", { name: "元に戻す" }).click();
+  await expect(history.getByText("復元の送信待ちです。")).toBeVisible();
+  await expect(history.getByText(/競合したため/)).toHaveCount(0);
+  await expect(history.getByText("対戦履歴を元に戻しました。")).toBeVisible({
+    timeout: 15000,
+  });
+  await expect(history.locator("summary")).toContainText(battle.startedAt);
+  expect(restoreWrites).toBe(2);
+});
+
+test("復元409で別端末が通常状態に戻していても競合を残さず再削除できる", async ({
+  page,
+}) => {
+  const { history, battle, writes } = await openTrashMove(
+    page,
+    (route, apply) => route.fulfill({ json: apply() }),
+    (route, actions) => {
+      actions.apply();
+      return route.fulfill({ status: 409, json: {} });
+    },
+  );
+  await history.getByRole("button", { name: "移動する" }).click();
+  await history.getByRole("button", { name: "元に戻す" }).click();
+  await expect(history.getByText("対戦履歴を元に戻しました。")).toBeVisible();
+  await expect(history.getByText(/競合したため/)).toHaveCount(0);
+  await expect(history.locator("summary")).toContainText(battle.startedAt);
+  expect(
+    writes.filter((value) => value.endsWith(`/${battle.id}/restore`)),
+  ).toHaveLength(1);
+  await history.getByRole("button", { name: "ゴミ箱へ移動" }).click();
+  await history.getByRole("button", { name: "移動する" }).click();
+  await expect(
+    history.getByText("対戦履歴をゴミ箱へ移動しました。"),
+  ).toBeVisible();
+  await expect(history.locator("summary")).toContainText(battle.startedAt);
+});
+
+test("復元409の状態確認後に別端末が通常状態へ戻しても、競合を解消して再削除できる", async ({
+  page,
+}) => {
+  let restoreActions:
+    | { apply: () => { resourceId: string; revision: number } }
+    | undefined;
+  let revision = payload.revision;
+  let stateReads = 0;
+  const { history, battle, writes } = await openTrashMove(
+    page,
+    (route, apply) => {
+      const result = apply();
+      revision = result.revision;
+      return route.fulfill({ json: result });
+    },
+    (route, actions) => {
+      restoreActions = actions;
+      return route.fulfill({ status: 409, json: {} });
+    },
+  );
+  await page.route("**/api/resources**", async (route) => {
+    const { pathname } = new URL(route.request().url());
+    if (
+      pathname === `/api/resources/${battle.id}/state` &&
+      stateReads++ === 0
+    ) {
+      await route.fulfill({
+        json: {
+          resourceId: battle.id,
+          revision,
+          payload: { ...battle, revision },
+          deleted: true,
+        },
+      });
+      restoreActions?.apply();
+      return;
+    }
+    return route.fallback();
+  });
+  await history.getByRole("button", { name: "元に戻す" }).click();
+  await expect(history.getByText("対戦履歴を元に戻しました。")).toBeVisible();
+  await expect(history.getByText(/競合したため/)).toHaveCount(0);
+  expect(stateReads).toBeGreaterThanOrEqual(2);
+  expect(
+    writes.filter((value) => value.endsWith(`/${battle.id}/restore`)),
+  ).toHaveLength(1);
+  await history.getByRole("button", { name: "ゴミ箱へ移動" }).click();
+  await history.getByRole("button", { name: "移動する" }).click();
+  await expect(
+    history.getByText("対戦履歴をゴミ箱へ移動しました。"),
+  ).toBeVisible();
+  await expect(history.locator("summary")).toContainText(battle.startedAt);
+});
+
+test("ゴミ箱の復元が410期限切れなら期限切れを表示する", async ({ page }) => {
+  const { history, reads } = await openTrashMove(
+    page,
+    (route, apply) => route.fulfill({ json: apply() }),
+    (route, actions) => {
+      actions.expire();
+      return route.fulfill({ status: 410, json: {} });
+    },
+  );
+  await history.getByRole("button", { name: "移動する" }).click();
+  await history.getByRole("button", { name: "元に戻す" }).click();
+  await expect(
+    history.getByText(
+      "復元期限切れのため、この対戦履歴は元に戻せませんでした。",
+    ),
+  ).toBeVisible();
+  await expect(
+    history.getByText("ゴミ箱に対戦履歴はありません。"),
+  ).toBeVisible();
+  await expect(history.getByRole("button", { name: "元に戻す" })).toHaveCount(
+    0,
+  );
+  expect(reads.restore).toBe(1);
+  expect(reads.trash).toBe(2);
+  expect(reads.history).toBeGreaterThanOrEqual(2);
+});
+
+test("復元の編集権取得が410なら、一覧から消えた対象を期限切れと表示する", async ({
+  page,
+}) => {
+  const { history, battle } = await openTrashMove(page, (route, apply) =>
+    route.fulfill({ json: apply() }),
+  );
+  let expired = false;
+  await page.route("**/api/resources**", async (route) => {
+    const { pathname } = new URL(route.request().url());
+    if (pathname === `/api/resources/${battle.id}/lease`) {
+      expired = true;
+      return route.fulfill({ status: 410, json: {} });
+    }
+    if (
+      expired &&
+      (pathname === "/api/resources" || pathname === "/api/resources/trash")
+    )
+      return route.fulfill({ json: { items: [], nextCursor: null } });
+    return route.fallback();
+  });
+  await history.getByRole("button", { name: "元に戻す" }).click();
+  await expect(
+    history.getByText(
+      "復元期限切れのため、この対戦履歴は元に戻せませんでした。",
+    ),
+  ).toBeVisible();
+  await expect(
+    history.getByText("ゴミ箱に対戦履歴はありません。"),
+  ).toBeVisible();
+  await expect(
+    history.getByText("対戦履歴を復元できませんでした。"),
+  ).toHaveCount(0);
 });
