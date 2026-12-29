@@ -461,7 +461,8 @@ for (const [kind, outcome] of (["observation", "inference"] as const).flatMap(
     if (kind === "inference") {
       const oversized = JSON.stringify({
         ...payload,
-        observationHash: "x".repeat(TEMPORARY_BYTES),
+        // 1 MiB の長い単語を Chromium が折り返す時間を避け、同じバイト数で上限を検証する。
+        observationHash: "".padEnd(TEMPORARY_BYTES, "xxxxxxx "),
       });
       await draft.fill(oversized);
       await page

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { expect, test } from "@playwright/test";
+import { expect, type Page, type Route, test } from "@playwright/test";
 import {
   finishBattle,
   prepareBattle,
@@ -17,7 +17,7 @@ import { normalizeSynthetic } from "../../packages/meta/src/index";
 import { battleResource } from "../fixtures/battle-resource.mjs";
 import { historyAnalysisBattles } from "../fixtures/history-analysis.mjs";
 import rawCatalog from "../fixtures/m04-catalog.json";
-import { switchWorkspace } from "./helpers/workspace";
+import { mockOwner, switchWorkspace } from "./helpers/workspace";
 
 const owner = "poke-ciel-private-trial";
 const url = String(process.env.PC_TRIAL_URL);
@@ -147,10 +147,14 @@ function staleMeta(speciesId: string) {
   };
 }
 
+async function openHistory(page: Page) {
+  await page.goto(url);
+  await switchWorkspace(page, "対戦履歴");
+  return page.locator("#workspace-history");
+}
+
 test.beforeEach(async ({ page }) => {
-  await page.route("**/api/me", (route) =>
-    route.fulfill({ json: { id: owner } }),
-  );
+  await mockOwner(page, owner);
 });
 
 test("本人一覧を開始日時の両端と全条件で検索し詳細・空・入力エラーを区別する", async ({
@@ -189,9 +193,7 @@ test("本人一覧を開始日時の両端と全条件で検索し詳細・空�
     ];
     return route.fulfill({ json: { imported: 1, resourceIds: [importedId] } });
   });
-  await page.goto(url);
-  await page.getByRole("button", { name: "対戦履歴" }).click();
-  const view = page.locator("#workspace-history");
+  const view = await openHistory(page);
   const search = view.getByText("履歴を検索");
   const summary = view.locator("summary");
   await expect(summary).toContainText(payload.startedAt);
@@ -311,9 +313,7 @@ test("本人の対戦分析を構築版で切り替え、記録なしと本人�
       },
     });
   });
-  await page.goto(url);
-  await page.getByRole("button", { name: "対戦履歴" }).click();
-  const history = page.locator("#workspace-history");
+  const history = await openHistory(page);
   await history.getByRole("button", { name: "履歴を検索" }).click();
   const analysis = history.getByRole("region", {
     name: "本人の対戦分析",
@@ -380,9 +380,7 @@ test("履歴の本人分析は環境統計の旧版・欠損・利用不可で�
       json: { items: analysisItems, nextCursor: null },
     }),
   );
-  await page.goto(url);
-  await page.getByRole("button", { name: "対戦履歴" }).click();
-  const history = page.locator("#workspace-history");
+  const history = await openHistory(page);
   await history.getByRole("button", { name: "履歴を検索" }).click();
   const analysis = history.getByRole("region", {
     name: "本人の対戦分析",
@@ -490,9 +488,7 @@ test("履歴の環境統計は取得中の種族切替と画面離脱後に届�
         }
       ).metaLookupState.finish(id);
     }, speciesId);
-  await page.goto(url);
-  await page.getByRole("button", { name: "対戦履歴", exact: true }).click();
-  const history = page.locator("#workspace-history");
+  const history = await openHistory(page);
   const analysis = history.getByRole("region", {
     name: "本人の対戦分析",
     exact: true,
@@ -578,9 +574,7 @@ test("履歴の当時版と最新版を独立した仮想下書きで比較す�
     });
     Object.defineProperty(navigator, "serviceWorker", { value: container });
   });
-  await page.goto(url);
-  await page.getByRole("button", { name: "対戦履歴" }).click();
-  const history = page.locator("#workspace-history");
+  const history = await openHistory(page);
   await history.locator("summary").click();
   await history.getByRole("button", { name: "当時版と最新版を比較" }).click();
   const comparison = history.getByRole("region", {
@@ -881,9 +875,7 @@ test("比較中に別の履歴へ切り替えると、切り替え先の個体�
       json: path === "/api/catalog" ? latest : recorded,
     });
   });
-  await page.goto(url);
-  await page.getByRole("button", { name: "対戦履歴" }).click();
-  const history = page.locator("#workspace-history");
+  const history = await openHistory(page);
   const compare = history.getByRole("button", {
     name: "当時版と最新版を比較",
   });
@@ -945,9 +937,7 @@ test("最新版の503・通信失敗では保存済みの古い最新版を代�
       json: path === "/api/catalog" ? latest : recorded,
     });
   });
-  await page.goto(url);
-  await page.getByRole("button", { name: "対戦履歴" }).click();
-  const history = page.locator("#workspace-history");
+  const history = await openHistory(page);
   await history.locator("summary").click();
   const compare = history.getByRole("button", {
     name: "当時版と最新版を比較",
@@ -1021,9 +1011,7 @@ test("当時エンジンm02-v1は構築支援を表示せず無条件分布を�
       json: path === "/api/catalog" ? latest : recorded,
     });
   });
-  await page.goto(url);
-  await page.getByRole("button", { name: "対戦履歴" }).click();
-  const history = page.locator("#workspace-history");
+  const history = await openHistory(page);
   await history.locator("summary").click();
   await history.getByRole("button", { name: "当時版と最新版を比較" }).click();
   const comparison = history.getByRole("region", {
@@ -1091,9 +1079,7 @@ test("当時版の欠損を最新版で代用しない", async ({ page }) => {
       ? route.fulfill({ json: latest })
       : route.fulfill({ status: 404, json: {} });
   });
-  await page.goto(url);
-  await page.getByRole("button", { name: "対戦履歴" }).click();
-  const history = page.locator("#workspace-history");
+  const history = await openHistory(page);
   await history.locator("summary").click();
   await history.getByRole("button", { name: "当時版と最新版を比較" }).click();
   const comparison = history.getByRole("region", {
@@ -1169,9 +1155,7 @@ test("履歴の次ページが失敗したら部分結果も空表示も出さ�
       ? route.fulfill({ status: 503, json: {} })
       : route.fulfill({ json: { items, nextCursor: "v1.next" } }),
   );
-  await page.goto(url);
-  await page.getByRole("button", { name: "対戦履歴" }).click();
-  const view = page.locator("#workspace-history");
+  const view = await openHistory(page);
   await expect(view.getByRole("alert")).toContainText(
     "対戦履歴を取得できません",
   );
@@ -1182,16 +1166,20 @@ test("履歴の次ページが失敗したら部分結果も空表示も出さ�
   await expect(view.getByText(/終了した対戦はありません/)).toHaveCount(0);
 });
 
-test("履歴のゴミ箱移動は取消で通信せず、成功後だけ本人のゴミ箱一覧へ切り替える", async ({
-  page,
-}) => {
+async function openTrashMove(
+  page: Page,
+  onTrash: (
+    route: Route,
+    apply: () => { resourceId: string; revision: number },
+  ) => Promise<void>,
+) {
   const battle = structuredClone(payload);
   const writes: string[] = [];
   let revision = battle.revision;
   let liveItems = [{ resourceId: battle.id, revision, payload: battle }];
   let trashItems: typeof liveItems = [];
-  let trashReads = 0;
-  await page.route("**/api/resources**", async (route) => {
+  const reads = { trash: 0 };
+  await page.route("**/api/resources**", (route) => {
     const request = route.request();
     const { pathname, search } = new URL(request.url());
     if (!["GET", "HEAD"].includes(request.method()))
@@ -1202,7 +1190,7 @@ test("履歴のゴミ箱移動は取消で通信せず、成功後だけ本人�
     }
     if (pathname === "/api/resources/trash") {
       expect(request.headers()["x-expected-owner"]).toBe(owner);
-      trashReads++;
+      reads.trash++;
       return route.fulfill({ json: { items: trashItems, nextCursor: null } });
     }
     if (pathname === `/api/resources/${battle.id}`)
@@ -1211,23 +1199,31 @@ test("履歴のゴミ箱移動は取消で通信せず、成功後だけ本人�
       });
     if (pathname === `/api/resources/${battle.id}/lease`)
       return route.fulfill({ json: { token: crypto.randomUUID() } });
-    if (pathname === `/api/resources/${battle.id}/trash`) {
-      const input = request.postDataJSON() as { baseRevision: number };
-      revision = input.baseRevision + 1;
-      const trashed = { ...battle, revision };
-      liveItems = [];
-      trashItems = [{ resourceId: battle.id, revision, payload: trashed }];
-      return route.fulfill({
-        json: { resourceId: battle.id, revision },
+    if (pathname === `/api/resources/${battle.id}/trash`)
+      return onTrash(route, () => {
+        const input = request.postDataJSON() as { baseRevision: number };
+        revision = input.baseRevision + 1;
+        liveItems = [];
+        trashItems = [
+          { resourceId: battle.id, revision, payload: { ...battle, revision } },
+        ];
+        return { resourceId: battle.id, revision };
       });
-    }
     return route.fulfill({ status: 404, json: {} });
   });
-  await page.goto(url);
-  await switchWorkspace(page, "対戦履歴");
-  const history = page.locator("#workspace-history");
+  const history = await openHistory(page);
   await expect(history.locator("summary")).toContainText(battle.startedAt);
   await history.getByRole("button", { name: "ゴミ箱へ移動" }).click();
+  return { history, battle, writes, reads };
+}
+
+test("履歴のゴミ箱移動は取消で通信せず、成功後だけ本人のゴミ箱一覧へ切り替える", async ({
+  page,
+}) => {
+  const { history, battle, writes, reads } = await openTrashMove(
+    page,
+    (route, apply) => route.fulfill({ json: apply() }),
+  );
   await expect(history.getByRole("button", { name: "移動する" })).toBeVisible();
   await history.getByRole("button", { name: "取消", exact: true }).click();
   expect(writes).toEqual([]);
@@ -1249,7 +1245,7 @@ test("履歴のゴミ箱移動は取消で通信せず、成功後だけ本人�
   ).toHaveCount(0);
   await history.locator("summary").click();
   await expect(history.getByText("メモ：本人メモ")).toBeVisible();
-  expect(trashReads).toBe(1);
+  expect(reads.trash).toBe(1);
   expect(writes).toContain(`POST /api/resources/${battle.id}/lease`);
   expect(writes).toContain(`POST /api/resources/${battle.id}/trash`);
 });
@@ -1257,39 +1253,11 @@ test("履歴のゴミ箱移動は取消で通信せず、成功後だけ本人�
 test("履歴のゴミ箱移動が競合したら原本を残してゴミ箱一覧へ切り替えない", async ({
   page,
 }) => {
-  const battle = structuredClone(payload);
-  let trashReads = 0;
   let trashWrites = 0;
-  await page.route("**/api/resources**", (route) => {
-    const request = route.request();
-    const { pathname, search } = new URL(request.url());
-    if (pathname === "/api/resources" && search === "?kind=battle")
-      return route.fulfill({ json: { items, nextCursor: null } });
-    if (pathname === "/api/resources/trash") {
-      trashReads++;
-      return route.fulfill({ json: { items: [], nextCursor: null } });
-    }
-    if (pathname === `/api/resources/${battle.id}`)
-      return route.fulfill({
-        json: {
-          resourceId: battle.id,
-          revision: battle.revision,
-          payload: battle,
-        },
-      });
-    if (pathname === `/api/resources/${battle.id}/lease`)
-      return route.fulfill({ json: { token: crypto.randomUUID() } });
-    if (pathname === `/api/resources/${battle.id}/trash`) {
-      trashWrites++;
-      return route.fulfill({ status: 409, json: {} });
-    }
-    return route.fulfill({ status: 404, json: {} });
+  const { history, battle, reads } = await openTrashMove(page, (route) => {
+    trashWrites++;
+    return route.fulfill({ status: 409, json: {} });
   });
-  await page.goto(url);
-  await switchWorkspace(page, "対戦履歴");
-  const history = page.locator("#workspace-history");
-  await expect(history.locator("summary")).toContainText(battle.startedAt);
-  await history.getByRole("button", { name: "ゴミ箱へ移動" }).click();
   await history.getByRole("button", { name: "移動する" }).click();
   await expect(
     history.getByRole("alert").filter({
@@ -1302,49 +1270,18 @@ test("履歴のゴミ箱移動が競合したら原本を残してゴミ箱一�
     history.getByRole("heading", { name: "ゴミ箱にある対戦履歴" }),
   ).toHaveCount(0);
   expect(trashWrites).toBe(1);
-  expect(trashReads).toBe(0);
+  expect(reads.trash).toBe(0);
 });
 
 test("履歴のゴミ箱移動は503後に自動再送され、成功確認後だけ一覧を切り替える", async ({
   page,
 }) => {
-  const battle = structuredClone(payload);
-  let revision = battle.revision;
-  let liveItems = [{ resourceId: battle.id, revision, payload: battle }];
-  let trashItems: typeof liveItems = [];
   let trashWrites = 0;
-  await page.route("**/api/resources**", async (route) => {
-    const request = route.request();
-    const { pathname, search } = new URL(request.url());
-    if (pathname === "/api/resources" && search === "?kind=battle")
-      return route.fulfill({ json: { items: liveItems, nextCursor: null } });
-    if (pathname === "/api/resources/trash")
-      return route.fulfill({ json: { items: trashItems, nextCursor: null } });
-    if (pathname === `/api/resources/${battle.id}`)
-      return route.fulfill({
-        json: { resourceId: battle.id, revision, payload: battle },
-      });
-    if (pathname === `/api/resources/${battle.id}/lease`)
-      return route.fulfill({ json: { token: crypto.randomUUID() } });
-    if (pathname === `/api/resources/${battle.id}/trash`) {
-      trashWrites++;
-      if (trashWrites === 1) return route.fulfill({ status: 503, json: {} });
-      const input = request.postDataJSON() as { baseRevision: number };
-      revision = input.baseRevision + 1;
-      const trashed = { ...battle, revision };
-      liveItems = [];
-      trashItems = [{ resourceId: battle.id, revision, payload: trashed }];
-      return route.fulfill({
-        json: { resourceId: battle.id, revision },
-      });
-    }
-    return route.fulfill({ status: 404, json: {} });
+  const { history, battle } = await openTrashMove(page, (route, apply) => {
+    trashWrites++;
+    if (trashWrites === 1) return route.fulfill({ status: 503, json: {} });
+    return route.fulfill({ json: apply() });
   });
-  await page.goto(url);
-  await switchWorkspace(page, "対戦履歴");
-  const history = page.locator("#workspace-history");
-  await expect(history.locator("summary")).toContainText(battle.startedAt);
-  await history.getByRole("button", { name: "ゴミ箱へ移動" }).click();
   await history.getByRole("button", { name: "移動する" }).click();
   await expect(history.getByRole("status")).toContainText(
     "接続回復後に自動で再送するため、再操作は不要です。",
@@ -1360,58 +1297,25 @@ test("履歴のゴミ箱移動は503後に自動再送され、成功確認後�
 test("履歴のゴミ箱移動は応答消失後も再接続時に実状態を一覧へ反映する", async ({
   page,
 }) => {
-  const battle = structuredClone(payload);
-  let revision = battle.revision;
-  let liveItems = [{ resourceId: battle.id, revision, payload: battle }];
-  let trashItems: typeof liveItems = [];
   let trashWrites = 0;
-  let trashReads = 0;
-  await page.route("**/api/resources**", async (route) => {
-    const request = route.request();
-    const { pathname, search } = new URL(request.url());
-    if (pathname === "/api/resources" && search === "?kind=battle")
-      return route.fulfill({ json: { items: liveItems, nextCursor: null } });
-    if (pathname === "/api/resources/trash") {
-      trashReads++;
-      return route.fulfill({ json: { items: trashItems, nextCursor: null } });
-    }
-    if (pathname === `/api/resources/${battle.id}`)
-      return route.fulfill({
-        json: { resourceId: battle.id, revision, payload: battle },
-      });
-    if (pathname === `/api/resources/${battle.id}/lease`)
-      return route.fulfill({ json: { token: crypto.randomUUID() } });
-    if (pathname === `/api/resources/${battle.id}/trash`) {
+  const { history, battle, reads } = await openTrashMove(
+    page,
+    (route, apply) => {
       trashWrites++;
       if (trashWrites === 1) {
-        const input = request.postDataJSON() as { baseRevision: number };
-        revision = input.baseRevision + 1;
-        liveItems = [];
-        trashItems = [
-          {
-            resourceId: battle.id,
-            revision,
-            payload: { ...battle, revision },
-          },
-        ];
+        apply();
         return route.abort("failed");
       }
       return route.fulfill({ status: 409, json: {} });
-    }
-    return route.fulfill({ status: 404, json: {} });
-  });
-  await page.goto(url);
-  await switchWorkspace(page, "対戦履歴");
-  const history = page.locator("#workspace-history");
-  await expect(history.locator("summary")).toContainText(battle.startedAt);
-  await history.getByRole("button", { name: "ゴミ箱へ移動" }).click();
+    },
+  );
   await history.getByRole("button", { name: "移動する" }).click();
   await expect(
     history.getByText("対戦履歴をゴミ箱へ移動しました。"),
   ).toBeVisible({ timeout: 15000 });
   await expect(history.locator("summary")).toContainText(battle.startedAt);
   expect(trashWrites).toBe(2);
-  expect(trashReads).toBeGreaterThanOrEqual(2);
+  expect(reads.trash).toBeGreaterThanOrEqual(2);
   await history.getByRole("button", { name: "履歴一覧へ戻る" }).click();
   await expect(
     history.getByText("条件に一致する同期済みの終了した対戦はありません。"),
@@ -1430,9 +1334,7 @@ test("本人限定のゴミ箱一覧は空と取得失敗を区別する", async
       ? route.fulfill({ status: 503, json: {} })
       : route.fulfill({ json: { items: [], nextCursor: null } });
   });
-  await page.goto(url);
-  await switchWorkspace(page, "対戦履歴");
-  const history = page.locator("#workspace-history");
+  const history = await openHistory(page);
   await history.getByRole("button", { name: "ゴミ箱の履歴を表示" }).click();
   await expect(
     history.getByText("ゴミ箱に対戦履歴はありません。"),

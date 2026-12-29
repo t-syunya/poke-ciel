@@ -112,6 +112,16 @@ type Node = ReactElement<{
   role?: string;
   "data-step"?: string;
 }>;
+function renderWorkspace(session = {} as SyncSession) {
+  hooks.cursor = 0;
+  return BattleWorkspace({
+    session,
+    owner: "owner",
+    onEditing: vi.fn(),
+    onBattleState: vi.fn(),
+  });
+}
+
 function elements(input: unknown): Node[] {
   if (Array.isArray(input)) return input.flatMap(elements);
   if (input && typeof input === "object" && "props" in input) {
@@ -852,15 +862,7 @@ it("準備状態の見出しと次の操作を表示し、保存した入力の�
   };
   const emptyBefore = structuredClone(emptyEditor);
   const filledBefore = structuredClone(filledEditor);
-  const render = () => {
-    hooks.cursor = 0;
-    return BattleWorkspace({
-      session: {} as SyncSession,
-      owner: "owner",
-      onEditing: vi.fn(),
-      onBattleState: vi.fn(),
-    });
-  };
+  const render = () => renderWorkspace();
   const nextBuild = "構築または保存対戦を選び、「開く」を押します。";
   const nextOpponent =
     "「相手の6枠」に、ゲームで確認できたポケモンを入力します。";
@@ -899,15 +901,7 @@ it("準備状態の見出しと次の操作を表示し、保存した入力の�
 
 it("端末保存の初期化中・失敗時は準備案内を表示せず、成功後に構築未選択を表示する", async () => {
   vi.mocked(openBattleLocal).mockRejectedValueOnce(new Error("denied"));
-  const render = () => {
-    hooks.cursor = 0;
-    return BattleWorkspace({
-      session: {} as SyncSession,
-      owner: "owner",
-      onEditing: vi.fn(),
-      onBattleState: vi.fn(),
-    });
-  };
+  const render = () => renderWorkspace();
   const nextBuild = "構築または保存対戦を選び、「開く」を押します。";
 
   expect(preparationGuide(render())).toBeUndefined();
@@ -1052,15 +1046,7 @@ it("保存した対戦中editorを開き直すと保存状態を表示し、Undo
     generation: 1,
     loadCatalog,
   } as unknown as SyncSession;
-  const render = () => {
-    hooks.cursor = 0;
-    return BattleWorkspace({
-      session,
-      owner: "owner",
-      onEditing: vi.fn(),
-      onBattleState: vi.fn(),
-    });
-  };
+  const render = () => renderWorkspace(session);
   render();
   hooks.values[0] = { load, save };
   hooks.values[1] = saved;
@@ -1144,15 +1130,7 @@ it("別版の保存対戦を開くと記録版を取得し、失敗時は旧版�
     generation: 1,
     loadCatalog,
   } as unknown as SyncSession;
-  const render = () => {
-    hooks.cursor = 0;
-    return BattleWorkspace({
-      session,
-      owner: "owner",
-      onEditing: vi.fn(),
-      onBattleState: vi.fn(),
-    });
-  };
+  const render = () => renderWorkspace(session);
   render();
   hooks.values[0] = { load, save: vi.fn() };
   hooks.values[1] = current;
@@ -1634,15 +1612,7 @@ it("別ID復旧は耐久保存後に元要求を取り下げ、途中失敗で�
     conflicts: vi.fn().mockResolvedValue([comparison]),
     recoverBattleConflict,
   } as unknown as SyncSession;
-  const render = () => {
-    hooks.cursor = 0;
-    return BattleWorkspace({
-      session,
-      owner: "owner",
-      onEditing: vi.fn(),
-      onBattleState: vi.fn(),
-    });
-  };
+  const render = () => renderWorkspace(session);
   render();
   hooks.values[0] = { load, recover };
   hooks.values[1] = source;
@@ -1698,15 +1668,7 @@ it("開いたままの画面も各同期周期で端末の最新保存を読み�
       listLocalBattles: vi.fn().mockResolvedValue([]),
       createBattle,
     } as unknown as SyncSession;
-    const render = () => {
-      hooks.cursor = 0;
-      return BattleWorkspace({
-        session,
-        owner: "owner",
-        onEditing: vi.fn(),
-        onBattleState: vi.fn(),
-      });
-    };
+    const render = () => renderWorkspace(session);
     render();
     hooks.values[0] = { load };
     hooks.values[1] = saved;
@@ -1925,15 +1887,7 @@ it.each([
     generation: 1,
     loadTemporary,
   } as unknown as SyncSession;
-  const render = () => {
-    hooks.cursor = 0;
-    return BattleWorkspace({
-      session,
-      owner: "owner",
-      onEditing: vi.fn(),
-      onBattleState: vi.fn(),
-    });
-  };
+  const render = () => renderWorkspace(session);
   render();
   hooks.values[0] = { load: vi.fn().mockResolvedValue(saved), save };
   hooks.values[1] = saved;
@@ -2023,15 +1977,7 @@ it("推定取得の失敗でも判明情報と手動編集を維持し、再確�
     generation: 1,
     loadTemporary,
   } as unknown as SyncSession;
-  const render = () => {
-    hooks.cursor = 0;
-    return BattleWorkspace({
-      session,
-      owner: "owner",
-      onEditing: vi.fn(),
-      onBattleState: vi.fn(),
-    });
-  };
+  const render = () => renderWorkspace(session);
   render();
   hooks.values[0] = { load: vi.fn().mockResolvedValue(saved), save };
   hooks.values[1] = saved;
@@ -2112,15 +2058,7 @@ it("対戦切替後に遅延した推定応答を表示しない", async () => {
     generation: 1,
     loadTemporary,
   } as unknown as SyncSession;
-  const render = () => {
-    hooks.cursor = 0;
-    return BattleWorkspace({
-      session,
-      owner: "owner",
-      onEditing: vi.fn(),
-      onBattleState: vi.fn(),
-    });
-  };
+  const render = () => renderWorkspace(session);
   render();
   hooks.values[0] = { load: vi.fn(), save: vi.fn() };
   hooks.values[7] = [
@@ -2185,15 +2123,7 @@ it("表示中の推定結果を期限丁度で破棄し、再確認後は古い�
       generation: 1,
       loadTemporary,
     } as unknown as SyncSession;
-    const render = () => {
-      hooks.cursor = 0;
-      return BattleWorkspace({
-        session,
-        owner: "owner",
-        onEditing: vi.fn(),
-        onBattleState: vi.fn(),
-      });
-    };
+    const render = () => renderWorkspace(session);
     render();
     hooks.values[0] = { load: vi.fn().mockResolvedValue(saved), save: vi.fn() };
     hooks.values[1] = saved;
@@ -2268,15 +2198,7 @@ it("旧期限前に再オープンまたは対戦切替しても新しい推定�
       const loadLocal = vi.fn(async (battleId: string) =>
         battleId === first.id ? first : next,
       );
-      const render = () => {
-        hooks.cursor = 0;
-        return BattleWorkspace({
-          session,
-          owner: "owner",
-          onEditing: vi.fn(),
-          onBattleState: vi.fn(),
-        });
-      };
+      const render = () => renderWorkspace(session);
       render();
       hooks.values[0] = { load: loadLocal, save: vi.fn() };
       hooks.values[1] = first;
@@ -2348,15 +2270,7 @@ it("表示中も定期照合し、非表示・オフラインから復帰時に�
       generation: 1,
       loadTemporary,
     } as unknown as SyncSession;
-    const render = () => {
-      hooks.cursor = 0;
-      return BattleWorkspace({
-        session,
-        owner: "owner",
-        onEditing: vi.fn(),
-        onBattleState: vi.fn(),
-      });
-    };
+    const render = () => renderWorkspace(session);
     render();
     hooks.values[0] = { load: vi.fn().mockResolvedValue(saved), save: vi.fn() };
     hooks.values[1] = saved;
@@ -2424,15 +2338,7 @@ it("推定再確認が5秒を超えた間は重ねて開始せず、完了後に
       generation: 1,
       loadTemporary,
     } as unknown as SyncSession;
-    const render = () => {
-      hooks.cursor = 0;
-      return BattleWorkspace({
-        session,
-        owner: "owner",
-        onEditing: vi.fn(),
-        onBattleState: vi.fn(),
-      });
-    };
+    const render = () => renderWorkspace(session);
     render();
     hooks.values[0] = { load: vi.fn().mockResolvedValue(saved), save: vi.fn() };
     hooks.values[1] = saved;
@@ -2496,15 +2402,7 @@ it("推定再確認中に非表示から復帰すると新しい表示世代の�
       generation: 1,
       loadTemporary,
     } as unknown as SyncSession;
-    const render = () => {
-      hooks.cursor = 0;
-      return BattleWorkspace({
-        session,
-        owner: "owner",
-        onEditing: vi.fn(),
-        onBattleState: vi.fn(),
-      });
-    };
+    const render = () => renderWorkspace(session);
     render();
     hooks.values[0] = { load: vi.fn().mockResolvedValue(saved), save: vi.fn() };
     hooks.values[1] = saved;
@@ -2564,15 +2462,7 @@ it("同じ対戦を開き直すと保存済み推定も再取得する", async (
     loadTemporary,
   } as unknown as SyncSession;
   const loadLocal = vi.fn().mockResolvedValue(saved);
-  const render = () => {
-    hooks.cursor = 0;
-    return BattleWorkspace({
-      session,
-      owner: "owner",
-      onEditing: vi.fn(),
-      onBattleState: vi.fn(),
-    });
-  };
+  const render = () => renderWorkspace(session);
   render();
   hooks.values[0] = { load: loadLocal, save: vi.fn() };
   hooks.values[1] = saved;
@@ -2692,15 +2582,7 @@ it("端末の対戦一覧から構築IDなしで復元し、保存済み履歴�
     restoreCloudBattle,
     loadCatalog,
   } as unknown as SyncSession;
-  const render = () => {
-    hooks.cursor = 0;
-    return BattleWorkspace({
-      session,
-      owner: "owner",
-      onEditing: vi.fn(),
-      onBattleState: vi.fn(),
-    });
-  };
+  const render = () => renderWorkspace(session);
   render();
   hooks.values[0] = { list, load };
   field(render(), "構築ID（空欄なら保存対戦を復元）").props.onChange?.({
@@ -2787,15 +2669,7 @@ it("未保存入力中は開く操作を無効にし、空IDと準備・復元�
     listLocalBattles: vi.fn().mockRejectedValue(new Error("Offline")),
     restoreCloudBattle,
   } as unknown as SyncSession;
-  const render = () => {
-    hooks.cursor = 0;
-    return BattleWorkspace({
-      session,
-      owner: "owner",
-      onEditing: vi.fn(),
-      onBattleState: vi.fn(),
-    });
-  };
+  const render = () => renderWorkspace(session);
   render();
   hooks.values[0] = { load, save };
   hooks.values[1] = saved;
@@ -2892,15 +2766,7 @@ it("選出途中の復元失敗は準備案内・表示段階・選出値とカ�
     species,
   } as unknown as BattleCatalog;
   const facts = { moves: [], abilities: [], items: [] };
-  const render = () => {
-    hooks.cursor = 0;
-    return BattleWorkspace({
-      session,
-      owner: "owner",
-      onEditing: vi.fn(),
-      onBattleState: vi.fn(),
-    });
-  };
+  const render = () => renderWorkspace(session);
   render();
   hooks.values[0] = { load, save };
   hooks.values[1] = saved;
@@ -2983,15 +2849,7 @@ it("別構築の準備後に端末読取が失敗しても表示中の対戦と�
       master: { species: [] },
     }),
   } as unknown as SyncSession;
-  const render = () => {
-    hooks.cursor = 0;
-    return BattleWorkspace({
-      session,
-      owner: "owner",
-      onEditing: vi.fn(),
-      onBattleState: vi.fn(),
-    });
-  };
+  const render = () => renderWorkspace(session);
   render();
   hooks.values[0] = { load, save: vi.fn() };
   hooks.values[1] = saved;
@@ -3037,15 +2895,7 @@ it("クラウド取得後の端末保存競合では既存の保存・競合案�
     restoreCloudBattle,
     loadCatalog: vi.fn(),
   } as unknown as SyncSession;
-  const render = () => {
-    hooks.cursor = 0;
-    return BattleWorkspace({
-      session,
-      owner: "owner",
-      onEditing: vi.fn(),
-      onBattleState: vi.fn(),
-    });
-  };
+  const render = () => renderWorkspace(session);
   render();
   hooks.values[0] = { load: vi.fn().mockResolvedValue(null), save };
   hooks.values[1] = saved;
@@ -3096,15 +2946,7 @@ it("開始要求の再試行で既存editorを復元し、新規保存のCASを�
       master: { species: [] },
     }),
   } as unknown as SyncSession;
-  const render = () => {
-    hooks.cursor = 0;
-    return BattleWorkspace({
-      session,
-      owner: "owner",
-      onEditing: vi.fn(),
-      onBattleState: vi.fn(),
-    });
-  };
+  const render = () => renderWorkspace(session);
   render();
   hooks.values[0] = { load, save };
   field(render(), "構築ID（空欄なら保存対戦を復元）").props.onChange?.({
@@ -3157,15 +2999,7 @@ it("開始保存失敗後の端末再試行でキャッシュを解除し、編�
       master: { species: [] },
     })),
   } as unknown as SyncSession;
-  const render = () => {
-    hooks.cursor = 0;
-    return BattleWorkspace({
-      session,
-      owner: "owner",
-      onEditing: vi.fn(),
-      onBattleState: vi.fn(),
-    });
-  };
+  const render = () => renderWorkspace(session);
   render();
   hooks.values[0] = { load: vi.fn().mockResolvedValue(null), save };
   hooks.values[1] = previous;
@@ -3226,15 +3060,7 @@ it("開始保存失敗後の端末再試行でキャッシュを解除し、編�
 it("端末一覧の空結果と読取失敗を区別し、保存済み対戦を変更しない", async () => {
   const saved = { id: initial().battle.id, sequence: 0, editor: initial() };
   const list = vi.fn().mockResolvedValue([]);
-  const render = () => {
-    hooks.cursor = 0;
-    return BattleWorkspace({
-      session: {} as SyncSession,
-      owner: "owner",
-      onEditing: vi.fn(),
-      onBattleState: vi.fn(),
-    });
-  };
+  const render = () => renderWorkspace();
   render();
   hooks.values[0] = { list };
   hooks.values[1] = saved;
@@ -3280,15 +3106,7 @@ it.each([
     }
     return { id, sequence: sequence + 1, editor: next };
   });
-  const render = () => {
-    hooks.cursor = 0;
-    return BattleWorkspace({
-      session: {} as SyncSession,
-      owner: "owner",
-      onEditing: vi.fn(),
-      onBattleState: vi.fn(),
-    });
-  };
+  const render = () => renderWorkspace();
   render();
   hooks.values[0] = { save };
   hooks.values[1] = saved;
@@ -3384,15 +3202,7 @@ it.each([
     conflicts: vi.fn().mockResolvedValue([comparison]),
     adoptBattleConflict,
   } as unknown as SyncSession;
-  const render = () => {
-    hooks.cursor = 0;
-    return BattleWorkspace({
-      session,
-      owner: "owner",
-      onEditing: vi.fn(),
-      onBattleState: vi.fn(),
-    });
-  };
+  const render = () => renderWorkspace(session);
   render();
   hooks.values[0] = { load, save: vi.fn(), adopt: save };
   hooks.values[1] = saved;
@@ -3468,15 +3278,7 @@ it("準備中のクラウド競合比較中は準備案内を隠し、解消後�
       await persist(server);
     }),
   } as unknown as SyncSession;
-  const render = () => {
-    hooks.cursor = 0;
-    return BattleWorkspace({
-      session,
-      owner: "owner",
-      onEditing: vi.fn(),
-      onBattleState: vi.fn(),
-    });
-  };
+  const render = () => renderWorkspace(session);
   render();
   hooks.values[0] = { load, adopt };
   hooks.values[1] = saved;
@@ -3528,15 +3330,7 @@ it("開始時コピーが異なる競合では採用・再送を無効にし、�
     adoptBattleConflict: vi.fn(),
     retryBattleConflict: vi.fn(),
   } as unknown as SyncSession;
-  const render = () => {
-    hooks.cursor = 0;
-    return BattleWorkspace({
-      session,
-      owner: "owner",
-      onEditing: vi.fn(),
-      onBattleState: vi.fn(),
-    });
-  };
+  const render = () => renderWorkspace(session);
   render();
   hooks.values[0] = { adopt };
   hooks.values[1] = saved;
@@ -3602,15 +3396,7 @@ it.each([
     conflicts: vi.fn().mockResolvedValue([comparison]),
     adoptBattleConflict,
   } as unknown as SyncSession;
-  const render = () => {
-    hooks.cursor = 0;
-    return BattleWorkspace({
-      session,
-      owner: "owner",
-      onEditing: vi.fn(),
-      onBattleState: vi.fn(),
-    });
-  };
+  const render = () => renderWorkspace(session);
   render();
   hooks.values[0] = { load: vi.fn().mockResolvedValue(saved), save, adopt };
   hooks.values[1] = saved;
@@ -3667,15 +3453,7 @@ it("競合の再送は確認した最新端末編集を使い、別タブの変�
     conflicts: vi.fn().mockResolvedValue([comparison]),
     retryBattleConflict,
   } as unknown as SyncSession;
-  const render = () => {
-    hooks.cursor = 0;
-    return BattleWorkspace({
-      session,
-      owner: "owner",
-      onEditing: vi.fn(),
-      onBattleState: vi.fn(),
-    });
-  };
+  const render = () => renderWorkspace(session);
   render();
   hooks.values[0] = { load };
   hooks.values[1] = saved;
@@ -5292,15 +5070,7 @@ it.each([
     .mockRejectedValueOnce(new Error("Local battle conflict"))
     .mockResolvedValue({ ...latest, sequence: 5 });
   const load = vi.fn().mockResolvedValue(latest);
-  const render = () => {
-    hooks.cursor = 0;
-    return BattleWorkspace({
-      session: {} as SyncSession,
-      owner: "owner",
-      onEditing: vi.fn(),
-      onBattleState: vi.fn(),
-    });
-  };
+  const render = () => renderWorkspace();
   render();
   hooks.values[0] = { load, save };
   hooks.values[1] = saved;
