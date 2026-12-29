@@ -47,6 +47,8 @@ export function CatalogChoice({
   unknownValueLabel,
   searchOnly = false,
   keepOrder = false,
+  describedBy,
+  invalid,
 }: {
   label: string;
   entries: NamedEntry[];
@@ -58,6 +60,8 @@ export function CatalogChoice({
   unknownValueLabel?: string | undefined;
   searchOnly?: boolean;
   keepOrder?: boolean;
+  describedBy?: string | undefined;
+  invalid?: boolean | undefined;
 }) {
   const [query, setQuery] = useState("");
   const [highlight, setHighlight] = useState(0);
@@ -86,6 +90,8 @@ export function CatalogChoice({
           aria-autocomplete="list"
           aria-expanded={open}
           aria-controls={listId}
+          aria-describedby={describedBy}
+          aria-invalid={invalid}
           aria-activedescendant={
             open && filtered[activeIndex]
               ? `${listId}-${activeIndex}`
@@ -157,6 +163,8 @@ export function CatalogChoice({
           {label}
           <select
             aria-label={label}
+            aria-describedby={describedBy}
+            aria-invalid={invalid}
             value={value}
             onChange={(event) => onChange(event.target.value)}
           >

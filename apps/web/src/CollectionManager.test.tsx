@@ -19,6 +19,10 @@ import {
   partyRulesetForInput,
   partyRulesetFromInput,
 } from "./CollectionManager";
+import {
+  type IndividualViolationField,
+  individualViolationFields,
+} from "./collectionReviewModel";
 
 const catalog: CollectionCatalog = {
   species: [
@@ -531,6 +535,109 @@ it("個体の全計算項目と4技枠を原本を変更せず表示する", () 
   expect(viewOnly).not.toContain("持ち物と技はIDで手入力できます。");
   expect(viewOnly).toContain("形式検査は合法性の保証ではありません。");
   expect(value).toEqual(original);
+});
+
+it("個体の違反理由を各入力の説明と近傍の段落へ表示し、未対応の理由を出さない", () => {
+  const expectedFields = [
+    ["speciesId", "Species unavailable"],
+    ["natureId", "Nature unavailable"],
+    ["abilityId", "Ability unavailable"],
+    ["itemId", "Item unavailable / Required form item"],
+    ["level", "Level"],
+    ["moves", "Moves unavailable / Move combination"],
+    ["statPoints", "Stat points"],
+  ] as const satisfies readonly (readonly [IndividualViolationField, string])[];
+  const value = collectionResourceSchema.parse({
+    schemaVersion: 1,
+    revision: 0,
+    id: build.id,
+    kind: "individual",
+    build: {
+      ...build,
+      speciesId: "alpha",
+      natureId: "hardy",
+      abilityId: "pressure",
+      itemId: "choiceband",
+      level: 50,
+      moves: ["tackle"],
+      statPoints: { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
+    },
+    memo: "",
+    boxId: null,
+  });
+  const reasons = expectedFields.flatMap(([, text]) => text.split(" / "));
+  const html = renderToStaticMarkup(
+    createElement(CollectionFields, {
+      value,
+      catalog,
+      change: () => {},
+      violations: individualViolationFields("synthetic", reasons),
+    }),
+  );
+  const controls = [...html.matchAll(/<(?:input|select)\b[^>]*>/g)].map(
+    ([control]) => control,
+  );
+  const controlsFor = (field: IndividualViolationField) => {
+    if (field === "speciesId")
+      return controls.filter((control) =>
+        control.includes('aria-label="種族・フォルム"'),
+      );
+    if (field === "natureId")
+      return controls.filter((control) =>
+        control.includes('aria-label="性格"'),
+      );
+    if (field === "abilityId")
+      return controls.filter((control) =>
+        control.includes('aria-label="特性"'),
+      );
+    if (field === "itemId")
+      return controls.filter((control) =>
+        control.includes('aria-label="持ち物"'),
+      );
+    if (field === "moves")
+      return controls.filter((control) => /aria-label="技[1-4]"/.test(control));
+    if (field === "statPoints")
+      return controls.filter(
+        (control) =>
+          control.includes('min="0"') && control.includes('max="32"'),
+      );
+    return controls.filter(
+      (control) => control.includes('min="1"') && control.includes('max="100"'),
+    );
+  };
+  const paragraphFor = (id: string) => {
+    const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return html.match(
+      new RegExp(`<p\\b[^>]*\\bid="${escaped}"[^>]*>([^<]*)</p>`),
+    )?.[1];
+  };
+  for (const [field, expected] of expectedFields) {
+    const fieldControls = controlsFor(field);
+    expect(fieldControls, field).not.toHaveLength(0);
+    for (const control of fieldControls) {
+      expect(control, field).toContain('aria-invalid="true"');
+      const descriptionIds = control
+        .match(/\baria-describedby="([^"]+)"/)?.[1]
+        ?.split(/\s+/);
+      expect(descriptionIds, field).toBeDefined();
+      const description = (descriptionIds ?? [])
+        .map(paragraphFor)
+        .filter((text): text is string => text !== undefined)
+        .join(" ");
+      expect(description, field).toBe(expected);
+    }
+  }
+
+  const unsupportedHtml = renderToStaticMarkup(
+    createElement(CollectionFields, {
+      value,
+      catalog,
+      change: () => {},
+      violations: individualViolationFields("synthetic", ["Future check"]),
+    }),
+  );
+  expect(unsupportedHtml).not.toContain("Future check");
+  expect(unsupportedHtml).not.toContain('aria-invalid="true"');
 });
 
 it("新規個体は未所属で、保存済み個体の所属IDを表示・変更しない", () => {

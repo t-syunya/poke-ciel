@@ -7,7 +7,11 @@ import {
 import type { SyncSession } from "../../../packages/sync/src/session.mjs";
 import build from "../../../tests/fixtures/domain/build-v1.json";
 import fixture from "../../../tests/fixtures/m04-catalog.json";
-import { reviewCollection } from "./collectionReviewModel";
+import {
+  type IndividualViolationField,
+  individualViolationFields,
+  reviewCollection,
+} from "./collectionReviewModel";
 
 const individual = individualSchema.parse({
   schemaVersion: 1,
@@ -99,6 +103,52 @@ it("ルール未指定の個体は形式と配分を必須にし、空ルール�
       { ...selection, rulesetId: "" },
     ),
   ).toMatchObject({ legality: { status: "illegal" } });
+});
+
+it("個体の違反理由を対応する項目へ割り当て、未知の理由を無視する", () => {
+  const expected: Partial<Record<IndividualViolationField, readonly string[]>> =
+    {
+      speciesId: ["Species unavailable"],
+      natureId: ["Nature unavailable"],
+      abilityId: ["Ability unavailable"],
+      itemId: ["Item unavailable", "Required form item"],
+      level: ["Level"],
+      moves: ["Moves unavailable", "Move combination"],
+      statPoints: ["Stat points"],
+    };
+  expect(
+    individualViolationFields("synthetic", [
+      "Species unavailable",
+      "Nature unavailable",
+      "Ability unavailable",
+      "Item unavailable",
+      "Required form item",
+      "Level",
+      "Moves unavailable",
+      "Move combination",
+      "Stat points",
+      "Future check",
+    ]),
+  ).toEqual(expected);
+});
+
+it("検査ルールが未指定なら、理由があっても個体の項目へ割り当てない", () => {
+  const reasons = [
+    "Species unavailable",
+    "Nature unavailable",
+    "Ability unavailable",
+    "Item unavailable",
+    "Required form item",
+    "Level",
+    "Moves unavailable",
+    "Move combination",
+    "Stat points",
+  ];
+  for (const rulesetId of [undefined, "", "未選択"])
+    expect(
+      individualViolationFields(rulesetId, reasons),
+      String(rulesetId),
+    ).toEqual({});
 });
 
 it("種族外の特性・ルール外の持ち物・未習得の技の組合せを、ルール未指定ではunrestricted、指定ルールでは理由を付けてillegalにする", async () => {
