@@ -1974,6 +1974,15 @@ async function saveCatalogSelection(page: Page, rule: string) {
   await expect(review).toContainText("ルール未指定（合法性制約なし）");
   if (rule) {
     await ruleset.fill(rule);
+    await expect(abilityChoice.locator("option")).toHaveText([
+      "未選択",
+      "試験粗皮（選択対象外）",
+      "試験特性",
+    ]);
+    await expect(abilityChoice).toHaveValue("roughskin");
+    await expect(abilityChoice.locator("option:checked")).toHaveText(
+      "試験粗皮（選択対象外）",
+    );
     await expect(otherMoveChoice.locator("option")).toHaveText([
       "空枠",
       "試験技二",
@@ -2000,6 +2009,11 @@ async function saveCatalogSelection(page: Page, rule: string) {
       "ルール違反だけでは保存・同期を制限しません。",
     );
   } else {
+    await expect(abilityChoice.locator("option")).toHaveText([
+      "未選択",
+      "試験特性",
+      "試験粗皮",
+    ]);
     await expect(otherMoveChoice.locator("option")).toHaveText([
       "空枠",
       "試験技二",
@@ -2034,7 +2048,7 @@ async function saveCatalogSelection(page: Page, rule: string) {
     });
 }
 
-test("保存済み個体編集で検査ルールとフォルム変更に応じて持ち物候補を更新し、選択値を保持する", async ({
+test("保存済み個体編集で検査ルールとフォルム変更に応じて特性・持ち物候補を更新し、選択値を保持する", async ({
   page,
 }) => {
   const extended = abilityCatalog(["pressure"], true);
@@ -2082,7 +2096,14 @@ test("保存済み個体編集で検査ルールとフォルム変更に応じ�
     draft,
   );
   const ruleset = view.getByLabel("検査ルールID", { exact: true });
+  const ability = view.getByRole("combobox", { name: "特性", exact: true });
   const item = view.getByRole("combobox", { name: "持ち物", exact: true });
+  await expect(ability.locator("option")).toHaveText([
+    "未選択",
+    "試験特性",
+    "試験粗皮",
+  ]);
+  await expect(ability).toHaveValue("pressure");
   await expect(item.locator("option")).toHaveText([
     "未選択",
     "試験道具",
@@ -2092,6 +2113,11 @@ test("保存済み個体編集で検査ルールとフォルム変更に応じ�
   await expect(item.locator("option:checked")).toHaveText("試験外道具");
 
   await ruleset.fill("synthetic");
+  await expect(ability.locator("option")).toHaveText([
+    "未選択",
+    "試験特性",
+    "試験粗皮",
+  ]);
   await expect(item.locator("option")).toHaveText([
     "未選択",
     "試験外道具（選択対象外）",
@@ -2103,6 +2129,15 @@ test("保存済み個体編集で検査ルールとフォルム変更に応じ�
   );
 
   await choose(page, "種族・フォルム", "試験甲・形態");
+  await expect(ability.locator("option")).toHaveText([
+    "未選択",
+    "試験特性（選択対象外）",
+    "試験粗皮",
+  ]);
+  await expect(ability).toHaveValue("pressure");
+  await expect(ability.locator("option:checked")).toHaveText(
+    "試験特性（選択対象外）",
+  );
   await expect(item.locator("option")).toHaveText([
     "未選択",
     "試験外道具（必須・選択対象外）",
@@ -2114,6 +2149,13 @@ test("保存済み個体編集で検査ルールとフォルム変更に応じ�
   );
 
   await ruleset.fill("");
+  await expect(ability.locator("option")).toHaveText([
+    "未選択",
+    "試験粗皮",
+    "試験特性",
+  ]);
+  await expect(ability).toHaveValue("pressure");
+  await expect(ability.locator("option:checked")).toHaveText("試験特性");
   await expect(item.locator("option")).toHaveText([
     "未選択",
     "試験道具",
