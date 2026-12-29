@@ -1221,6 +1221,94 @@ test("lifecycle failures retain local input and conflicts never become edit-over
   }
 });
 
+test("restore lease conflict is a collection conflict while other lease failures remain unavailable", async () => {
+  for (const status of [409, 503]) {
+    const f = fixture();
+    await f.session.tick();
+    const resource = {
+      schemaVersion: 1,
+      revision: 2,
+      id: crypto.randomUUID(),
+      kind: "box",
+      name: "Lease retained",
+    };
+    const store = f.stores[0];
+    store.collectionEntries = async () => [
+      { resourceId: resource.id, status: "trashed", payload: resource },
+    ];
+    store.enqueue = assert.fail;
+    f.session.request = async (url) => {
+      if (url === "/api/me") return Response.json({ id: "alice" });
+      assert.ok(url.endsWith("/lease"));
+      return new Response(null, { status });
+    };
+
+    await assert.rejects(
+      f.session.restoreCollection(resource.id, "box"),
+      (error) => {
+        if (status === 409) {
+          assert.equal(error.name, "CollectionConflictError");
+          assert.match(error.message, /resource revision changed/);
+        } else {
+          assert.match(error.message, /lease unavailable/);
+        }
+        return true;
+      },
+    );
+    assert.deepEqual(store.items, []);
+  }
+});
+
+test("expired restore keeps its conflict and does not adopt a deleted state as live", async () => {
+  const f = fixture();
+  await f.session.tick();
+  const resource = {
+    schemaVersion: 1,
+    revision: 2,
+    id: crypto.randomUUID(),
+    kind: "box",
+    name: "Expired",
+  };
+  const store = f.stores[0];
+  store.collectionEntries = async () => [
+    { resourceId: resource.id, status: "trashed", payload: resource },
+  ];
+  store.enqueue = async (entry) =>
+    store.items.push({
+      ...entry,
+      status: "pending",
+      attempts: 0,
+      nextAttemptAt: 0,
+    });
+  let stateReads = 0;
+  f.session.request = async (url) => {
+    if (url === "/api/me") return Response.json({ id: "alice" });
+    if (url.endsWith("/lease"))
+      return Response.json({ token: crypto.randomUUID() });
+    if (url.endsWith("/restore")) return new Response(null, { status: 410 });
+    assert.ok(url.endsWith("/state"));
+    stateReads++;
+    return Response.json({
+      resourceId: resource.id,
+      revision: resource.revision,
+      payload: resource,
+      deleted: true,
+    });
+  };
+
+  await f.session.restoreCollection(resource.id, "box", resource.revision);
+  assert.equal(store.items[0].status, "conflict");
+  const reconciled = await f.session.reconcileRestoreConflict(
+    resource.id,
+    "box",
+  );
+  await f.session.syncing;
+  assert.equal(reconciled, false);
+  assert.equal(stateReads, 1);
+  assert.equal(store.items.length, 1);
+  assert.equal(store.items[0].status, "conflict");
+});
+
 test("restore lease and persistence failure retry the private token without losing the local tombstone", async () => {
   for (const mode of ["401", "403", "410", "logout", "body", "commit"]) {
     const f = fixture();

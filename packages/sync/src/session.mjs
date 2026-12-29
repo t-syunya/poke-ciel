@@ -1529,7 +1529,9 @@ export class SyncSession {
     if (!response.ok)
       throw response.status === 410
         ? collectionExpired()
-        : new Error("lease unavailable");
+        : operation === "restore" && response.status === 409
+          ? collectionRevisionConflict()
+          : new Error("lease unavailable");
     const lease = await response.json();
     if (generation !== this.generation) throw new Error("session changed");
     const leaseToken = uuidSchema.parse(lease.token);

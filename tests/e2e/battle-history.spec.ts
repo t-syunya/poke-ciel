@@ -1185,6 +1185,7 @@ async function openTrashMove(
   let revision = battle.revision;
   let liveItems = [{ resourceId: battle.id, revision, payload: battle }];
   let trashItems: typeof liveItems = [];
+  let resourceState = { payload: battle, deleted: false };
   const reads = { history: 0, restore: 0, trash: 0 };
   await page.route("**/api/resources**", (route) => {
     const request = route.request();
@@ -1208,13 +1209,12 @@ async function openTrashMove(
       });
     }
     if (pathname === `/api/resources/${battle.id}/state`) {
-      const current = trashItems[0]?.payload ?? liveItems[0]?.payload ?? battle;
       return route.fulfill({
         json: {
           resourceId: battle.id,
-          revision: current.revision,
-          payload: current,
-          deleted: trashItems.length > 0,
+          revision: resourceState.payload.revision,
+          payload: resourceState.payload,
+          deleted: resourceState.deleted,
         },
       });
     }
@@ -1224,21 +1224,22 @@ async function openTrashMove(
       return onTrash(route, () => {
         const input = request.postDataJSON() as { baseRevision: number };
         revision = input.baseRevision + 1;
+        const updated = { ...battle, revision };
+        resourceState = { payload: updated, deleted: true };
         liveItems = [];
-        trashItems = [
-          { resourceId: battle.id, revision, payload: { ...battle, revision } },
-        ];
+        trashItems = [{ resourceId: battle.id, revision, payload: updated }];
         return { resourceId: battle.id, revision };
       });
     if (pathname === `/api/resources/${battle.id}/restore`) {
       reads.restore++;
       const input = request.postDataJSON() as { baseRevision: number };
-      const current = trashItems[0]?.payload ?? battle;
+      const current = trashItems[0]?.payload ?? resourceState.payload;
       if (onRestore)
         return onRestore(route, {
           apply: () => {
             revision = input.baseRevision + 1;
             const updated = { ...current, revision };
+            resourceState = { payload: updated, deleted: false };
             liveItems = [{ resourceId: battle.id, revision, payload: updated }];
             trashItems = [];
             return { resourceId: battle.id, revision };
