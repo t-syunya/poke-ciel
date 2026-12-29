@@ -2980,6 +2980,31 @@ it("本人の一覧と詳細を表示し、復帰時の空・失敗と離脱後�
   expect(view()).not.toContain("本人メモ");
 });
 
+it("通常の履歴検索はabort・非表示・generation・owner変化後の応答を反映しない", async () => {
+  for (const stale of ["abort", "hidden", "generation", "owner"] as const) {
+    const { page, row, session, view } = historyFixture();
+    const pending = deferred<ReturnType<typeof historyRow>[]>();
+    session.searchHistory.mockReturnValue(pending.promise);
+    view();
+    const cleanup = harness.effect?.() as () => void;
+    const signal = session.searchHistory.mock.calls[0]?.[1];
+    if (stale === "abort") cleanup();
+    if (stale === "hidden") {
+      page.hidden = true;
+      page.dispatchEvent(new Event("visibilitychange"));
+    }
+    if (stale === "generation") session.generation++;
+    if (stale === "owner") session.owner = "bob";
+    pending.resolve([row]);
+    await pending.promise;
+    await new Promise(setImmediate);
+    expect(renderToStaticMarkup(view())).not.toContain("本人メモ");
+    if (stale === "hidden" || stale === "abort")
+      expect(signal?.aborted).toBe(true);
+    cleanup();
+  }
+});
+
 it("履歴の非表示で検索を中止し、再表示時に同じ条件で取得し直す", async () => {
   harness.slots = [];
   const page = Object.assign(new EventTarget(), { hidden: false });
@@ -4845,40 +4870,49 @@ it("履歴の環境統計が認証失効を返した場合だけセッション�
   }
 });
 
-it("履歴の環境統計はセッション世代が変わった後の認証失効ではセッションを隠さない", async () => {
-  harness.slots = [];
-  const page = Object.assign(new EventTarget(), { hidden: false });
-  vi.stubGlobal("document", page);
-  vi.stubGlobal("window", { addEventListener() {}, removeEventListener() {} });
-  let resolve!: (response: Response) => void;
-  vi.stubGlobal(
-    "fetch",
-    vi.fn().mockReturnValue(
-      new Promise<Response>((finish) => {
-        resolve = finish;
-      }),
-    ),
-  );
-  const sessionState = {
-    generation: 0,
-    hide: vi.fn(),
-    searchHistory: vi.fn().mockResolvedValue(historyAnalysisBattles()),
-  };
-  const session = sessionState as unknown as SyncSession;
-  const view = () => {
-    harness.cursor = 0;
-    return renderToStaticMarkup(BattleHistory({ session, visible: true }));
-  };
-  view();
-  const cleanupSearch = harness.effect?.() as () => void;
-  await vi.waitFor(() => expect(view()).toContain("本人の対戦分析"));
-  const cleanupMeta = harness.effect?.() as () => void;
-  sessionState.generation++;
-  resolve(new Response(null, { status: 403 }));
-  await vi.waitFor(() => expect(view()).toContain("環境統計は利用できません"));
-  expect(sessionState.hide).not.toHaveBeenCalled();
-  cleanupMeta();
-  cleanupSearch();
+it("履歴の環境統計はセッション世代または所有者が変わった後の認証失効ではセッションを隠さない", async () => {
+  for (const stale of ["generation", "owner"] as const) {
+    harness.slots = [];
+    const page = Object.assign(new EventTarget(), { hidden: false });
+    vi.stubGlobal("document", page);
+    vi.stubGlobal("window", {
+      addEventListener() {},
+      removeEventListener() {},
+    });
+    let resolve!: (response: Response) => void;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockReturnValue(
+        new Promise<Response>((finish) => {
+          resolve = finish;
+        }),
+      ),
+    );
+    const sessionState = {
+      generation: 0,
+      owner: "alice",
+      hide: vi.fn(),
+      searchHistory: vi.fn().mockResolvedValue(historyAnalysisBattles()),
+    };
+    const session = sessionState as unknown as SyncSession;
+    const view = () => {
+      harness.cursor = 0;
+      return renderToStaticMarkup(BattleHistory({ session, visible: true }));
+    };
+    view();
+    const cleanupSearch = harness.effect?.() as () => void;
+    await vi.waitFor(() => expect(view()).toContain("本人の対戦分析"));
+    const cleanupMeta = harness.effect?.() as () => void;
+    if (stale === "generation") sessionState.generation++;
+    else sessionState.owner = "bob";
+    resolve(new Response(null, { status: 403 }));
+    await vi.waitFor(() =>
+      expect(view()).toContain("環境統計は利用できません"),
+    );
+    expect(sessionState.hide).not.toHaveBeenCalled();
+    cleanupMeta();
+    cleanupSearch();
+  }
 });
 
 it("履歴の環境統計は種族を切り替える前の要求が返した認証失効を無視する", async () => {
