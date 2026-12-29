@@ -15,6 +15,7 @@ import {
   type HistoryImportState,
   hasHistoryImportCandidate,
   type PendingTrashMove,
+  type PendingTrashRestore,
 } from "./BattleHistory";
 import { BattleWorkspace } from "./BattleWorkspace";
 import { openBattleLocal } from "./battleLocal";
@@ -286,6 +287,7 @@ export function SyncStatus({
   const loggedOut = useRef(false);
   const broadcast = useRef<BroadcastChannel | null>(null);
   const pendingMove = useRef<PendingTrashMove | null>(null);
+  const pendingRestore = useRef<PendingTrashRestore | null>(null);
   const historyEpoch = useRef(0);
   const onTemporaryEditing = useCallback(
     (value: boolean) => {
@@ -325,6 +327,7 @@ export function SyncStatus({
           battleRecovering.current = true;
           setBattleRecoveryMessage("");
           pendingMove.current = null;
+          pendingRestore.current = null;
           setAuthenticated(false);
           setResolving(false);
           setError("");
@@ -452,6 +455,7 @@ export function SyncStatus({
           current.current?.owner === "poke-ciel-private-trial" ? (
             <BattleHistory
               pendingMove={pendingMove}
+              pendingRestore={pendingRestore}
               key={`${current.current.owner}:${historyEpoch.current}`}
               session={current.current}
               visible={workspacePage === "history"}

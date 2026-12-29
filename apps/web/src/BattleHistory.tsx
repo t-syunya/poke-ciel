@@ -14,8 +14,27 @@ import { HistoryCalculation } from "./HistoryCalculation";
 
 type History = Awaited<ReturnType<SyncSession["searchHistory"]>>;
 type BattleDraft = Awaited<ReturnType<SyncSession["loadBattle"]>>;
+type RestoreStatus =
+  | "idle"
+  | "restoring"
+  | "pending"
+  | "success"
+  | "expired"
+  | "conflict"
+  | "failed"
+  | "unavailable"
+  | "check-failed";
 type BattleHistorySession = {
   trashCollection(draft: BattleDraft): Promise<void>;
+  restoreCollection(
+    resourceId: string,
+    kind: "battle",
+    expectedRevision?: number,
+  ): Promise<void>;
+  reconcileRestoreConflict(
+    resourceId: string,
+    kind: "battle",
+  ): Promise<BattleDraft["payload"] | false>;
   listLocalCollection(kind: "battle"): Promise<
     {
       resourceId: string;
@@ -102,8 +121,15 @@ export type PendingTrashMove = {
   id: History[number]["id"];
 };
 
+export type PendingTrashRestore = {
+  owner: string;
+  generation: number;
+  id: History[number]["id"];
+};
+
 export function BattleHistory({
   pendingMove,
+  pendingRestore,
   session,
   visible,
   importState,
@@ -111,6 +137,7 @@ export function BattleHistory({
 }: {
   session: SyncSession;
   pendingMove?: { current: PendingTrashMove | null };
+  pendingRestore?: { current: PendingTrashRestore | null };
   visible: boolean;
   importState?: HistoryImportState;
   onImportState?: (
@@ -121,6 +148,20 @@ export function BattleHistory({
 }) {
   const battleSession = session as unknown as SyncSession &
     BattleHistorySession;
+  const saved = pendingMove?.current;
+  const resumeId =
+    saved &&
+    saved.owner === session.owner &&
+    saved.generation === session.generation
+      ? saved.id
+      : null;
+  const savedRestore = pendingRestore?.current;
+  const resumeRestoreId =
+    savedRestore &&
+    savedRestore.owner === session.owner &&
+    savedRestore.generation === session.generation
+      ? String(savedRestore.id)
+      : null;
   const [filter, setFilter] = useState<HistoryFilter | null>({});
   const [rows, setRows] = useState<History | "failed" | null>(null);
   const [comparison, setComparison] = useState<History[number] | null>(null);
@@ -129,25 +170,56 @@ export function BattleHistory({
   const [retryConfirmed, setRetryConfirmed] = useState(false);
   const [reloadHistory, setReloadHistory] = useState(0);
   const [historyMode, setHistoryMode] = useState<"history" | "trash">(
-    "history",
+    resumeRestoreId ? "trash" : "history",
   );
   const [trashRows, setTrashRows] = useState<History | "failed" | null>(null);
   const [trashConfirmation, setTrashConfirmation] = useState<
     History[number] | null
   >(null);
-  const saved = pendingMove?.current;
-  const resumeId =
-    saved &&
-    saved.owner === session.owner &&
-    saved.generation === session.generation
-      ? saved.id
-      : null;
+  const [restoreStatus, setRestoreStatus] = useState<RestoreStatus>(
+    resumeRestoreId ? "pending" : "idle",
+  );
+  const [restoreBusy, setRestoreBusy] = useState(!!resumeRestoreId);
   const [trashMove, setTrashMove] = useState<
     "idle" | "moving" | "success" | "failed" | "pending" | "unknown"
   >(resumeId ? "unknown" : "idle");
   const importRequest = useRef(0);
   const readEpoch = useRef(0);
+  const listRequest = useRef<AbortController | null>(null);
   const trashMoveRequest = useRef(0);
+  const restoreLifecycle = useRef(0);
+  const restorePending = useRef(!!resumeRestoreId);
+  const restoreTarget = useRef<{
+    id: string;
+    lifecycle: number;
+    read: number;
+    generation: number;
+    owner: string | null;
+    watching: boolean;
+    resume: boolean;
+    preserved: boolean;
+    saved: boolean;
+    readFailures: number;
+    failure?: unknown;
+    failureFromCheck: boolean;
+  } | null>(
+    resumeRestoreId
+      ? {
+          id: resumeRestoreId,
+          lifecycle: 0,
+          read: 0,
+          generation: session.generation,
+          owner: session.owner,
+          watching: false,
+          resume: false,
+          preserved: false,
+          saved: !!resumeRestoreId,
+          readFailures: 0,
+          failureFromCheck: false,
+        }
+      : null,
+  );
+  const skipHistorySearch = useRef(false);
   function moveTarget(id: History[number]["id"], request: number) {
     return {
       id,
@@ -163,6 +235,7 @@ export function BattleHistory({
   }
   const trashMoveTarget = useRef(resumeId ? moveTarget(resumeId, 0) : null);
   const resumeTrashMove = useRef<() => void>(() => {});
+  const resumeRestore = useRef<() => void>(() => {});
   const renderState = useRef({ session, visible, historyMode });
   renderState.current = { session, visible, historyMode };
   const currentImportState = importState ?? fallbackImportState;
@@ -191,18 +264,30 @@ export function BattleHistory({
     let request: AbortController | undefined;
     function search() {
       request?.abort();
+      if (listRequest.current === request) listRequest.current = null;
+      request = undefined;
+      const skipHistory =
+        historyMode === "history" &&
+        filter !== null &&
+        skipHistorySearch.current;
+      skipHistorySearch.current = false;
+      if (!visible || document.hidden) restoreLifecycle.current++;
       if (historyMode === "history") setTrashConfirmation(null);
       if (historyMode === "trash") setTrashRows(null);
-      else setRows(null);
+      else if (!skipHistory) setRows(null);
       if (!visible || document.hidden) return;
       resumeTrashMove.current();
+      resumeRestore.current();
+      if (skipHistory) return;
       if (historyMode === "history" && !filter) return;
       request = new AbortController();
+      listRequest.current = request;
       const { signal } = request;
       const generation = session.generation;
       const owner = session.owner;
       const publish = (result: History | "failed") => {
         if (
+          listRequest.current === request &&
           !signal.aborted &&
           renderState.current.session === session &&
           renderState.current.visible &&
@@ -228,6 +313,8 @@ export function BattleHistory({
     return () => {
       document.removeEventListener("visibilitychange", search);
       request?.abort();
+      if (listRequest.current === request) listRequest.current = null;
+      restoreLifecycle.current++;
     };
   }, [session, filter, visible, reloadHistory, historyMode]);
   const generation = session.generation;
@@ -250,6 +337,515 @@ export function BattleHistory({
       target.generation === session.generation &&
       target.owner === session.owner
     );
+  }
+  function currentRestore(target: NonNullable<typeof restoreTarget.current>) {
+    return (
+      restoreTarget.current === target &&
+      target.lifecycle === restoreLifecycle.current &&
+      target.read === readEpoch.current &&
+      renderState.current.session === session &&
+      renderState.current.visible &&
+      !document.hidden &&
+      renderState.current.historyMode === "trash" &&
+      target.generation === session.generation &&
+      target.owner === session.owner
+    );
+  }
+  function isRestoreConflict(error: unknown) {
+    return (
+      error instanceof Error &&
+      (error.name === "CollectionConflictError" ||
+        /conflict|revision changed|\b409\b/i.test(error.message))
+    );
+  }
+  function isRestoreExpired(error: unknown) {
+    return error instanceof Error && error.name === "CollectionExpiredError";
+  }
+  function replaceRestoredRow(
+    rows: History,
+    id: string,
+    payload: BattleDraft["payload"],
+  ): History {
+    return rows.map((row) => (String(row.id) === id ? payload : row));
+  }
+  function finishRestore(
+    target: NonNullable<typeof restoreTarget.current>,
+    status: Exclude<RestoreStatus, "idle" | "restoring" | "pending">,
+    live?: History,
+    trash?: History,
+  ) {
+    if (!currentRestore(target)) return false;
+    if (live || trash) {
+      listRequest.current?.abort();
+      listRequest.current = null;
+    }
+    if (live) setRows(live);
+    if (trash) setTrashRows(trash);
+    if (
+      pendingRestore?.current?.owner === target.owner &&
+      pendingRestore.current.generation === target.generation &&
+      String(pendingRestore.current.id) === target.id
+    )
+      pendingRestore.current = null;
+    restorePending.current = false;
+    restoreTarget.current = null;
+    setRestoreBusy(false);
+    if (status === "success") {
+      setFilter({});
+      skipHistorySearch.current = true;
+    }
+    setRestoreStatus(status);
+    if (status === "success") {
+      setHistoryMode("history");
+      setTrashMove((current) => (current === "success" ? "idle" : current));
+    }
+    return true;
+  }
+  function preserveRestore(
+    target: NonNullable<typeof restoreTarget.current>,
+    failure?: unknown,
+    failureFromCheck = false,
+  ) {
+    if (
+      restoreTarget.current !== target ||
+      target.read !== readEpoch.current ||
+      target.generation !== session.generation ||
+      target.owner !== session.owner ||
+      renderState.current.session !== session
+    )
+      return false;
+    target.failure = failure;
+    target.failureFromCheck = failureFromCheck;
+    target.preserved = true;
+    setRestoreBusy(true);
+    setRestoreStatus(
+      failure === undefined && target.saved ? "pending" : "restoring",
+    );
+    if (currentRestore(target)) startRestoreWatch(target);
+    else if (
+      renderState.current.visible &&
+      !document.hidden &&
+      renderState.current.historyMode === "trash"
+    ) {
+      const resumed = {
+        ...target,
+        lifecycle: restoreLifecycle.current,
+        watching: false,
+        resume: false,
+      };
+      restoreTarget.current = resumed;
+      startRestoreWatch(resumed);
+    }
+    return true;
+  }
+  function holdRestoreCheck(
+    target: NonNullable<typeof restoreTarget.current>,
+    failure: unknown,
+    failureFromCheck: boolean,
+  ) {
+    if (!currentRestore(target)) return false;
+    target.failure = failure;
+    target.failureFromCheck = failureFromCheck;
+    target.preserved = true;
+    setRestoreStatus("check-failed");
+    setRestoreBusy(false);
+    return true;
+  }
+  async function readRestoreLists(
+    target: NonNullable<typeof restoreTarget.current>,
+    failure?: unknown,
+    failureFromCheck = false,
+  ) {
+    let live: History;
+    let trash: History;
+    try {
+      [live, trash] = await Promise.all([
+        session.searchHistory({}),
+        session.listTrashHistory(),
+      ]);
+    } catch {
+      if (currentRestore(target)) {
+        if (failure && (failureFromCheck || isRestoreConflict(failure)))
+          return holdRestoreCheck(target, failure, true);
+        return finishRestore(target, failure ? "failed" : "unavailable");
+      }
+      return false;
+    }
+    if (!currentRestore(target)) return false;
+    const inLive = live.some((item) => String(item.id) === target.id);
+    const inTrash = trash.some((item) => String(item.id) === target.id);
+    if (!inLive && !inTrash && isRestoreExpired(failure)) {
+      return finishRestore(target, "expired", live, trash);
+    } else if (!inLive && !inTrash && failureFromCheck) {
+      return holdRestoreCheck(target, failure, true);
+    } else if (inLive && !inTrash) {
+      if (failure && failureFromCheck && !isRestoreConflict(failure))
+        return holdRestoreCheck(target, failure, failureFromCheck);
+      let restored: BattleDraft["payload"] | false;
+      try {
+        restored = await battleSession.reconcileRestoreConflict(
+          target.id,
+          "battle",
+        );
+      } catch (error) {
+        if (isRestoreExpired(error))
+          return finishRestore(target, "expired", live, trash);
+        return holdRestoreCheck(target, error, true);
+      }
+      if (!restored) {
+        const expired = isRestoreExpired(failure);
+        return finishRestore(
+          target,
+          expired ? "expired" : "failed",
+          expired ? live : undefined,
+          expired ? trash : undefined,
+        );
+      }
+      return finishRestore(
+        target,
+        "success",
+        replaceRestoredRow(live, target.id, restored),
+        trash,
+      );
+    } else if (failureFromCheck) {
+      return holdRestoreCheck(target, failure, true);
+    } else if (failure && !isRestoreConflict(failure)) {
+      return finishRestore(target, "failed");
+    } else if (!inLive && !inTrash) {
+      let latestLive: History;
+      let latestTrash: History | undefined;
+      try {
+        latestLive = await session.searchHistory({});
+        if (!currentRestore(target)) return false;
+        if (!latestLive.some((item) => String(item.id) === target.id)) {
+          latestTrash = await session.listTrashHistory();
+          if (!currentRestore(target)) return false;
+        }
+      } catch {
+        if (failure && (failureFromCheck || isRestoreConflict(failure)))
+          return holdRestoreCheck(target, failure, true);
+        return finishRestore(target, "unavailable");
+      }
+      if (latestLive.some((item) => String(item.id) === target.id)) {
+        let restored: BattleDraft["payload"] | false;
+        try {
+          restored = await battleSession.reconcileRestoreConflict(
+            target.id,
+            "battle",
+          );
+        } catch (error) {
+          if (isRestoreExpired(error))
+            return finishRestore(
+              target,
+              "expired",
+              latestLive,
+              latestTrash ?? trash,
+            );
+          return holdRestoreCheck(target, error, true);
+        }
+        if (!restored) {
+          const expired = isRestoreExpired(failure);
+          return finishRestore(
+            target,
+            expired ? "expired" : "failed",
+            expired ? latestLive : undefined,
+            expired ? (latestTrash ?? trash) : undefined,
+          );
+        }
+        return finishRestore(
+          target,
+          "success",
+          replaceRestoredRow(latestLive, target.id, restored),
+          trash,
+        );
+      }
+      if (latestTrash?.some((item) => String(item.id) === target.id))
+        return finishRestore(target, "conflict", latestLive, latestTrash);
+      return finishRestore(target, "expired", latestLive, latestTrash ?? trash);
+    } else {
+      return finishRestore(target, "conflict", live, trash);
+    }
+  }
+  function startRestoreWatch(
+    target: NonNullable<typeof restoreTarget.current>,
+  ) {
+    if (target.watching) {
+      target.resume = true;
+      return;
+    }
+    if (!currentRestore(target)) return;
+    target.watching = true;
+    void (async () => {
+      try {
+        while (currentRestore(target) && restorePending.current) {
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+          if (!currentRestore(target) || !restorePending.current) return;
+          let local: Awaited<
+            ReturnType<BattleHistorySession["listLocalCollection"]>
+          >;
+          try {
+            local = await battleSession.listLocalCollection("battle");
+          } catch {
+            target.readFailures++;
+            if (!currentRestore(target)) return;
+            if (target.readFailures >= 2) {
+              target.preserved = true;
+              setRestoreStatus("check-failed");
+              setRestoreBusy(false);
+              return;
+            }
+            continue;
+          }
+          if (!currentRestore(target)) return;
+          target.readFailures = 0;
+          const status = local.find(
+            (item) => item.resourceId === target.id,
+          )?.status;
+          if (status === "pending") continue;
+          let failure = target.failure;
+          let failureFromCheck = target.failureFromCheck;
+          if (["conflict", "blocked"].includes(status ?? "")) {
+            let reconciled: BattleDraft["payload"] | false = false;
+            try {
+              reconciled = await battleSession.reconcileRestoreConflict(
+                target.id,
+                "battle",
+              );
+            } catch (error) {
+              failure = error;
+              failureFromCheck = !isRestoreExpired(error);
+            }
+            if (!currentRestore(target)) return;
+            if (reconciled && isRestoreConflict(failure)) {
+              failure = undefined;
+              failureFromCheck = false;
+            } else if (status === "blocked" && !reconciled && !failure)
+              failure = new Error("restore blocked");
+          }
+          await readRestoreLists(target, failure, failureFromCheck);
+          return;
+        }
+      } finally {
+        target.watching = false;
+        if (target.resume && restoreTarget.current === target) {
+          target.resume = false;
+          startRestoreWatch(target);
+        }
+      }
+    })();
+  }
+  resumeRestore.current = () => {
+    const target = restoreTarget.current;
+    if (
+      !target ||
+      !(
+        restoreStatus === "pending" ||
+        (restoreStatus === "restoring" && target.preserved)
+      ) ||
+      target.generation !== session.generation ||
+      target.owner !== session.owner
+    )
+      return;
+    if (
+      target.lifecycle === restoreLifecycle.current &&
+      target.read === readEpoch.current
+    ) {
+      target.resume = true;
+      startRestoreWatch(target);
+      return;
+    }
+    const resumed = {
+      ...target,
+      lifecycle: restoreLifecycle.current,
+      read: readEpoch.current,
+      watching: false,
+      resume: false,
+    };
+    restoreTarget.current = resumed;
+    startRestoreWatch(resumed);
+  };
+  async function restoreHistory(battle: History[number]) {
+    if (restorePending.current) return;
+    const target = {
+      id: String(battle.id),
+      lifecycle: restoreLifecycle.current,
+      read: readEpoch.current,
+      generation: session.generation,
+      owner: session.owner,
+      watching: false,
+      resume: false,
+      preserved: false,
+      saved: false,
+      readFailures: 0,
+      failureFromCheck: false,
+    };
+    restoreTarget.current = target;
+    restorePending.current = true;
+    setRestoreBusy(true);
+    setRestoreStatus("restoring");
+    let waiting = false;
+    try {
+      let failure: unknown;
+      let failureFromCheck = false;
+      try {
+        await battleSession.restoreCollection(
+          target.id,
+          "battle",
+          battle.revision,
+        );
+        target.saved = true;
+        if (
+          pendingRestore &&
+          target.owner &&
+          session.generation === target.generation &&
+          session.owner === target.owner
+        )
+          pendingRestore.current = {
+            owner: target.owner,
+            generation: target.generation,
+            id: battle.id,
+          };
+      } catch (error) {
+        failure = error;
+      }
+      if (!currentRestore(target)) {
+        if (
+          (target.saved || failure !== undefined) &&
+          preserveRestore(target, failure, failureFromCheck)
+        )
+          waiting = true;
+        return;
+      }
+      let local: Awaited<
+        ReturnType<BattleHistorySession["listLocalCollection"]>
+      >;
+      try {
+        local = await battleSession.listLocalCollection("battle");
+      } catch (error) {
+        if (!currentRestore(target)) {
+          if (
+            (target.saved || failure !== undefined) &&
+            preserveRestore(target, failure, failureFromCheck)
+          )
+            waiting = true;
+          return;
+        }
+        if (!failure && target.saved) {
+          target.readFailures++;
+          if (preserveRestore(target)) waiting = true;
+          return;
+        }
+        const finished = await readRestoreLists(
+          target,
+          failure ?? error,
+          failureFromCheck,
+        );
+        if (
+          !finished &&
+          (target.saved || failure !== undefined) &&
+          preserveRestore(target, failure, failureFromCheck)
+        )
+          waiting = true;
+        return;
+      }
+      if (!currentRestore(target)) {
+        if (
+          (target.saved || failure !== undefined) &&
+          preserveRestore(target, failure, failureFromCheck)
+        )
+          waiting = true;
+        return;
+      }
+      target.readFailures = 0;
+      const status = local.find(
+        (item) => item.resourceId === target.id,
+      )?.status;
+      if (status === "pending" && !failure) {
+        setRestoreStatus("pending");
+        waiting = true;
+        startRestoreWatch(target);
+        return;
+      }
+      if (["conflict", "blocked"].includes(status ?? "")) {
+        let reconciled: BattleDraft["payload"] | false = false;
+        try {
+          reconciled = await battleSession.reconcileRestoreConflict(
+            target.id,
+            "battle",
+          );
+        } catch (error) {
+          failure = error;
+          failureFromCheck = !isRestoreExpired(error);
+        }
+        if (!currentRestore(target)) {
+          if (
+            (target.saved || failure !== undefined) &&
+            preserveRestore(target, failure, failureFromCheck)
+          )
+            waiting = true;
+          return;
+        }
+        if (reconciled && isRestoreConflict(failure)) {
+          failure = undefined;
+          failureFromCheck = false;
+        } else if (status === "blocked" && !reconciled && !failure)
+          failure = new Error("restore blocked");
+      }
+      const finished = await readRestoreLists(
+        target,
+        failure,
+        failureFromCheck,
+      );
+      if (
+        !finished &&
+        (target.saved || failure !== undefined) &&
+        preserveRestore(target, failure, failureFromCheck)
+      )
+        waiting = true;
+    } finally {
+      if (!waiting && restoreTarget.current === target && !target.preserved) {
+        restorePending.current = false;
+        restoreTarget.current = null;
+        setRestoreBusy(false);
+        if (!currentRestore(target)) setRestoreStatus("idle");
+      }
+    }
+  }
+  function retryRestoreCheck() {
+    const target = restoreTarget.current;
+    if (
+      !target ||
+      target.generation !== session.generation ||
+      target.owner !== session.owner ||
+      renderState.current.session !== session
+    )
+      return;
+    target.readFailures = 0;
+    target.preserved = true;
+    restorePending.current = true;
+    setRestoreBusy(true);
+    setRestoreStatus(
+      target.failure === undefined && !target.failureFromCheck && target.saved
+        ? "pending"
+        : "restoring",
+    );
+    if (target.failureFromCheck) {
+      target.failure = undefined;
+      target.failureFromCheck = false;
+    }
+    if (renderState.current.historyMode !== "trash") {
+      setHistoryMode("trash");
+      return;
+    }
+    const resumed = {
+      ...target,
+      lifecycle: restoreLifecycle.current,
+      read: readEpoch.current,
+      watching: false,
+      resume: false,
+    };
+    restoreTarget.current = resumed;
+    startRestoreWatch(resumed);
   }
   function finishTrashMove(
     target: NonNullable<typeof trashMoveTarget.current>,
@@ -543,6 +1139,37 @@ export function BattleHistory({
     typeof importPreview === "object" && importPreview !== null
       ? importPreview
       : null;
+  const restoreNotice =
+    restoreStatus === "restoring" ? (
+      <output>対戦履歴を元に戻しています。</output>
+    ) : restoreStatus === "pending" ? (
+      <output>
+        復元の送信待ちです。接続回復後に自動で再送するため、再操作は不要です。
+      </output>
+    ) : restoreStatus === "success" ? (
+      <output>対戦履歴を元に戻しました。</output>
+    ) : restoreStatus === "expired" ? (
+      <p role="alert">
+        復元期限切れのため、この対戦履歴は元に戻せませんでした。
+      </p>
+    ) : restoreStatus === "conflict" ? (
+      <output>競合したため、上書きせず最新の一覧を再取得しました。</output>
+    ) : restoreStatus === "failed" ? (
+      <p role="alert">
+        対戦履歴を復元できませんでした。元の一覧を保持しています。再試行してください。
+      </p>
+    ) : restoreStatus === "unavailable" ? (
+      <p role="alert">
+        復元後の一覧を取得できませんでした。元の一覧を保持しています。再試行してください。
+      </p>
+    ) : restoreStatus === "check-failed" ? (
+      <>
+        <p role="alert">復元状態を確認できませんでした。</p>
+        <button type="button" onClick={retryRestoreCheck}>
+          状態を再確認
+        </button>
+      </>
+    ) : null;
 
   if (historyMode === "trash")
     return (
@@ -550,7 +1177,10 @@ export function BattleHistory({
         <h3>ゴミ箱にある対戦履歴</h3>
         <button
           type="button"
+          disabled={restoreBusy}
           onClick={() => {
+            if (restoreBusy) return;
+            if (restoreStatus !== "check-failed") setRestoreStatus("idle");
             setTrashMove((current) =>
               current === "success" ? "idle" : current,
             );
@@ -562,6 +1192,7 @@ export function BattleHistory({
         {trashMove === "success" && (
           <output>対戦履歴をゴミ箱へ移動しました。</output>
         )}
+        {restoreNotice}
         {trashRows === null ? (
           <output>ゴミ箱の対戦履歴を取得中です。</output>
         ) : trashRows === "failed" ? (
@@ -573,7 +1204,16 @@ export function BattleHistory({
         ) : (
           <ol>
             {trashRows.map((battle) => (
-              <li key={String(battle.id)}>{battleDetails(battle)}</li>
+              <li key={String(battle.id)}>
+                {battleDetails(battle)}
+                <button
+                  type="button"
+                  disabled={restoreBusy || restoreStatus === "check-failed"}
+                  onClick={() => void restoreHistory(battle)}
+                >
+                  元に戻す
+                </button>
+              </li>
             ))}
           </ol>
         )}
@@ -584,9 +1224,10 @@ export function BattleHistory({
     <>
       <button
         type="button"
-        disabled={trashMove === "moving"}
+        disabled={trashMove === "moving" || restoreBusy}
         onClick={() => {
           setTrashConfirmation(null);
+          if (restoreStatus !== "check-failed") setRestoreStatus("idle");
           if (!["pending", "unknown"].includes(trashMove)) setTrashMove("idle");
           setTrashRows(null);
           setHistoryMode("trash");
@@ -594,6 +1235,7 @@ export function BattleHistory({
       >
         ゴミ箱の履歴を表示
       </button>
+      {restoreNotice}
       {trashMove === "failed" && (
         <p role="alert">
           ゴミ箱への移動を確認できませんでした。対戦履歴とゴミ箱を再確認してください。

@@ -39,6 +39,18 @@ function unknownHistoryImportResult(message, cause) {
   return error;
 }
 
+function collectionRevisionConflict() {
+  const error = new Error("resource revision changed");
+  error.name = "CollectionConflictError";
+  return error;
+}
+
+function collectionExpired() {
+  const error = new Error("collection expired");
+  error.name = "CollectionExpiredError";
+  return error;
+}
+
 // Include the UUID lease that offline edits acquire before transmission.
 function checkedMutation(mutation) {
   let wire = mutation;
@@ -1282,19 +1294,105 @@ export class SyncSession {
       this.draftLeases.delete(draft);
     });
   }
-  async restoreCollection(resourceId, kind) {
+  async restoreCollection(resourceId, kind, expectedRevision) {
     uuidSchema.parse(resourceId);
     if (!["individual", "box", "party", "battle"].includes(kind))
       throw new TypeError("invalid kind");
+    if (
+      expectedRevision !== undefined &&
+      (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0)
+    )
+      throw new TypeError("invalid revision");
     return this.#withEdit(async () => {
       if (!this.store || !this.owner) throw new Error("session unavailable");
       const generation = this.generation;
-      const rows = await this.store.collectionEntries(kind);
+      const owner = this.owner;
+      const store = this.store;
+      const rows = await store.collectionEntries(kind);
       if (generation !== this.generation) throw new Error("session changed");
-      const saved = rows.find(
+      let saved = rows.find(
         (row) => row.resourceId === resourceId && row.status === "trashed",
       );
-      if (!saved) throw new Error("local trash required");
+      // A local tombstone may predate the revision shown in the history list.
+      // Verify the displayed revision through the state API before writing it.
+      if (
+        saved &&
+        expectedRevision !== undefined &&
+        saved.payload.revision !== expectedRevision
+      ) {
+        const state = await this.#currentCollectionState(
+          resourceId,
+          kind,
+          generation,
+          owner,
+          store,
+        );
+        if (!state.deleted) return;
+        if (state.revision !== expectedRevision)
+          throw collectionRevisionConflict();
+        saved = { payload: state.payload };
+      }
+      if (!saved) {
+        const entries = await store.entries();
+        if (generation !== this.generation) throw new Error("session changed");
+        const pending = entries.find((row) => row.resourceId === resourceId);
+        if (pending) {
+          if (pending.operation !== "restore" || pending.payload?.kind !== kind)
+            throw new Error("local resource has unsynced request");
+          if (pending.status === "pending") return;
+          if (!["conflict", "blocked"].includes(pending.status))
+            throw new Error("local resource has unsynced request");
+        }
+        const state = await this.#currentCollectionState(
+          resourceId,
+          kind,
+          generation,
+          owner,
+          store,
+        );
+        if (pending) {
+          if (!state.deleted) {
+            await this.#adoptRestoreConflict(
+              pending,
+              state,
+              generation,
+              owner,
+              store,
+            );
+            return;
+          }
+          if (
+            expectedRevision !== undefined &&
+            state.revision !== expectedRevision
+          )
+            throw collectionRevisionConflict();
+          const previousToken =
+            this.conflictLeases.get(pending.mutationId) ?? pending.leaseToken;
+          await store.adoptConflict(
+            pending,
+            {
+              resourceId: state.resourceId,
+              revision: state.revision,
+              payload: state.payload,
+            },
+            state.deleted,
+            null,
+          );
+          if (generation !== this.generation)
+            throw new Error("session changed");
+          this.conflictLeases.delete(pending.mutationId);
+          if (state.deleted)
+            this.lifecycleLeases.set(resourceId, previousToken);
+        }
+        if (!state.deleted) return;
+        if (
+          !pending &&
+          expectedRevision !== undefined &&
+          state.revision !== expectedRevision
+        )
+          throw collectionRevisionConflict();
+        saved = { payload: state.payload };
+      }
       const draft = snapshot({
         resourceId,
         revision: saved.payload.revision,
@@ -1302,6 +1400,169 @@ export class SyncSession {
       });
       await this.#collectionLifecycle(draft, "restore");
     });
+  }
+  async reconcileRestoreConflict(resourceId, kind) {
+    uuidSchema.parse(resourceId);
+    if (!["individual", "box", "party", "battle"].includes(kind))
+      throw new TypeError("invalid kind");
+    return this.#withEdit(
+      async () => {
+        if (!this.store || !this.owner) throw new Error("session unavailable");
+        const generation = this.generation;
+        const owner = this.owner;
+        const store = this.store;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const entries = await store.entries();
+          if (generation !== this.generation)
+            throw new Error("session changed");
+          const pending = entries.find((row) => row.resourceId === resourceId);
+          if (
+            pending &&
+            (pending.operation !== "restore" ||
+              pending.payload?.kind !== kind ||
+              !["conflict", "blocked"].includes(pending.status))
+          )
+            return false;
+          const local = pending
+            ? null
+            : (await store.collectionEntries(kind)).find(
+                (row) => row.resourceId === resourceId,
+              );
+          if (generation !== this.generation)
+            throw new Error("session changed");
+          if (!pending && !local) {
+            const state = await this.#currentCollectionState(
+              resourceId,
+              kind,
+              generation,
+              owner,
+              store,
+            );
+            return state.deleted ? false : snapshot(state.payload);
+          }
+          if (!pending && !["synced", "trashed"].includes(local.status))
+            return false;
+          const state = await this.#currentCollectionState(
+            resourceId,
+            kind,
+            generation,
+            owner,
+            store,
+          );
+          if (!state.deleted) {
+            if (pending)
+              await this.#adoptRestoreConflict(
+                pending,
+                state,
+                generation,
+                owner,
+                store,
+              );
+            else {
+              const reconciled = await store.reconcileRestoredCollection(
+                state,
+                entries,
+                local,
+              );
+              if (reconciled === false) continue;
+              if (generation !== this.generation)
+                throw new Error("session changed");
+            }
+            await this.publish();
+            return snapshot(state.payload);
+          }
+          if (pending?.status === "conflict" && pending.httpStatus === 410) {
+            await this.#adoptRestoreConflict(
+              pending,
+              state,
+              generation,
+              owner,
+              store,
+            );
+            await this.publish();
+            throw collectionExpired();
+          }
+          return false;
+        }
+        throw new Error("restore reconciliation failed");
+      },
+      false,
+      true,
+    );
+  }
+  async #adoptRestoreConflict(pending, state, generation, owner, store) {
+    const previousToken =
+      this.conflictLeases.get(pending.mutationId) ?? pending.leaseToken;
+    await store.adoptConflict(
+      pending,
+      {
+        resourceId: state.resourceId,
+        revision: state.revision,
+        payload: state.payload,
+      },
+      state.deleted,
+      null,
+    );
+    if (
+      generation !== this.generation ||
+      owner !== this.owner ||
+      store !== this.store
+    )
+      throw new Error("session changed");
+    this.conflictLeases.delete(pending.mutationId);
+    if (state.deleted)
+      this.lifecycleLeases.set(pending.resourceId, previousToken);
+  }
+  async #currentCollectionState(resourceId, kind, generation, owner, store) {
+    const response = await this.request(`/api/resources/${resourceId}/state`, {
+      credentials: "same-origin",
+      cache: "no-store",
+      signal: this.abort.signal,
+    });
+    if (
+      generation !== this.generation ||
+      owner !== this.owner ||
+      store !== this.store
+    )
+      throw new Error("session changed");
+    if ([401, 403].includes(response.status)) {
+      this.hide();
+      throw new Error("session unavailable");
+    }
+    if (!response.ok)
+      throw response.status === 410
+        ? collectionExpired()
+        : new Error("collection unavailable");
+    const value = await response.json().catch(() => null);
+    if (
+      generation !== this.generation ||
+      owner !== this.owner ||
+      store !== this.store
+    )
+      throw new Error("session changed");
+    if (
+      !value ||
+      typeof value !== "object" ||
+      Array.isArray(value) ||
+      typeof value.deleted !== "boolean" ||
+      !Number.isSafeInteger(value.revision) ||
+      value.revision < 0
+    )
+      throw new Error("invalid resource state");
+    const payload = collectionResourceSchema.parse(value.payload);
+    if (
+      value.resourceId !== resourceId ||
+      payload.id !== resourceId ||
+      payload.kind !== kind ||
+      payload.revision !== value.revision
+    )
+      throw new Error("invalid resource state");
+    return {
+      resourceId,
+      revision: value.revision,
+      payload,
+      deleted: value.deleted,
+    };
   }
   async #collectionLifecycle(draft, operation) {
     if (!this.store || !this.owner) throw new Error("session unavailable");
@@ -1326,7 +1587,12 @@ export class SyncSession {
     );
     if (generation !== this.generation) throw new Error("session changed");
     if ([401, 403].includes(response.status)) this.hide();
-    if (!response.ok) throw new Error("lease unavailable");
+    if (!response.ok)
+      throw response.status === 410
+        ? collectionExpired()
+        : operation === "restore" && response.status === 409
+          ? collectionRevisionConflict()
+          : new Error("lease unavailable");
     const lease = await response.json();
     if (generation !== this.generation) throw new Error("session changed");
     const leaseToken = uuidSchema.parse(lease.token);
@@ -1358,9 +1624,10 @@ export class SyncSession {
     const generation = this.generation;
     this.editing = true;
     this.publicationGeneration++;
+    let result;
     try {
       this.onUnsafe();
-      await operation();
+      result = await operation();
     } finally {
       this.editing = false;
     }
@@ -1368,6 +1635,7 @@ export class SyncSession {
       if (local) void this.tick();
       else await this.tick();
     }
+    return result;
   }
   async #saveDraft(draft, input, schema = buildSchema) {
     if (!this.store || this.busy || !this.drafts.has(draft))
