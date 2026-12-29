@@ -11,6 +11,17 @@ import { HistoryAnalysis } from "./HistoryAnalysis";
 import { HistoryCalculation } from "./HistoryCalculation";
 
 type History = Awaited<ReturnType<SyncSession["searchHistory"]>>;
+type BattleDraft = Awaited<ReturnType<SyncSession["loadBattle"]>>;
+type BattleHistorySession = {
+  trashCollection(draft: BattleDraft): Promise<void>;
+  listLocalCollection(kind: "battle"): Promise<
+    {
+      resourceId: string;
+      status: "synced" | "trashed" | "pending" | "conflict" | "blocked";
+      payload: BattleDraft["payload"];
+    }[]
+  >;
+};
 export type HistoryImportPreview =
   | { count: number; rawText: string }
   | "failed"
@@ -98,6 +109,8 @@ export function BattleHistory({
     owner: string | null,
   ) => void;
 }) {
+  const battleSession = session as unknown as SyncSession &
+    BattleHistorySession;
   const [filter, setFilter] = useState<HistoryFilter | null>({});
   const [rows, setRows] = useState<History | "failed" | null>(null);
   const [comparison, setComparison] = useState<History[number] | null>(null);
@@ -105,8 +118,32 @@ export function BattleHistory({
     useState<HistoryImportState>(emptyHistoryImportState);
   const [retryConfirmed, setRetryConfirmed] = useState(false);
   const [reloadHistory, setReloadHistory] = useState(0);
+  const [historyMode, setHistoryMode] = useState<"history" | "trash">(
+    "history",
+  );
+  const [trashRows, setTrashRows] = useState<History | "failed" | null>(null);
+  const [trashConfirmation, setTrashConfirmation] = useState<
+    History[number] | null
+  >(null);
+  const [trashMove, setTrashMove] = useState<
+    "idle" | "moving" | "success" | "failed" | "pending" | "unknown"
+  >("idle");
   const importRequest = useRef(0);
   const readEpoch = useRef(0);
+  const trashMoveRequest = useRef(0);
+  const trashMoveTarget = useRef<{
+    battle: History[number];
+    request: number;
+    generation: number;
+    owner: string | null;
+    read: number;
+    checking: Promise<boolean> | null;
+    watching: boolean;
+    finished: boolean;
+  } | null>(null);
+  const resumeTrashMove = useRef<() => void>(() => {});
+  const renderState = useRef({ session, visible, historyMode });
+  renderState.current = { session, visible, historyMode };
   const currentImportState = importState ?? fallbackImportState;
   const importPending = useRef(currentImportState.importing);
   const previousImporting = useRef(currentImportState.importing);
@@ -124,18 +161,37 @@ export function BattleHistory({
     let request: AbortController | undefined;
     function search() {
       request?.abort();
-      setRows(null);
-      if (!visible || document.hidden || !filter) return;
+      if (historyMode === "history") setTrashConfirmation(null);
+      if (historyMode === "trash") setTrashRows(null);
+      else setRows(null);
+      if (!visible || document.hidden) return;
+      resumeTrashMove.current();
+      if (historyMode === "history" && !filter) return;
       request = new AbortController();
       const { signal } = request;
       const generation = session.generation;
+      const owner = session.owner;
       const publish = (result: History | "failed") => {
-        if (!signal.aborted && generation === session.generation)
-          setRows(result);
+        if (
+          !signal.aborted &&
+          renderState.current.session === session &&
+          renderState.current.visible &&
+          renderState.current.historyMode === historyMode &&
+          generation === session.generation &&
+          owner === session.owner
+        )
+          if (historyMode === "trash") setTrashRows(result);
+          else setRows(result);
       };
-      void session
-        .searchHistory(filter, signal)
-        .then(publish, () => publish("failed"));
+      if (historyMode === "trash") {
+        void session
+          .listTrashHistory(signal)
+          .then(publish, () => publish("failed"));
+      } else if (filter) {
+        void session
+          .searchHistory(filter, signal)
+          .then(publish, () => publish("failed"));
+      }
     }
     document.addEventListener("visibilitychange", search);
     search();
@@ -143,7 +199,7 @@ export function BattleHistory({
       document.removeEventListener("visibilitychange", search);
       request?.abort();
     };
-  }, [session, filter, visible, reloadHistory]);
+  }, [session, filter, visible, reloadHistory, historyMode]);
   const generation = session.generation;
   const owner = session.owner;
   function publishImportState(next: HistoryImportState) {
@@ -154,6 +210,197 @@ export function BattleHistory({
   const onAuthenticationLost = useCallback(() => {
     if (session.generation === generation) session.hide();
   }, [session, generation]);
+  function currentTrashMove(
+    target: NonNullable<typeof trashMoveTarget.current>,
+  ) {
+    return (
+      target.request === trashMoveRequest.current &&
+      target.read === readEpoch.current &&
+      renderState.current.session === session &&
+      target.generation === session.generation &&
+      target.owner === session.owner
+    );
+  }
+  function finishTrashMove(
+    target: NonNullable<typeof trashMoveTarget.current>,
+    outcome: "success" | "failed" | "pending" | "unknown",
+  ) {
+    if (!currentTrashMove(target) || target.finished) return false;
+    if (outcome === "success") {
+      setRows((current) =>
+        current && current !== "failed"
+          ? current.filter((item) => item.id !== target.battle.id)
+          : current,
+      );
+      setComparison((current) =>
+        current?.id === target.battle.id ? null : current,
+      );
+      if (renderState.current.historyMode !== "trash") {
+        setTrashRows(null);
+        setHistoryMode("trash");
+      } else setReloadHistory((value) => value + 1);
+    }
+    target.finished = outcome === "success" || outcome === "failed";
+    setTrashMove(outcome);
+    return true;
+  }
+  async function reconcileTrashMove(
+    target: NonNullable<typeof trashMoveTarget.current>,
+  ) {
+    if (!currentTrashMove(target) || target.finished) return false;
+    try {
+      const [live, trash] = await Promise.all([
+        session.searchHistory({}),
+        session.listTrashHistory(),
+      ]);
+      if (!currentTrashMove(target) || target.finished) return false;
+      const inLive = live.some((item) => item.id === target.battle.id);
+      const inTrash = trash.some((item) => item.id === target.battle.id);
+      if (inTrash && !inLive) {
+        finishTrashMove(target, "success");
+        return false;
+      }
+      if (inLive && !inTrash) {
+        finishTrashMove(target, "failed");
+        return false;
+      }
+      finishTrashMove(target, "unknown");
+      return false;
+    } catch {
+      finishTrashMove(target, "unknown");
+      return false;
+    }
+  }
+  async function verifyTrashMove(
+    target: NonNullable<typeof trashMoveTarget.current>,
+    reconcileConflict = false,
+  ) {
+    if (target.checking) return target.checking;
+    const checking = (async () => {
+      if (!currentTrashMove(target) || target.finished) return false;
+      let local: Awaited<
+        ReturnType<BattleHistorySession["listLocalCollection"]>
+      >;
+      try {
+        local = await battleSession.listLocalCollection("battle");
+      } catch {
+        finishTrashMove(target, "unknown");
+        return true;
+      }
+      if (!currentTrashMove(target) || target.finished) return false;
+      const status = local.find(
+        (item) => item.resourceId === String(target.battle.id),
+      )?.status;
+      if (status === "pending") {
+        finishTrashMove(target, "pending");
+        return true;
+      }
+      if (status === "trashed") {
+        finishTrashMove(target, "success");
+        return false;
+      }
+      if (
+        ["conflict", "blocked"].includes(status ?? "") &&
+        !reconcileConflict
+      ) {
+        finishTrashMove(target, "failed");
+        return false;
+      }
+      return reconcileTrashMove(target);
+    })();
+    target.checking = checking;
+    void checking.finally(() => {
+      if (target.checking === checking) target.checking = null;
+    });
+    return checking;
+  }
+  function startTrashMoveWatch(
+    target: NonNullable<typeof trashMoveTarget.current>,
+  ) {
+    if (
+      target.watching ||
+      target.finished ||
+      !renderState.current.visible ||
+      document.hidden
+    )
+      return;
+    target.watching = true;
+    void (async () => {
+      try {
+        while (currentTrashMove(target) && !target.finished) {
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+          if (
+            !currentTrashMove(target) ||
+            target.finished ||
+            !renderState.current.visible ||
+            document.hidden
+          )
+            return;
+          if (!(await verifyTrashMove(target, true))) return;
+        }
+      } finally {
+        target.watching = false;
+      }
+    })();
+  }
+  resumeTrashMove.current = () => {
+    const target = trashMoveTarget.current;
+    if (
+      !target ||
+      !["pending", "unknown"].includes(trashMove) ||
+      !currentTrashMove(target)
+    )
+      return;
+    void verifyTrashMove(target, true).then((unresolved) => {
+      if (unresolved) startTrashMoveWatch(target);
+    });
+  };
+  async function moveToTrash(battle: History[number]) {
+    if (!["idle", "failed"].includes(trashMove)) return;
+    const request = ++trashMoveRequest.current;
+    const generation = session.generation;
+    const owner = session.owner;
+    const read = readEpoch.current;
+    const target = {
+      battle,
+      request,
+      generation,
+      owner,
+      read,
+      checking: null,
+      watching: false,
+      finished: false,
+    };
+    trashMoveTarget.current = target;
+    setTrashConfirmation(null);
+    setTrashMove("moving");
+    try {
+      let draft: BattleDraft;
+      try {
+        draft = await session.loadBattle(String(battle.id));
+      } catch {
+        finishTrashMove(target, "failed");
+        return;
+      }
+      if (!currentTrashMove(target)) return;
+      if (!renderState.current.visible || document.hidden) {
+        setTrashMove("idle");
+        return;
+      }
+      try {
+        await battleSession.trashCollection(draft);
+      } catch {
+        finishTrashMove(target, "failed");
+        return;
+      }
+      if (!currentTrashMove(target)) return;
+      if (await verifyTrashMove(target)) startTrashMoveWatch(target);
+    } finally {
+      if (request === trashMoveRequest.current) {
+        setTrashMove((current) => (current === "moving" ? "idle" : current));
+      }
+    }
+  }
   async function previewHistoryJson(file: File | undefined) {
     if (importPending.current || currentImportState.failure === "unknown")
       return;
@@ -262,8 +509,100 @@ export function BattleHistory({
       ? importPreview
       : null;
 
+  if (historyMode === "trash")
+    return (
+      <section aria-label="ゴミ箱にある対戦履歴">
+        <h3>ゴミ箱にある対戦履歴</h3>
+        <button
+          type="button"
+          onClick={() => {
+            setTrashMove((current) =>
+              current === "success" ? "idle" : current,
+            );
+            setHistoryMode("history");
+          }}
+        >
+          履歴一覧へ戻る
+        </button>
+        {trashMove === "success" && (
+          <output>対戦履歴をゴミ箱へ移動しました。</output>
+        )}
+        {trashRows === null ? (
+          <output>ゴミ箱の対戦履歴を取得中です。</output>
+        ) : trashRows === "failed" ? (
+          <p role="alert">
+            ゴミ箱の対戦履歴を取得できません。画面を開き直してください。
+          </p>
+        ) : !trashRows.length ? (
+          <p>ゴミ箱に対戦履歴はありません。</p>
+        ) : (
+          <ol>
+            {trashRows.map((battle) => (
+              <li key={String(battle.id)}>{battleDetails(battle)}</li>
+            ))}
+          </ol>
+        )}
+      </section>
+    );
+
   return (
     <>
+      <button
+        type="button"
+        disabled={["moving", "pending"].includes(trashMove)}
+        onClick={() => {
+          setTrashConfirmation(null);
+          if (!["pending", "unknown"].includes(trashMove)) setTrashMove("idle");
+          setTrashRows(null);
+          setHistoryMode("trash");
+        }}
+      >
+        ゴミ箱の履歴を表示
+      </button>
+      {trashMove === "failed" && (
+        <p role="alert">
+          ゴミ箱へ移動できませんでした。対戦履歴は残しています。接続・権限・競合を確認してください。
+        </p>
+      )}
+      {trashMove === "pending" && (
+        <output>
+          ゴミ箱への移動結果を確認しています。接続回復後に自動で再送するため、再操作は不要です。
+        </output>
+      )}
+      {trashMove === "unknown" && (
+        <output>
+          ゴミ箱への移動結果を確認できません。通常履歴とゴミ箱の一覧で状態を確認してください。
+        </output>
+      )}
+      {trashConfirmation && (
+        <section aria-label="履歴のゴミ箱への移動確認">
+          <p>この対戦履歴をゴミ箱へ移動しますか？</p>
+          <p>
+            {trashConfirmation.startedAt}・
+            {trashConfirmation.result
+              ? outcomes[trashConfirmation.result.outcome]
+              : "勝敗不明"}
+          </p>
+          <p>
+            自分：{team(trashConfirmation.own)} / 相手：
+            {team(trashConfirmation.opponent)}
+          </p>
+          <button
+            type="button"
+            disabled={trashMove === "moving"}
+            onClick={() => void moveToTrash(trashConfirmation)}
+          >
+            移動する
+          </button>
+          <button
+            type="button"
+            disabled={trashMove === "moving"}
+            onClick={() => setTrashConfirmation(null)}
+          >
+            取消
+          </button>
+        </section>
+      )}
       <form
         autoComplete="off"
         onSubmit={(event) => {
@@ -273,6 +612,7 @@ export function BattleHistory({
           );
           setRows(null);
           setComparison(null);
+          setTrashConfirmation(null);
           setFilter(validPeriod(criteria) ? criteria : null);
         }}
       >
@@ -282,12 +622,15 @@ export function BattleHistory({
         {Object.entries(fields).map(([name, label]) => (
           <label key={name}>
             {label}
-            <input name={name} />
+            <input
+              defaultValue={filter?.[name as keyof HistoryFilter] ?? ""}
+              name={name}
+            />
           </label>
         ))}
         <label>
           勝敗
-          <select name="outcome">
+          <select defaultValue={filter?.outcome ?? ""} name="outcome">
             <option value="">すべて</option>
             {Object.entries(outcomes).map(([value, label]) => (
               <option key={value} value={value}>
@@ -300,7 +643,16 @@ export function BattleHistory({
       </form>
       {filter ? (
         <>
-          {results(rows, setComparison, onAuthenticationLost)}
+          {results(
+            rows,
+            setComparison,
+            onAuthenticationLost,
+            (battle) => {
+              setTrashMove("idle");
+              setTrashConfirmation(battle);
+            },
+            ["moving", "pending", "unknown"].includes(trashMove),
+          )}
           {rows !== null && rows !== "failed" && (
             <>
               <button
@@ -436,6 +788,8 @@ function results(
   rows: History | "failed" | null,
   setComparison: (battle: History[number] | null) => void,
   onAuthenticationLost: () => void,
+  onTrash: (battle: History[number]) => void,
+  moving: boolean,
 ) {
   if (rows === null) return <output>対戦履歴を取得中です。</output>;
   if (rows === "failed")
@@ -455,27 +809,18 @@ function results(
   const list = (
     <ol>
       {rows.map((battle) => {
-        const { id, startedAt, partyId, versions, own, opponent, result } =
-          battle;
         return (
-          <li key={String(id)}>
-            <details>
-              <summary>
-                {startedAt} ・ {result && outcomes[result.outcome]}
-              </summary>
-              <p>
-                終了：{result?.finishedAt}（{result?.reason}）
-              </p>
-              <p>
-                ルール：{versions.rulesetId} / 構築：{String(partyId)}
-              </p>
-              <p>自分：{team(own)}</p>
-              <p>相手：{team(opponent)}</p>
-              <p>タグ：{result?.tags.join("、")}</p>
-              <p>メモ：{result?.memo}</p>
-            </details>
+          <li key={String(battle.id)}>
+            {battleDetails(battle)}
             <button type="button" onClick={() => setComparison(battle)}>
               当時版と最新版を比較
+            </button>
+            <button
+              type="button"
+              disabled={moving}
+              onClick={() => onTrash(battle)}
+            >
+              ゴミ箱へ移動
             </button>
           </li>
         );
@@ -490,5 +835,26 @@ function results(
       />
       {list}
     </>
+  );
+}
+
+function battleDetails(battle: History[number]) {
+  const { startedAt, partyId, versions, own, opponent, result } = battle;
+  return (
+    <details>
+      <summary>
+        {startedAt} ・ {result && outcomes[result.outcome]}
+      </summary>
+      <p>
+        終了：{result?.finishedAt}（{result?.reason}）
+      </p>
+      <p>
+        ルール：{versions.rulesetId} / 構築：{String(partyId)}
+      </p>
+      <p>自分：{team(own)}</p>
+      <p>相手：{team(opponent)}</p>
+      <p>タグ：{result?.tags.join("、")}</p>
+      <p>メモ：{result?.memo}</p>
+    </details>
   );
 }

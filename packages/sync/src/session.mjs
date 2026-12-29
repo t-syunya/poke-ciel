@@ -897,8 +897,23 @@ export class SyncSession {
     return snapshot(items);
   }
   async searchHistory(filter = {}, signal) {
-    const generation = this.generation;
     const criteria = { ...filter };
+    return snapshot(
+      searchHistory(
+        await this.#listBattleHistory("/api/resources", signal),
+        criteria,
+      ),
+    );
+  }
+  async listTrashHistory(signal) {
+    return snapshot(
+      searchHistory(
+        await this.#listBattleHistory("/api/resources/trash", signal),
+      ),
+    );
+  }
+  async #listBattleHistory(endpoint, signal) {
+    const generation = this.generation;
     const battles = new Map();
     const cursors = new Set();
     let cursor = null;
@@ -910,6 +925,8 @@ export class SyncSession {
         cursor,
         signal,
         !restarted,
+        undefined,
+        endpoint,
       );
       signal?.throwIfAborted();
       if (generation !== this.generation) throw new Error("session changed");
@@ -927,7 +944,7 @@ export class SyncSession {
       if (cursors.has(cursor)) throw new TypeError("repeated history cursor");
       cursors.add(cursor);
     } while (cursor !== null);
-    return snapshot(searchHistory([...battles.values()], criteria));
+    return [...battles.values()];
   }
   async importHistory(text) {
     const parsed = parseHistoryJson(text);
@@ -1009,7 +1026,14 @@ export class SyncSession {
   async listCollection(kind, cursor = null, signal, onRestart) {
     return this.#listCollection(kind, cursor, signal, true, onRestart);
   }
-  async #listCollection(kind, cursor, signal, allowRestart, onRestart) {
+  async #listCollection(
+    kind,
+    cursor,
+    signal,
+    allowRestart,
+    onRestart,
+    endpoint = "/api/resources",
+  ) {
     if (!["individual", "box", "party", "battle"].includes(kind))
       throw new TypeError("invalid kind");
     if (
@@ -1022,7 +1046,7 @@ export class SyncSession {
     const fetchPage = (pageCursor) => {
       const query = new URLSearchParams({ kind });
       if (pageCursor !== null) query.set("cursor", pageCursor);
-      return this.request(`/api/resources?${query}`, {
+      return this.request(`${endpoint}?${query}`, {
         headers: { "X-Expected-Owner": this.owner },
         credentials: "same-origin",
         cache: "no-store",
