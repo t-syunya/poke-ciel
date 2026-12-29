@@ -13,6 +13,7 @@ import {
   type BattleResult,
   type BattleState,
   battleSchema,
+  checkBattleStart,
   finishBattle,
   revealBattleInfo,
   setLatestState,
@@ -35,6 +36,7 @@ import {
   showdownIdSchema,
   type TemporaryEnvelope,
 } from "../../../packages/domain/src/index";
+import { checkTeam } from "../../../packages/master/src/catalog.mjs";
 import type {
   ConflictComparison,
   SyncSession,
@@ -72,6 +74,7 @@ import {
   statusLabels,
   terrainLabel,
   terrainLabels,
+  validationReasonsLabel,
   weatherLabel,
   weatherLabels,
 } from "./freeCalculationPresentation";
@@ -698,7 +701,10 @@ export function BattleEditorView({
   const workspaceId = useId();
   const [selectionCalculationsOpen, setSelectionCalculationsOpen] =
     useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<{
+    message: string;
+    catalogMissing?: boolean;
+  } | null>(null);
   const [outcome, setOutcome] = useState<BattleResult["outcome"]>("unknown");
   const [reason, setReason] = useState("");
   const [memo, setMemo] = useState("");
@@ -714,6 +720,10 @@ export function BattleEditorView({
     followActual: { own: true, opponent: true },
   });
   const appliedReopenVersion = useRef(reopenVersion);
+  useEffect(() => {
+    if (master)
+      setError((current) => (current?.catalogMissing ? null : current));
+  }, [master]);
   useEffect(() => {
     if (appliedReopenVersion.current === reopenVersion) return;
     appliedReopenVersion.current = reopenVersion;
@@ -742,12 +752,40 @@ export function BattleEditorView({
       const next = action(editor);
       if (dispatch) dispatch(action);
       else change(next);
-      setError("");
+      setError(null);
       return true;
     } catch {
-      setError("入力を確認してください。変更は採用していません。");
+      setError({ message: "入力を確認してください。変更は採用していません。" });
       return false;
     }
+  };
+  const startBattle = () => {
+    if (!master) {
+      setError({
+        message:
+          "カタログを確認できないため、対戦を開始できません。記録版のカタログを取得してから再試行してください。選出と入力は保持しています。",
+        catalogMissing: true,
+      });
+      return;
+    }
+    try {
+      const legality = checkBattleStart(editor.battle, (rulesetId, builds) =>
+        checkTeam(master, rulesetId, builds),
+      );
+      if (legality.status !== "legal" && legality.status !== "unrestricted") {
+        setError({
+          message: `対戦を開始できません。${validationReasonsLabel(legality.reasons) || "ルールを確認できません"}。選出と入力は保持しています。`,
+        });
+        return;
+      }
+    } catch {
+      setError({
+        message:
+          "対戦開始前のルール確認に失敗しました。選出と入力は保持しています。",
+      });
+      return;
+    }
+    apply((editor) => editBattle(editor, activateBattle(editor.battle)));
   };
   const [ownSection, knownSection] = (["own", "opponent"] as const).map(
     (side) => (
@@ -1044,7 +1082,7 @@ export function BattleEditorView({
       <p>
         対戦ID: {battle.id} / {battleStatusLabels[battle.status]}
       </p>
-      {error && <p role="alert">{error}</p>}
+      {error && <p role="alert">{error.message}</p>}
       {battle.status === "finished" ? (
         <BattleSummary
           battle={battle}
@@ -1070,11 +1108,7 @@ export function BattleEditorView({
           <button
             type="button"
             disabled={battle.status === "active"}
-            onClick={() =>
-              apply((editor) =>
-                editBattle(editor, activateBattle(editor.battle)),
-              )
-            }
+            onClick={startBattle}
           >
             対戦開始
           </button>

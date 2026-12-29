@@ -1104,6 +1104,151 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
   ).toBeDisabled();
 });
 
+test("対戦開始時のルール違反を拒否し、選出・入力・Undoを保持して再読込と保存済み対戦の復元を確認する", async ({
+  page,
+}) => {
+  const prepared = fixture("alpha").battle;
+  const battle = {
+    ...prepared,
+    status: "preparing" as const,
+    versions: {
+      rulesetId: "synthetic",
+      dataVersion: catalog.dataVersion,
+      engineVersion: "m02-v2",
+    },
+    own: prepared.own.map((slot) =>
+      slot?.startBuild
+        ? {
+            ...slot,
+            startBuild: {
+              ...slot.startBuild,
+              abilityId: "pressure",
+              itemId: null,
+              natureId: "hardy",
+              level: 51,
+              moves: ["tackle"],
+              statPoints: { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
+            },
+          }
+        : slot,
+    ),
+  };
+  const activeBattle = {
+    ...battle,
+    id: crypto.randomUUID(),
+    status: "active" as const,
+  };
+  await mockOwner(page, "task-96-battle-start-e2e");
+  await page.route("**/api/catalog**", (route) =>
+    route.fulfill({ json: catalog }),
+  );
+  for (const saved of [battle, activeBattle])
+    await page.route(`**/api/resources/${saved.id}`, (route) =>
+      route.fulfill({
+        json: {
+          resourceId: saved.id,
+          revision: saved.revision,
+          payload: saved,
+        },
+      }),
+    );
+  for (const saved of [battle, activeBattle])
+    await page.route(`**/api/resources/${saved.id}/lease`, (route) =>
+      route.fulfill({
+        json: { token: "10000000-0000-4000-8000-000000000002" },
+      }),
+    );
+  await page.route("**/api/temporary/**", (route) =>
+    route.fulfill({ status: 404 }),
+  );
+  await page.route("**/api/sync", (route) =>
+    route.fulfill({ status: 503, json: {} }),
+  );
+  await page.goto("/");
+  const workspace = page.getByRole("region", {
+    name: "対戦ワークスペース",
+    exact: true,
+  });
+  const editor = workspace.getByRole("region", {
+    name: "対戦編集",
+    exact: true,
+  });
+  const open = workspace.getByRole("button", { name: "開く", exact: true });
+  const openBattle = async (id: string) => {
+    await workspace.getByLabel("保存対戦ID", { exact: true }).fill(id);
+    await open.click();
+    await expect(editor).toBeVisible();
+  };
+  await openBattle(battle.id);
+  await expect(editor).toHaveAttribute("data-phase", "preparing");
+  await expect(editor.getByRole("alert")).toHaveCount(0);
+  const ownSelection = workspace
+    .getByRole("region", { name: "自分の6枠", exact: true })
+    .getByRole("combobox", { name: "選出", exact: true });
+  const ownOrder = workspace
+    .getByRole("region", { name: "自分の6枠", exact: true })
+    .getByRole("combobox", { name: "選出順", exact: true });
+  await ownSelection.selectOption("selected");
+  await ownOrder.selectOption("1");
+  const opponentSelection = workspace
+    .getByRole("region", { name: "相手の6枠", exact: true })
+    .getByRole("combobox", { name: "相手枠1", exact: true })
+    .first();
+  await opponentSelection.selectOption("beta");
+  await expect(opponentSelection).toHaveValue("beta");
+  await workspace.getByText("選出中の計算を表示", { exact: true }).click();
+  const weather = workspace
+    .locator(".battle-center")
+    .getByRole("combobox", { name: "天候", exact: true })
+    .first();
+  await weather.selectOption("rain");
+  await expect(weather).toHaveValue("rain");
+  await expect(open).toBeEnabled();
+  const start = workspace.getByRole("button", {
+    name: "対戦開始",
+    exact: true,
+  });
+  const undo = workspace.getByRole("button", { name: "Undo", exact: true });
+  await expect(undo).toBeEnabled();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await start.click();
+    await expect(editor).toHaveAttribute("data-phase", "preparing");
+    await expect(editor.getByRole("alert")).toContainText(
+      "対戦を開始できません",
+    );
+    await expect(editor.getByRole("alert")).toContainText(
+      "レベルがルールの範囲外です",
+    );
+    await expect(ownSelection).toHaveValue("selected");
+    await expect(ownOrder).toHaveValue("1");
+    await expect(opponentSelection).toHaveValue("beta");
+    await expect(weather).toHaveValue("rain");
+    await expect(undo).toBeEnabled();
+  }
+  await page.reload();
+  await openBattle(battle.id);
+  await expect(editor).toHaveAttribute("data-phase", "preparing");
+  await expect(editor.getByRole("alert")).toHaveCount(0);
+  await expect(ownSelection).toHaveValue("selected");
+  await expect(ownOrder).toHaveValue("1");
+  await expect(opponentSelection).toHaveValue("beta");
+  await workspace.getByText("選出中の計算を表示", { exact: true }).click();
+  await expect(weather).toHaveValue("rain");
+  await expect(undo).toBeEnabled();
+  await start.click();
+  await expect(editor).toHaveAttribute("data-phase", "preparing");
+  await expect(editor.getByRole("alert")).toContainText("対戦を開始できません");
+  await undo.click();
+  await expect(weather).toHaveValue("");
+  await expect(ownSelection).toHaveValue("selected");
+  await expect(opponentSelection).toHaveValue("beta");
+  await expect(open).toBeEnabled();
+  await openBattle(activeBattle.id);
+  await expect(editor).toHaveAttribute("data-phase", "active");
+  await expect(editor.getByRole("alert")).toHaveCount(0);
+  await expect(start).toBeDisabled();
+});
+
 test("競合後の最新編集を明示再送し、端末のUndoを保持する", async ({ page }) => {
   const { battle } = fixture();
   let cloud = structuredClone(battle);
