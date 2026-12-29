@@ -1422,7 +1422,7 @@ export class SyncSession {
               pending.payload?.kind !== kind ||
               !["conflict", "blocked"].includes(pending.status))
           )
-            return true;
+            return false;
           const local = pending
             ? null
             : (await store.collectionEntries(kind)).find(
@@ -1438,10 +1438,10 @@ export class SyncSession {
               owner,
               store,
             );
-            return !state.deleted;
+            return state.deleted ? false : snapshot(state.payload);
           }
           if (!pending && !["synced", "trashed"].includes(local.status))
-            return true;
+            return false;
           const state = await this.#currentCollectionState(
             resourceId,
             kind,
@@ -1469,7 +1469,7 @@ export class SyncSession {
                 throw new Error("session changed");
             }
             await this.publish();
-            return true;
+            return snapshot(state.payload);
           }
           if (pending?.status === "conflict" && pending.httpStatus === 410) {
             await this.#adoptRestoreConflict(
@@ -1480,7 +1480,7 @@ export class SyncSession {
               store,
             );
             await this.publish();
-            return true;
+            return false;
           }
           return false;
         }

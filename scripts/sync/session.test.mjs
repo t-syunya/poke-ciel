@@ -1310,7 +1310,7 @@ test("expired restore adopts verified deleted state and clears its conflict", as
     "box",
   );
   await f.session.syncing;
-  assert.equal(reconciled, true);
+  assert.equal(reconciled, false);
   assert.equal(stateReads, 1);
   assert.deepEqual(adopted, [
     pending,
@@ -1379,7 +1379,7 @@ test("restore reconciliation clears only a matching local tombstone after live s
         battle.id,
         "battle",
       );
-      assert.equal(result, mode === "live");
+      assert.deepEqual(result, mode === "live" ? server : false);
     }
     assert.equal(stateReads, 1);
     if (mode === "live") {
@@ -2032,7 +2032,10 @@ test("restore reconciliation clears only a matching live restore conflict", asyn
       "box",
     );
     await f.session.syncing;
-    assert.equal(reconciled, mode !== "trash");
+    assert.deepEqual(
+      reconciled,
+      mode === "live" ? { ...resource, revision: 5 } : false,
+    );
 
     if (mode === "live") {
       assert.deepEqual(adopted, [
@@ -2078,9 +2081,9 @@ test("restore reconciliation checks authoritative state without a local record",
       });
     };
 
-    assert.equal(
+    assert.deepEqual(
       await f.session.reconcileRestoreConflict(resource.id, "battle"),
-      !deleted,
+      deleted ? false : resource,
     );
     assert.equal(stateReads, 1);
     f.session.hide();
@@ -2136,9 +2139,9 @@ test("restore reconciliation refreshes a stale synced battle before deleting it 
     });
   };
 
-  assert.equal(
+  assert.deepEqual(
     await f.session.reconcileRestoreConflict(local.id, "battle"),
-    true,
+    server,
   );
   await f.session.syncing;
   assert.deepEqual(reconciled.expected, {

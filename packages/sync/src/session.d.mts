@@ -151,7 +151,7 @@ export class SyncSession {
   reconcileRestoreConflict(
     resourceId: string,
     kind: CollectionResource["kind"],
-  ): Promise<boolean>;
+  ): Promise<Battle | CollectionResource | false>;
   loadTemporary(battleId: string): Promise<TemporaryEnvelope>;
   saveTemporary(
     battleId: string,

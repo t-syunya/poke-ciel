@@ -34,7 +34,7 @@ type BattleHistorySession = {
   reconcileRestoreConflict(
     resourceId: string,
     kind: "battle",
-  ): Promise<boolean>;
+  ): Promise<BattleDraft["payload"] | false>;
   listLocalCollection(kind: "battle"): Promise<
     {
       resourceId: string;
@@ -361,6 +361,13 @@ export function BattleHistory({
   function isRestoreExpired(error: unknown) {
     return error instanceof Error && error.name === "CollectionExpiredError";
   }
+  function replaceRestoredRow(
+    rows: History,
+    id: string,
+    payload: BattleDraft["payload"],
+  ): History {
+    return rows.map((row) => (String(row.id) === id ? payload : row));
+  }
   function finishRestore(
     target: NonNullable<typeof restoreTarget.current>,
     status: Exclude<RestoreStatus, "idle" | "restoring" | "pending">,
@@ -474,16 +481,28 @@ export function BattleHistory({
     } else if (inLive && !inTrash) {
       if (failure && failureFromCheck && !isRestoreConflict(failure))
         return holdRestoreCheck(target, failure, failureFromCheck);
+      let restored: BattleDraft["payload"] | false;
       try {
-        if (
-          !(await battleSession.reconcileRestoreConflict(target.id, "battle"))
-        ) {
-          return finishRestore(target, "failed");
-        }
+        restored = await battleSession.reconcileRestoreConflict(
+          target.id,
+          "battle",
+        );
       } catch (error) {
         return holdRestoreCheck(target, error, true);
       }
-      return finishRestore(target, "success", live, trash);
+      if (!restored)
+        return finishRestore(
+          target,
+          isRestoreExpired(failure) ? "expired" : "failed",
+        );
+      return finishRestore(
+        target,
+        "success",
+        replaceRestoredRow(live, target.id, restored),
+        trash,
+      );
+    } else if (failureFromCheck) {
+      return holdRestoreCheck(target, failure, true);
     } else if (failure && !isRestoreConflict(failure)) {
       return finishRestore(target, "failed");
     } else if (!inLive && !inTrash) {
@@ -502,19 +521,30 @@ export function BattleHistory({
         return finishRestore(target, "unavailable");
       }
       if (latestLive.some((item) => String(item.id) === target.id)) {
+        let restored: BattleDraft["payload"] | false;
         try {
-          if (
-            !(await battleSession.reconcileRestoreConflict(target.id, "battle"))
-          )
-            return finishRestore(target, "failed");
+          restored = await battleSession.reconcileRestoreConflict(
+            target.id,
+            "battle",
+          );
         } catch (error) {
           return holdRestoreCheck(target, error, true);
         }
-        return finishRestore(target, "success", latestLive, trash);
+        if (!restored)
+          return finishRestore(
+            target,
+            isRestoreExpired(failure) ? "expired" : "failed",
+          );
+        return finishRestore(
+          target,
+          "success",
+          replaceRestoredRow(latestLive, target.id, restored),
+          trash,
+        );
       }
       if (latestTrash?.some((item) => String(item.id) === target.id))
         return finishRestore(target, "conflict", latestLive, latestTrash);
-      return finishRestore(target, "expired", latestLive, latestTrash);
+      return finishRestore(target, "expired", latestLive, latestTrash ?? trash);
     } else {
       return finishRestore(target, "conflict", live, trash);
     }
@@ -558,7 +588,7 @@ export function BattleHistory({
           let failure = target.failure;
           let failureFromCheck = target.failureFromCheck;
           if (["conflict", "blocked"].includes(status ?? "")) {
-            let reconciled = false;
+            let reconciled: BattleDraft["payload"] | false = false;
             try {
               reconciled = await battleSession.reconcileRestoreConflict(
                 target.id,
@@ -720,7 +750,7 @@ export function BattleHistory({
         return;
       }
       if (["conflict", "blocked"].includes(status ?? "")) {
-        let reconciled = false;
+        let reconciled: BattleDraft["payload"] | false = false;
         try {
           reconciled = await battleSession.reconcileRestoreConflict(
             target.id,
