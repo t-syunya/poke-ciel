@@ -14,8 +14,11 @@ import { mockOwner, switchWorkspace } from "./helpers/workspace";
 function abilityCatalog(
   betaAbilities: string[] = ["pressure"],
   withForm = false,
+  dataVersion = catalog.dataVersion,
 ) {
   const extended = structuredClone(catalog);
+  extended.dataVersion = dataVersion;
+  extended.master.dataVersion = dataVersion;
   extended.master.abilities.push({
     aliases: [],
     id: "roughskin",
@@ -47,6 +50,81 @@ function abilityCatalog(
     .update(encode(extended.master))
     .digest("hex");
   return extended;
+}
+
+async function savedCatalogVersion(page: Page, key: string) {
+  return page.evaluate(async (storeKey) => {
+    const database = (await indexedDB.databases()).find(({ name }) =>
+      name?.startsWith("poke-ciel-catalog-v1:"),
+    );
+    if (!database?.name) return null;
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open(database.name ?? "");
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      const value = await new Promise<{ dataVersion?: string } | undefined>(
+        (resolve, reject) => {
+          const request = db
+            .transaction("catalog", "readonly")
+            .objectStore("catalog")
+            .get(storeKey);
+          request.onsuccess = () => resolve(request.result);
+          request.onerror = () => reject(request.error);
+        },
+      );
+      return value?.dataVersion ?? null;
+    } finally {
+      db.close();
+    }
+  }, key);
+}
+
+async function observeCatalogResponses(page: Page) {
+  await page.addInitScript(() => {
+    const nativeFetch = window.fetch;
+    const state = window as Window & { catalogResponses?: number };
+    state.catalogResponses = 0;
+    window.fetch = async (input, init) => {
+      const response = await nativeFetch.call(window, input, init);
+      const url = new URL(
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url,
+        location.href,
+      );
+      if (
+        !response.ok ||
+        !url.pathname.startsWith("/api/catalog") ||
+        !response.body
+      )
+        return response;
+      const reader = response.body.getReader();
+      const body = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          const part = await reader.read();
+          if (!part.done) {
+            controller.enqueue(part.value);
+            return;
+          }
+          controller.close();
+          setTimeout(() => {
+            state.catalogResponses = (state.catalogResponses ?? 0) + 1;
+          }, 0);
+        },
+        cancel(reason) {
+          return reader.cancel(reason);
+        },
+      });
+      return new Response(body, {
+        status: response.status,
+        headers: response.headers,
+      });
+    };
+  });
 }
 
 function savedIndividualDraft(abilityId = "pressure") {
@@ -2345,7 +2423,13 @@ test("個体のルール検査は自動再検査で古い応答を破棄し、�
   const draft = savedIndividualDraft("roughskin");
   draft.payload.build.speciesId = "beta";
   draft.payload.build.moves = ["tackle"];
-  let mode: "ready" | "hold" | "fail" = "ready";
+  const oldCatalog = abilityCatalog(
+    ["pressure", "roughskin"],
+    false,
+    "m04-old",
+  );
+  const currentCatalog = abilityCatalog(["pressure"], false, "m04-new");
+  let mode: "ready" | "hold" | "fail" | "offline" = "ready";
   let catalogRequests = 0;
   let failedRequests = 0;
   let synced: Record<string, unknown> | undefined;
@@ -2368,6 +2452,7 @@ test("個体のルール検査は自動再検査で古い応答を破棄し、�
       json: { resourceId: draft.resourceId, revision: 1 },
     });
   });
+  await observeCatalogResponses(page);
   const view = await openSavedIndividual(
     page,
     async (route) => {
@@ -2377,13 +2462,17 @@ test("個体のルール検査は自動再検査で古い応答を破棄し、�
         failedRequests++;
         return;
       }
+      if (mode === "offline") {
+        await route.fulfill({ status: 503, json: {} });
+        return;
+      }
       if (mode === "hold") {
         holdStartedResolve();
         await held;
-        await route.fulfill({ json: abilityCatalog(["pressure"]) });
+        await route.fulfill({ json: oldCatalog });
         return;
       }
-      await route.fulfill({ json: abilityCatalog(["pressure"]) });
+      await route.fulfill({ json: currentCatalog });
     },
     draft,
   );
@@ -2418,34 +2507,41 @@ test("個体のルール検査は自動再検査で古い応答を破棄し、�
   await expect(ability).toHaveAccessibleDescription("");
   await holdStarted;
   mode = "ready";
+  await ruleset.fill("");
   await ability.selectOption("roughskin");
+  await ruleset.fill("synthetic");
   await expect(ability).toHaveAccessibleDescription("Ability unavailable");
   releaseHold();
-  await page.evaluate(
-    () =>
-      new Promise<void>((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-      ),
-  );
+  await expect
+    .poll(() => savedCatalogVersion(page, "version:m04-old"))
+    .toBe("m04-old");
+  await expect.poll(() => savedCatalogVersion(page, "latest")).toBe("m04-new");
   await expect(ability).toHaveAccessibleDescription("Ability unavailable");
   await expect(memo).toHaveValue("検査中の編集");
 
   const failedBefore = failedRequests;
+  const responsesBeforeFailure = await page.evaluate(
+    () =>
+      (window as Window & { catalogResponses?: number }).catalogResponses ?? 0,
+  );
   mode = "fail";
   await memo.fill("再検査失敗後も保持");
   await expect(ability).toHaveAccessibleDescription("");
   await expect.poll(() => failedRequests).toBe(failedBefore + 1);
-  await page.evaluate(
-    () =>
-      new Promise<void>((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (window as Window & { catalogResponses?: number }).catalogResponses ??
+          0,
       ),
-  );
+    )
+    .toBeGreaterThan(responsesBeforeFailure);
   await expect(ability).toHaveAccessibleDescription("");
   await expect(ability).not.toHaveAttribute("aria-invalid", "true");
   await expect(memo).toHaveValue("再検査失敗後も保持");
 
-  mode = "ready";
+  mode = "offline";
   const requestsBeforeSave = catalogRequests;
   await view
     .getByRole("button", { name: "端末に保存して同期", exact: true })
@@ -2454,6 +2550,9 @@ test("個体のルール検査は自動再検査で古い応答を破棄し、�
     .locator("output")
     .filter({ hasText: "端末に保存しました" });
   await expect(savedMessage).toContainText("Ability unavailable");
+  await expect(savedMessage).toContainText(
+    "端末の保存版を使用して指定ルールを検査しました。",
+  );
   await expect.poll(() => catalogRequests).toBeGreaterThan(requestsBeforeSave);
   await expect
     .poll(() => synced)

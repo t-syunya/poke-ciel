@@ -101,6 +101,9 @@ export class SyncSession {
     this.openMaster = openMaster;
     this.catalog = null;
     this.catalogOpening = null;
+    this.catalogWrites = Promise.resolve();
+    this.catalogLatest = 0;
+    this.catalogLatestSaved = 0;
     this.openTemporary = openTemporary;
     this.openTemporaryMaintenance = openTemporaryMaintenance;
     this.temporaryPending = temporaryPending;
@@ -132,6 +135,9 @@ export class SyncSession {
     this.catalog?.close();
     this.catalog = null;
     this.catalogOpening = null;
+    this.catalogWrites = Promise.resolve();
+    this.catalogLatest = 0;
+    this.catalogLatestSaved = 0;
     this.temporary = null;
     this.temporaryOpening = null;
     this.store?.close();
@@ -476,6 +482,7 @@ export class SyncSession {
       throw new TypeError("invalid data version");
     if (!this.owner || !this.store) throw new Error("session unavailable");
     const generation = this.generation;
+    const latest = version === null ? ++this.catalogLatest : null;
     if (!this.catalogOpening) {
       const opening = this.openMaster(this.owner).then((store) => {
         if (generation !== this.generation) {
@@ -518,7 +525,15 @@ export class SyncSession {
     }
     const value = await catalogResponse(response, version);
     if (generation !== this.generation) throw new Error("session changed");
-    await store.save(value, version === null);
+    const write = this.catalogWrites.then(async () => {
+      if (generation !== this.generation) throw new Error("session changed");
+      const saveLatest = latest !== null && latest > this.catalogLatestSaved;
+      await store.save(value, saveLatest);
+      if (saveLatest && generation === this.generation)
+        this.catalogLatestSaved = latest;
+    });
+    this.catalogWrites = write.catch(() => {});
+    await write;
     if (generation !== this.generation) throw new Error("session changed");
     return snapshot({ status: "fresh", ...value });
   }
