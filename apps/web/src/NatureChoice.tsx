@@ -36,11 +36,15 @@ export function NatureChoice({
   onChange,
   missingNameLabel,
   unknownValueLabel,
+  describedBy,
+  invalid,
 }: {
   value: string | null;
   onChange: (value: string | null) => void;
   missingNameLabel?: string | undefined;
   unknownValueLabel?: string | undefined;
+  describedBy?: string | undefined;
+  invalid?: boolean | undefined;
 }) {
   return (
     <CatalogChoice
@@ -51,6 +55,8 @@ export function NatureChoice({
       onChange={(id) => onChange(id || null)}
       missingNameLabel={missingNameLabel}
       unknownValueLabel={unknownValueLabel}
+      describedBy={describedBy}
+      invalid={invalid}
     />
   );
 }

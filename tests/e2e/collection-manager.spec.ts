@@ -1873,10 +1873,12 @@ async function saveCatalogSelection(page: Page, rule: string) {
     .digest("hex");
 
   let saved: { id: string; build: Record<string, unknown> } | undefined;
+  let catalogRequests = 0;
   await mockOwner(page, "m04-ability-candidates");
-  await page.route("**/api/catalog**", (route) =>
-    route.fulfill({ json: extended }),
-  );
+  await page.route("**/api/catalog**", (route) => {
+    catalogRequests++;
+    return route.fulfill({ json: extended });
+  });
   await page.route("**/api/resources", (route) => {
     saved = route.request().postDataJSON();
     return route.fulfill({
@@ -1972,6 +1974,10 @@ async function saveCatalogSelection(page: Page, rule: string) {
   });
   await inspect.click();
   await expect(review).toContainText("ルール未指定（合法性制約なし）");
+  for (const field of [abilityChoice, itemChoice, moveChoice]) {
+    await expect(field).toHaveAccessibleDescription("");
+    await expect(field).not.toHaveAttribute("aria-invalid", "true");
+  }
   if (rule) {
     await ruleset.fill(rule);
     await expect(abilityChoice.locator("option")).toHaveText([
@@ -2008,6 +2014,42 @@ async function saveCatalogSelection(page: Page, rule: string) {
     await expect(review).toContainText(
       "ルール違反だけでは保存・同期を制限しません。",
     );
+    for (const [field, reason] of [
+      [abilityChoice, "Ability unavailable"],
+      [itemChoice, "Item unavailable"],
+      [moveChoice, "Moves unavailable"],
+    ] as const) {
+      await expect(field).toHaveAccessibleDescription(reason);
+      await expect(field).toHaveAttribute("aria-invalid", "true");
+      await expect(dialog.getByText(reason, { exact: true })).toBeVisible();
+    }
+    const requestsAfterInspection = catalogRequests;
+    await ruleset.fill("");
+    await ruleset.fill("unspecified-rule");
+    for (const field of [abilityChoice, itemChoice, moveChoice]) {
+      await expect(field).toHaveAccessibleDescription("");
+      await expect(field).not.toHaveAttribute("aria-invalid", "true");
+    }
+    await ruleset.fill(rule);
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) => requestAnimationFrame(() => resolve())),
+    );
+    expect(catalogRequests).toBe(requestsAfterInspection);
+    for (const field of [abilityChoice, itemChoice, moveChoice]) {
+      await expect(field).toHaveAccessibleDescription("");
+      await expect(field).not.toHaveAttribute("aria-invalid", "true");
+    }
+    await inspect.click();
+    await expect(abilityChoice).toHaveAccessibleDescription(
+      "Ability unavailable",
+    );
+    await memo.fill("検査後に編集");
+    for (const field of [abilityChoice, itemChoice, moveChoice]) {
+      await expect(field).toHaveAccessibleDescription("");
+      await expect(field).not.toHaveAttribute("aria-invalid", "true");
+    }
+    await memo.fill("未保存の入力");
   } else {
     await expect(abilityChoice.locator("option")).toHaveText([
       "未選択",
@@ -2262,6 +2304,125 @@ test("読込中は種族と特性を固定し、取得後も未保存のメモ�
   await expect(
     view.getByRole("combobox", { name: "特性", exact: true }),
   ).toHaveValue("pressure");
+});
+
+test("個体検査は古い応答と再検査失敗で違反理由を復元せず下書きを保持する", async ({
+  page,
+}) => {
+  const draft = savedIndividualDraft("roughskin");
+  draft.payload.build.speciesId = "beta";
+  draft.payload.build.moves = ["tackle"];
+  // A distinct version makes the held response's catalog save observable.
+  const heldCatalog = abilityCatalog();
+  heldCatalog.dataVersion = "m04-held";
+  heldCatalog.master.dataVersion = "m04-held";
+  heldCatalog.sha256 = createHash("sha256")
+    .update(encode(heldCatalog.master))
+    .digest("hex");
+  let mode: "ready" | "hold" | "fail" = "ready";
+  let holdStartedResolve = () => {};
+  let releaseHold = () => {};
+  const holdStarted = new Promise<void>((resolve) => {
+    holdStartedResolve = resolve;
+  });
+  const held = new Promise<void>((resolve) => {
+    releaseHold = resolve;
+  });
+  const view = await openSavedIndividual(
+    page,
+    async (route) => {
+      if (mode === "fail") {
+        await route.fulfill({ json: {} });
+        return;
+      }
+      if (mode === "hold") {
+        holdStartedResolve();
+        await held;
+        await route.fulfill({ json: heldCatalog });
+        return;
+      }
+      await route.fulfill({ json: abilityCatalog(["pressure"]) });
+    },
+    draft,
+  );
+  const ability = view.getByRole("combobox", { name: "特性", exact: true });
+  const memo = view.getByRole("textbox", { name: "メモ", exact: true });
+  const ruleset = view.getByLabel("検査ルールID", { exact: true });
+  const review = view.getByRole("region", {
+    name: "保存前の合法性検査",
+    exact: true,
+  });
+  const inspect = review.getByRole("button", {
+    name: "個体の合法性を検査",
+    exact: true,
+  });
+  await expect(ability.locator("option")).toHaveText([
+    "未選択",
+    "試験特性",
+    "試験粗皮",
+  ]);
+  await ruleset.fill("synthetic");
+
+  mode = "hold";
+  await inspect.click();
+  await holdStarted;
+  await expect(review).toContainText("検査中");
+  await memo.fill("検査中の編集");
+  await expect(review).not.toContainText("検査中");
+  releaseHold();
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const database = await new Promise<IDBDatabase>((resolve, reject) => {
+          const request = indexedDB.open(
+            "poke-ciel-catalog-v1:m04-ability-fallback",
+          );
+          request.onsuccess = () => resolve(request.result);
+          request.onerror = () => reject(request.error);
+        });
+        try {
+          if (!database.objectStoreNames.contains("catalog")) return null;
+          const saved = await new Promise<{ dataVersion?: string } | undefined>(
+            (resolve, reject) => {
+              const transaction = database.transaction("catalog", "readonly");
+              const request = transaction.objectStore("catalog").get("latest");
+              request.onsuccess = () => resolve(request.result);
+              request.onerror = () => reject(request.error);
+            },
+          );
+          return saved?.dataVersion ?? null;
+        } finally {
+          database.close();
+        }
+      }),
+    )
+    .toBe("m04-held");
+  // Flush React work scheduled after loadCatalog's final await before asserting.
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+  await expect(ability).toHaveAccessibleDescription("");
+  await expect(ability).not.toHaveAttribute("aria-invalid", "true");
+  await expect(review).not.toContainText("Ability unavailable");
+  await expect(memo).toHaveValue("検査中の編集");
+
+  mode = "ready";
+  await inspect.click();
+  await expect(ability).toHaveAccessibleDescription("Ability unavailable");
+  await expect(ability).toHaveAttribute("aria-invalid", "true");
+  await expect(review).toContainText("Ability unavailable");
+  mode = "fail";
+  await inspect.click();
+  await expect(review.getByRole("alert")).toContainText(
+    "検査できません。版・ルール・参照個体・接続を確認してください。",
+  );
+  await expect(ability).toHaveAccessibleDescription("");
+  await expect(ability).not.toHaveAttribute("aria-invalid", "true");
+  await expect(review).not.toContainText("Ability unavailable");
+  await expect(memo).toHaveValue("検査中の編集");
 });
 
 test("カタログ取得失敗と未知IDでは入力を置換せず、内部IDを露出しない", async ({

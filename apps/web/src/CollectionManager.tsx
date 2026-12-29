@@ -19,7 +19,14 @@ import type {
   SyncSession,
 } from "../../../packages/sync/src/session.mjs";
 import { CatalogChoice, type NamedEntry } from "./CatalogChoice";
-import { CollectionReview } from "./CollectionReview";
+import {
+  CollectionReview,
+  type IndividualLegalityResult,
+} from "./CollectionReview";
+import {
+  type IndividualViolationField,
+  individualViolationFields,
+} from "./collectionReviewModel";
 import { rulesetDisplayName, statLabels } from "./freeCalculationPresentation";
 import { NatureChoice } from "./NatureChoice";
 import { assertOwnStatPoints } from "./ownStatPoints";
@@ -344,6 +351,7 @@ export function CollectionFields({
   catalog,
   rulesetId,
   copyMember,
+  violations,
   showInputGuide = true,
   speciesSearchOnly = false,
 }: {
@@ -352,10 +360,28 @@ export function CollectionFields({
   catalog?: CollectionCatalog | undefined;
   rulesetId?: string | undefined;
   copyMember?: ((slot: number) => void) | undefined;
+  violations?:
+    | Partial<Record<IndividualViolationField, readonly string[]>>
+    | undefined;
   showInputGuide?: boolean | undefined;
   speciesSearchOnly?: boolean;
 }) {
   const memoId = useId();
+  const violationsId = useId();
+  const violationReasons = (field: IndividualViolationField) =>
+    violations?.[field] ?? [];
+  const violationIdFor = (field: IndividualViolationField) =>
+    `${violationsId}-${field}`;
+  const violationAria = (field: IndividualViolationField) =>
+    violationReasons(field).length
+      ? { describedBy: violationIdFor(field), invalid: true }
+      : {};
+  const violationNode = (field: IndividualViolationField) => {
+    const reasons = violationReasons(field);
+    return reasons.length ? (
+      <p id={violationIdFor(field)}>{reasons.join(" / ")}</p>
+    ) : null;
+  };
   const abilityChoices =
     value.kind === "individual"
       ? abilityChoicesForIndividual(value.build.speciesId, catalog, rulesetId)
@@ -406,14 +432,18 @@ export function CollectionFields({
     if (!catalog)
       return <p>新規登録で種族を選ぶにはカタログの取得が必要です。</p>;
     return (
-      <CatalogChoice
-        label="種族・フォルム"
-        entries={catalog.species}
-        value={value.build.speciesId}
-        empty="未選択"
-        searchOnly
-        onChange={(selected) => change(changeSpecies(value, selected))}
-      />
+      <>
+        <CatalogChoice
+          label="種族・フォルム"
+          entries={catalog.species}
+          value={value.build.speciesId}
+          empty="未選択"
+          searchOnly
+          {...violationAria("speciesId")}
+          onChange={(selected) => change(changeSpecies(value, selected))}
+        />
+        {violationNode("speciesId")}
+      </>
     );
   }
   if (value.kind === "individual")
@@ -429,21 +459,24 @@ export function CollectionFields({
         {(["speciesId", "natureId", "abilityId", "itemId"] as const).map(
           (key) =>
             key === "natureId" ? (
-              <NatureChoice
-                key={key}
-                value={value.build.natureId}
-                missingNameLabel="名称不明"
-                unknownValueLabel="名称不明"
-                onChange={(natureId) =>
-                  change({
-                    ...value,
-                    build: {
-                      ...value.build,
-                      natureId: natureId as typeof value.build.natureId,
-                    },
-                  })
-                }
-              />
+              <Fragment key={key}>
+                <NatureChoice
+                  value={value.build.natureId}
+                  missingNameLabel="名称不明"
+                  unknownValueLabel="名称不明"
+                  {...violationAria(key)}
+                  onChange={(natureId) =>
+                    change({
+                      ...value,
+                      build: {
+                        ...value.build,
+                        natureId: natureId as typeof value.build.natureId,
+                      },
+                    })
+                  }
+                />
+                {violationNode(key)}
+              </Fragment>
             ) : catalog ? (
               <Fragment key={key}>
                 <CatalogChoice
@@ -471,6 +504,7 @@ export function CollectionFields({
                   value={value.build[key] ?? ""}
                   empty="未選択"
                   missingNameLabel="名称不明"
+                  {...violationAria(key)}
                   unknownValueLabel={
                     key === "abilityId"
                       ? abilityValueLabel(value.build.abilityId ?? "")
@@ -492,6 +526,7 @@ export function CollectionFields({
                     });
                   }}
                 />
+                {violationNode(key)}
                 {key === "abilityId" && abilityChoices.reason && (
                   <p>{abilityChoices.reason}</p>
                 )}
@@ -510,33 +545,44 @@ export function CollectionFields({
                   )}
               </Fragment>
             ) : (
-              <label key={key}>
-                {
+              <Fragment key={key}>
+                <label>
                   {
-                    speciesId: "種族・フォルム",
-                    natureId: "性格",
-                    abilityId: "特性",
-                    itemId: "持ち物",
-                  }[key]
-                }
-                <input
-                  readOnly={key !== "itemId"}
-                  value={value.build[key] ?? ""}
-                  onChange={
-                    key === "itemId"
-                      ? (event) =>
-                          change({
-                            ...value,
-                            build: {
-                              ...value.build,
-                              itemId: (event.target.value ||
-                                null) as typeof value.build.itemId,
-                            },
-                          })
-                      : undefined
+                    {
+                      speciesId: "種族・フォルム",
+                      natureId: "性格",
+                      abilityId: "特性",
+                      itemId: "持ち物",
+                    }[key]
                   }
-                />
-              </label>
+                  <input
+                    readOnly={key !== "itemId"}
+                    aria-describedby={
+                      violationReasons(key).length
+                        ? violationIdFor(key)
+                        : undefined
+                    }
+                    aria-invalid={
+                      violationReasons(key).length ? true : undefined
+                    }
+                    value={value.build[key] ?? ""}
+                    onChange={
+                      key === "itemId"
+                        ? (event) =>
+                            change({
+                              ...value,
+                              build: {
+                                ...value.build,
+                                itemId: (event.target.value ||
+                                  null) as typeof value.build.itemId,
+                              },
+                            })
+                        : undefined
+                    }
+                  />
+                </label>
+                {violationNode(key)}
+              </Fragment>
             ),
         )}
         <label>
@@ -545,6 +591,12 @@ export function CollectionFields({
             type="number"
             min={1}
             max={100}
+            aria-describedby={
+              violationReasons("level").length
+                ? violationIdFor("level")
+                : undefined
+            }
+            aria-invalid={violationReasons("level").length ? true : undefined}
             value={value.build.level}
             onChange={(event) =>
               change({
@@ -554,6 +606,7 @@ export function CollectionFields({
             }
           />
         </label>
+        {violationNode("level")}
         {value.build.statPoints === null && (
           <p>
             既存の努力値配分は不明です。保存前に配分を確定してください。
@@ -588,6 +641,14 @@ export function CollectionFields({
                 type="number"
                 min={0}
                 max={32}
+                aria-describedby={
+                  violationReasons("statPoints").length
+                    ? violationIdFor("statPoints")
+                    : undefined
+                }
+                aria-invalid={
+                  violationReasons("statPoints").length ? true : undefined
+                }
                 value={value.build.statPoints?.[key]}
                 onChange={(event) =>
                   change({
@@ -610,6 +671,7 @@ export function CollectionFields({
               />
             </label>
           ))}
+        {violationNode("statPoints")}
         {moveChoices.reason && <p>{moveChoices.reason}</p>}
         {[0, 1, 2, 3].map((slot) =>
           catalog ? (
@@ -620,6 +682,7 @@ export function CollectionFields({
               value={value.build.moves[slot] ?? ""}
               empty="空枠"
               missingNameLabel="名称不明"
+              {...violationAria("moves")}
               unknownValueLabel={unknownMoveLabel(
                 value.build.moves[slot] ?? "",
               )}
@@ -636,6 +699,14 @@ export function CollectionFields({
             <label key={slot}>
               技{slot + 1}
               <input
+                aria-describedby={
+                  violationReasons("moves").length
+                    ? violationIdFor("moves")
+                    : undefined
+                }
+                aria-invalid={
+                  violationReasons("moves").length ? true : undefined
+                }
                 value={value.build.moves[slot] ?? ""}
                 onChange={(event) => {
                   const moves = [...value.build.moves];
@@ -649,6 +720,7 @@ export function CollectionFields({
             </label>
           ),
         )}
+        {violationNode("moves")}
         <label htmlFor={memoId}>メモ</label>
         <textarea
           id={memoId}
@@ -784,12 +856,23 @@ export function CollectionManager({
   const [speciesSearchFirst, setSpeciesSearchFirst] = useState(false);
   const [detailOpen, setDetailOpen] = useState(false);
   const [registrationRulesetId, setRegistrationRulesetId] = useState("");
+  const [individualLegality, setIndividualLegality] =
+    useState<IndividualLegalityResult | null>(null);
   const [value, setValue] = useState<CollectionResource | null>(null);
   const [destinations, setDestinations] = useState<{
     item: CollectionDraft;
     boxes: CollectionDraft[];
     nextCursor: string | null;
   } | null>(null);
+  const individualViolations =
+    value?.kind === "individual" &&
+    individualLegality?.value === value &&
+    individualLegality.rulesetId === registrationRulesetId
+      ? individualViolationFields(
+          registrationRulesetId,
+          individualLegality.reasons,
+        )
+      : undefined;
 
   function showBoxes(item: CollectionDraft, cursor?: string) {
     void perform(async (active) => {
@@ -1196,6 +1279,7 @@ export function CollectionManager({
               rulesetId={
                 value.kind === "individual" ? registrationRulesetId : undefined
               }
+              violations={individualViolations}
               speciesSearchOnly={searchingSpecies && !individualDialogFlow}
               registrationDialog={
                 individualDialogFlow
@@ -1220,6 +1304,7 @@ export function CollectionManager({
                             value={value}
                             rulesetId={registrationRulesetId}
                             onRulesetIdChange={setRegistrationRulesetId}
+                            onIndividualLegality={setIndividualLegality}
                           />
                           <div className="collection-detail-actions">
                             <button
@@ -1294,6 +1379,7 @@ export function CollectionManager({
                     value={value}
                     rulesetId={registrationRulesetId}
                     onRulesetIdChange={setRegistrationRulesetId}
+                    onIndividualLegality={setIndividualLegality}
                   />
                 ) : (
                   <CollectionReview session={session} value={value} />
@@ -1347,6 +1433,7 @@ export function CollectionCatalogEditor({
   change,
   rulesetId,
   copyMember,
+  violations,
   speciesSearchOnly = false,
   registrationDialog,
 }: {
@@ -1355,6 +1442,9 @@ export function CollectionCatalogEditor({
   change: (value: CollectionResource) => void;
   rulesetId?: string | undefined;
   copyMember?: ((slot: number) => void) | undefined;
+  violations?:
+    | Partial<Record<IndividualViolationField, readonly string[]>>
+    | undefined;
   speciesSearchOnly?: boolean;
   registrationDialog?:
     | {
@@ -1491,6 +1581,7 @@ export function CollectionCatalogEditor({
             catalog={catalog}
             rulesetId={rulesetId}
             copyMember={copyMember}
+            violations={violations}
             speciesSearchOnly
           />
         </div>
@@ -1521,6 +1612,7 @@ export function CollectionCatalogEditor({
                 catalog={catalog}
                 rulesetId={rulesetId}
                 copyMember={copyMember}
+                violations={violations}
               />
               {registrationDialog.content}
             </dialog>
@@ -1536,6 +1628,7 @@ export function CollectionCatalogEditor({
         catalog={catalog}
         rulesetId={rulesetId}
         copyMember={copyMember}
+        violations={violations}
         speciesSearchOnly={speciesSearchOnly}
       />
     </>

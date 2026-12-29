@@ -10,6 +10,49 @@ import {
 import { checkTeam } from "../../../packages/master/src/catalog.mjs";
 import type { SyncSession } from "../../../packages/sync/src/session.mjs";
 
+export type IndividualViolationField =
+  | "speciesId"
+  | "natureId"
+  | "abilityId"
+  | "itemId"
+  | "level"
+  | "moves"
+  | "statPoints";
+
+const individualViolationFieldByReason: Record<
+  string,
+  IndividualViolationField
+> = {
+  "Species unavailable": "speciesId",
+  "Nature unavailable": "natureId",
+  "Ability unavailable": "abilityId",
+  "Item unavailable": "itemId",
+  "Required form item": "itemId",
+  Level: "level",
+  "Moves unavailable": "moves",
+  "Move combination": "moves",
+  "Stat points": "statPoints",
+};
+
+export function individualViolationFields(
+  rulesetId: string | undefined,
+  reasons: readonly string[],
+): Partial<Record<IndividualViolationField, string[]>> {
+  if (rulesetId === undefined || rulesetId === "" || rulesetId === "未選択")
+    return {};
+  const fields: Partial<Record<IndividualViolationField, string[]>> = {};
+  for (const reason of reasons) {
+    const field = Object.hasOwn(individualViolationFieldByReason, reason)
+      ? individualViolationFieldByReason[reason]
+      : undefined;
+    if (!field) continue;
+    const existing = fields[field];
+    if (existing) existing.push(reason);
+    else fields[field] = [reason];
+  }
+  return fields;
+}
+
 /** Uses the authenticated session's verified, pinned catalog and resource reads.
  * This operation creates no battle and writes no registered individual. */
 export async function reviewCollection(
