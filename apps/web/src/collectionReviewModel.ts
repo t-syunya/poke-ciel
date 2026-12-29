@@ -19,6 +19,10 @@ export type IndividualViolationField =
   | "moves"
   | "statPoints";
 
+export type CollectionReviewCatalog = Awaited<
+  ReturnType<SyncSession["loadCatalog"]>
+>;
+
 const individualViolationFieldByReason: Record<
   string,
   IndividualViolationField
@@ -59,12 +63,13 @@ export async function reviewCollection(
   session: Pick<SyncSession, "loadCatalog" | "loadCollection">,
   input: unknown,
   selection: { dataVersion: string; rulesetId: string },
+  loadedCatalog?: CollectionReviewCatalog,
 ) {
   const resource = collectionResourceSchema.parse(input);
   if (resource.kind === "box") throw new TypeError("No build to review");
   const version =
     resource.kind === "party" ? resource.dataVersion : selection.dataVersion;
-  const catalog = await session.loadCatalog(version || null);
+  const catalog = loadedCatalog ?? (await session.loadCatalog(version || null));
   if (version && catalog.dataVersion !== version)
     throw new TypeError("Catalog version mismatch");
   if (resource.kind === "individual")
