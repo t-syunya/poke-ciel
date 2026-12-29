@@ -1616,6 +1616,8 @@ test("復元の編集権取得が410なら、一覧から消えた対象を期�
   const { history, battle } = await openTrashMove(page, (route, apply) =>
     route.fulfill({ json: apply() }),
   );
+  await history.getByRole("button", { name: "移動する" }).click();
+  await expect(history.getByRole("button", { name: "元に戻す" })).toBeVisible();
   let expired = false;
   await page.route("**/api/resources**", async (route) => {
     const { pathname } = new URL(route.request().url());
@@ -1630,7 +1632,6 @@ test("復元の編集権取得が410なら、一覧から消えた対象を期�
       return route.fulfill({ json: { items: [], nextCursor: null } });
     return route.fallback();
   });
-  await history.getByRole("button", { name: "移動する" }).click();
   await history.getByRole("button", { name: "元に戻す" }).click();
   await expect(
     history.getByText(

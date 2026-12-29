@@ -1430,10 +1430,17 @@ export class SyncSession {
               );
           if (generation !== this.generation)
             throw new Error("session changed");
-          if (
-            !pending &&
-            (!local || !["synced", "trashed"].includes(local.status))
-          )
+          if (!pending && !local) {
+            const state = await this.#currentCollectionState(
+              resourceId,
+              kind,
+              generation,
+              owner,
+              store,
+            );
+            return !state.deleted;
+          }
+          if (!pending && !["synced", "trashed"].includes(local.status))
             return true;
           const state = await this.#currentCollectionState(
             resourceId,

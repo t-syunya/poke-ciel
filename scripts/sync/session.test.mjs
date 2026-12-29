@@ -2054,6 +2054,39 @@ test("restore reconciliation clears only a matching live restore conflict", asyn
   }
 });
 
+test("restore reconciliation checks authoritative state without a local record", async () => {
+  for (const deleted of [false, true]) {
+    const f = fixture();
+    await f.session.tick();
+    const resource = battleResource();
+    const store = f.stores[0];
+    store.collectionEntries = async () => [];
+    store.items = [];
+    store.reconcileRestoredCollection = async () => {
+      throw new Error("unexpected local write");
+    };
+    let stateReads = 0;
+    f.session.request = async (url) => {
+      if (url === "/api/me") return Response.json({ id: "alice" });
+      assert.equal(url, `/api/resources/${resource.id}/state`);
+      stateReads++;
+      return Response.json({
+        resourceId: resource.id,
+        revision: resource.revision,
+        payload: resource,
+        deleted,
+      });
+    };
+
+    assert.equal(
+      await f.session.reconcileRestoreConflict(resource.id, "battle"),
+      !deleted,
+    );
+    assert.equal(stateReads, 1);
+    f.session.hide();
+  }
+});
+
 test("restore reconciliation refreshes a stale synced battle before deleting it again", async () => {
   const f = fixture();
   await f.session.tick();
