@@ -43,6 +43,7 @@ const harness = vi.hoisted(() => ({
   effect: null as (() => () => void) | null,
   effects: [] as (() => () => void)[],
   notify: (_value: unknown) => {},
+  unsafe: () => {},
   timer: () => {},
   list: vi.fn().mockResolvedValue([]),
   load: vi.fn(),
@@ -96,8 +97,15 @@ vi.mock("react", async (importOriginal) => ({
 }));
 vi.mock("../../../packages/sync/src/session.mjs", () => ({
   // biome-ignore lint/complexity/useArrowFunction: The session mock is called with new.
-  SyncSession: function ({ notify }: { notify: (value: unknown) => void }) {
+  SyncSession: function ({
+    notify,
+    onUnsafe,
+  }: {
+    notify: (value: unknown) => void;
+    onUnsafe: () => void;
+  }) {
     harness.notify = notify;
+    harness.unsafe = onUnsafe;
     return harness.session;
   },
 }));
@@ -450,7 +458,7 @@ it("別タブ通知なしでも定期確認の失敗で履歴を外し、復帰�
   cleanup?.();
 });
 
-it("履歴JSONの候補と結果不明を一時offlineで保持し、同一本人の復帰に復元し、ログアウトで破棄する", () => {
+it("履歴JSONの読込み中だけを一時offlineで解除し、候補と結果不明は復元し、ログアウトで破棄する", async () => {
   vi.stubGlobal("window", {
     addEventListener() {},
     removeEventListener() {},
@@ -462,10 +470,12 @@ it("履歴JSONの候補と結果不明を一時offlineで保持し、同一本�
   vi.stubGlobal("BroadcastChannel", undefined);
   vi.stubEnv("MODE", "private-trial");
   harness.slots = [];
+  harness.session.generation = 0;
   harness.session.owner = "poke-ciel-private-trial";
   const safety = vi.fn();
   render(safety);
   const cleanup = harness.effect?.();
+  await new Promise(setImmediate);
   harness.notify({ status: "ready", pending: 0, conflicts: 0, blocked: 0 });
   const history = () =>
     descendants(render(safety)).find(
@@ -498,6 +508,24 @@ it("履歴JSONの候補と結果不明を一時offlineで保持し、同一本�
   harness.notify({ status: "ready", pending: 0, conflicts: 0, blocked: 0 });
   expect(history()?.props.importState).toEqual(candidate);
   expect(safety).toHaveBeenLastCalledWith(false);
+  active.props.onImportState(
+    { ...emptyHistoryImportState, preview: "reading" },
+    harness.session.generation,
+    "poke-ciel-private-trial",
+  );
+  expect(safety).toHaveBeenLastCalledWith(false);
+  harness.notify({ status: "offline", pending: 0, conflicts: 0, blocked: 0 });
+  harness.notify({ status: "ready", pending: 0, conflicts: 0, blocked: 0 });
+  expect(history()?.props.importState).toEqual(emptyHistoryImportState);
+  expect(safety).toHaveBeenLastCalledWith(true);
+  const restored = history();
+  if (!restored) throw new Error("Missing BattleHistory");
+  restored.props.onImportState(
+    candidate,
+    harness.session.generation,
+    "poke-ciel-private-trial",
+  );
+  expect(history()?.props.importState).toEqual(candidate);
   harness.notify({
     status: "signed_out",
     pending: 0,
@@ -623,6 +651,7 @@ it("固定版の履歴計算は下書きを読まず、仮想編集を端末へ�
   const saveCalculationDraft = vi.fn();
   const listCalculationDraftVersions = vi.fn(() => ["old"]);
   const loadCalculationDraft = vi.fn();
+  const onUnsaved = vi.fn();
   const session = {
     loadCatalog,
     saveCalculationDraft,
@@ -638,6 +667,7 @@ it("固定版の履歴計算は下書きを読まず、仮想編集を端末へ�
       version: "old",
       initialDraft: () => structuredClone(draft),
       opponentUnknownItem: true,
+      onUnsaved,
     });
   };
   element();
@@ -750,9 +780,15 @@ it("固定版の履歴計算は下書きを読まず、仮想編集を端末へ�
   }>;
   expect(input).toBeDefined();
   input.props.onChange?.({ target: { value: "1" } });
-  expect(renderToStaticMarkup(element())).toContain(
-    "仮想下書きを編集しています",
-  );
+  const edited = element();
+  expect(renderToStaticMarkup(edited)).toContain("仮想下書きを編集しています");
+  expect(onUnsaved).toHaveBeenLastCalledWith(true);
+  harness.cursor = calculatorCursor;
+  const editedCalculator = (
+    calculator?.type as (props: Record<string, unknown>) => unknown
+  )(calculator?.props as Record<string, unknown>);
+  buttonByText(editedCalculator, "仮想編集を複製時点へ戻す")?.props.onClick?.();
+  expect(onUnsaved).toHaveBeenLastCalledWith(false);
   expect(saveCalculationDraft).not.toHaveBeenCalled();
   expect(listCalculationDraftVersions).not.toHaveBeenCalled();
   expect(loadCalculationDraft).not.toHaveBeenCalled();
@@ -1247,6 +1283,66 @@ it("履歴比較は別の履歴へ切り替えると履歴IDで作り直す", as
     descendants(view()).find((node) => node.type === HistoryCalculation)?.key,
   ).toBe("second");
   cleanup();
+});
+
+it("履歴比較は2つの仮想下書きの未保存状態をまとめ、対象変更と終了で解除する", () => {
+  harness.slots = [];
+  harness.cursor = 0;
+  harness.effects = [];
+  const onUnsaved = vi.fn();
+  const onClose = vi.fn();
+  const battle = historyAnalysisBattles()[0];
+  if (!battle) throw new Error("Missing history battle");
+  const session = { generation: 0, owner: "alice" } as unknown as SyncSession;
+  const view = () => {
+    harness.cursor = 0;
+    return HistoryCalculation({ session, battle, onClose, onUnsaved });
+  };
+  const calculations = (tree: unknown) =>
+    descendants(tree).filter(
+      (child) => child.type === FreeCalculation,
+    ) as ReactElement<{ onUnsaved?: (value: boolean) => void }>[];
+  let children = calculations(view());
+  expect(children).toHaveLength(2);
+  children[0]?.props.onUnsaved?.(true);
+  expect(onUnsaved).toHaveBeenLastCalledWith(true);
+  children[1]?.props.onUnsaved?.(true);
+  children[0]?.props.onUnsaved?.(false);
+  expect(onUnsaved).toHaveBeenLastCalledWith(true);
+  children[1]?.props.onUnsaved?.(false);
+  expect(onUnsaved).toHaveBeenLastCalledWith(false);
+  children = calculations(view());
+  children[0]?.props.onUnsaved?.(true);
+  children[1]?.props.onUnsaved?.(true);
+  onUnsaved.mockClear();
+  const ownSelect = descendants(view()).find(
+    (child) =>
+      child.type === "select" &&
+      (child.props as { "aria-label"?: string })["aria-label"] ===
+        "履歴の自分の個体",
+  ) as ReactElement<{
+    value: string;
+    onChange: (event: { target: { value: string } }) => void;
+  }>;
+  const nextOwn = descendants(ownSelect).find(
+    (child) =>
+      child.type === "option" &&
+      (child.props as { value?: string }).value !== ownSelect.props.value,
+  ) as ReactElement<{ value: string }>;
+  ownSelect.props.onChange({ target: { value: nextOwn.props.value } });
+  expect(onUnsaved).toHaveBeenLastCalledWith(false);
+  children = calculations(view());
+  children[0]?.props.onUnsaved?.(true);
+  children[1]?.props.onUnsaved?.(true);
+  onUnsaved.mockClear();
+  const close = descendants(view()).find(
+    (child) =>
+      child.type === "button" &&
+      (child.props as { children?: unknown }).children === "比較を閉じる",
+  ) as ReactElement<{ onClick?: () => void }>;
+  close.props.onClick?.();
+  expect(onUnsaved).toHaveBeenLastCalledWith(false);
+  expect(onClose).toHaveBeenCalledOnce();
 });
 
 it("復元が送信待ちの間は競合と区別し、確定後の再取得で成功を表示する", async () => {
@@ -2443,6 +2539,80 @@ it("履歴JSONの取込プレビューで候補件数を表示し、境界サイ
   );
   expect(alertMarkup(view())).not.toContain("履歴JSONを読み込めません。");
   expect(fetchMock).not.toHaveBeenCalled();
+  cleanup();
+});
+
+it("履歴JSONのファイル読込み中から更新保護状態を通知し、失敗と取消で解除する", async () => {
+  harness.slots = [];
+  const page = Object.assign(new EventTarget(), { hidden: false });
+  vi.stubGlobal("document", page);
+  const onImportState = vi.fn();
+  const session = {
+    generation: 0,
+    searchHistory: vi.fn().mockResolvedValue([]),
+  } as unknown as SyncSession;
+  const view = () => {
+    harness.cursor = 0;
+    return BattleHistory({ session, visible: true, onImportState });
+  };
+  view();
+  const cleanup = harness.effect?.() as () => void;
+  await vi.waitFor(() =>
+    expect(buttonByText(view(), "JSONをダウンロード")).toBeDefined(),
+  );
+
+  const failedRead = deferred<ArrayBuffer>();
+  selectHistoryJson(view(), { size: 1, arrayBuffer: () => failedRead.promise });
+  expect(lastHistoryImportState(onImportState)).toEqual({
+    ...emptyHistoryImportState,
+    preview: "reading",
+  });
+  expect(historyJsonInput(view())?.props.disabled).toBe(true);
+  expect(buttonByText(view(), "取消")?.props.disabled).toBe(false);
+  failedRead.reject(new Error("read failed"));
+  await failedRead.promise.catch(() => undefined);
+  await vi.waitFor(() =>
+    expect(lastHistoryImportState(onImportState)).toMatchObject({
+      preview: "unreadable",
+      importing: false,
+    }),
+  );
+
+  const canceledRead = deferred<ArrayBuffer>();
+  selectHistoryJson(view(), {
+    size: 1,
+    arrayBuffer: () => canceledRead.promise,
+  });
+  buttonByText(view(), "取消")?.props.onClick?.();
+  expect(lastHistoryImportState(onImportState)).toEqual(
+    emptyHistoryImportState,
+  );
+  canceledRead.resolve(historyJsonBytes(exportHistoryJson([])).buffer);
+  await canceledRead.promise;
+  await Promise.resolve();
+  expect(lastHistoryImportState(onImportState)).toEqual(
+    emptyHistoryImportState,
+  );
+
+  const read = deferred<ArrayBuffer>();
+  selectHistoryJson(view(), { size: 1, arrayBuffer: () => read.promise });
+  expect(lastHistoryImportState(onImportState)).toEqual({
+    ...emptyHistoryImportState,
+    preview: "reading",
+  });
+  const valid = exportHistoryJson([]);
+  read.resolve(historyJsonBytes(valid).buffer);
+  await vi.waitFor(() =>
+    expect(renderToStaticMarkup(view())).toContain("取込候補: 0件"),
+  );
+  expect(lastHistoryImportState(onImportState)).toMatchObject({
+    importing: false,
+    preview: { count: 0, rawText: valid },
+  });
+  buttonByText(view(), "取消")?.props.onClick?.();
+  expect(lastHistoryImportState(onImportState)).toEqual(
+    emptyHistoryImportState,
+  );
   cleanup();
 });
 
@@ -5210,38 +5380,72 @@ it("所有者切替で履歴JSONと自由計算の未保存状態を解除し、
           generation: number,
           owner: string | null,
         ) => void;
+        onCalculationUnsaved?: (
+          value: boolean,
+          generation: number,
+          owner: string | null,
+        ) => void;
       }>
     | undefined;
   if (!history) throw new Error("Missing BattleHistory");
+  if (!history.props.onCalculationUnsaved)
+    throw new Error("Missing history calculation safety callback");
+  const historyCalculation = history.props.onCalculationUnsaved;
+  const generation = harness.session.generation;
+  const candidate: HistoryImportState = {
+    preview: { count: 1, rawText: "{}" },
+    failure: null,
+    importing: true,
+  };
   const ready = () =>
     harness.notify({ status: "ready", pending: 0, conflicts: 0, blocked: 0 });
   expect(safety).toHaveBeenLastCalledWith(true);
-  history.props.onImportState(
-    { preview: { count: 1, rawText: "{}" }, failure: null, importing: false },
-    harness.session.generation,
-    "poke-ciel-private-trial",
-  );
-  ready();
+  history.props.onImportState(candidate, generation, "poke-ciel-private-trial");
   expect(safety).toHaveBeenLastCalledWith(false);
   history.props.onImportState(
     emptyHistoryImportState,
-    harness.session.generation,
+    generation,
     "poke-ciel-private-trial",
   );
-  ready();
+  expect(safety).toHaveBeenLastCalledWith(true);
+  historyCalculation(true, generation + 1, "poke-ciel-private-trial");
+  expect(safety).toHaveBeenLastCalledWith(true);
+  historyCalculation(true, generation, "other-owner");
+  expect(safety).toHaveBeenLastCalledWith(true);
+  historyCalculation(true, generation, "poke-ciel-private-trial");
+  expect(safety).toHaveBeenLastCalledWith(false);
+  historyCalculation(false, generation + 1, "poke-ciel-private-trial");
+  expect(safety).toHaveBeenLastCalledWith(false);
+  historyCalculation(false, generation, "other-owner");
+  expect(safety).toHaveBeenLastCalledWith(false);
+  historyCalculation(false, generation, "poke-ciel-private-trial");
+  expect(safety).toHaveBeenLastCalledWith(true);
+  historyCalculation(true, generation, "poke-ciel-private-trial");
+  history.props.onImportState(candidate, generation, "poke-ciel-private-trial");
+  expect(safety).toHaveBeenLastCalledWith(false);
+  historyCalculation(false, generation, "poke-ciel-private-trial");
+  expect(safety).toHaveBeenLastCalledWith(false);
+  history.props.onImportState(
+    emptyHistoryImportState,
+    generation,
+    "poke-ciel-private-trial",
+  );
   expect(safety).toHaveBeenLastCalledWith(true);
   calculation.props.onUnsaved(true);
   expect(safety).toHaveBeenLastCalledWith(false);
-  history.props.onImportState(
-    { preview: { count: 1, rawText: "{}" }, failure: null, importing: false },
-    harness.session.generation,
-    "poke-ciel-private-trial",
-  );
+  calculation.props.onUnsaved(false);
+  ready();
+  expect(safety).toHaveBeenLastCalledWith(true);
+  historyCalculation(true, generation, "poke-ciel-private-trial");
+  history.props.onImportState(candidate, generation, "poke-ciel-private-trial");
   expect(safety).toHaveBeenLastCalledWith(false);
   harness.notify({ status: "signed_out" });
+  harness.session.generation = generation + 1;
   harness.session.owner = "bob";
   harness.notify({ status: "ready", pending: 0, conflicts: 0, blocked: 0 });
   expect(safety).toHaveBeenLastCalledWith(false);
+  historyCalculation(true, generation, "poke-ciel-private-trial");
+  history.props.onImportState(candidate, generation, "poke-ciel-private-trial");
   const nextTicks = harness.session.tick.mock.calls.length;
   harness.timer();
   await vi.waitFor(() =>
@@ -5250,6 +5454,90 @@ it("所有者切替で履歴JSONと自由計算の未保存状態を解除し、
     ),
   );
   harness.notify({ status: "ready", pending: 0, conflicts: 0, blocked: 0 });
+  expect(safety).toHaveBeenLastCalledWith(true);
+  historyCalculation(true, generation, "poke-ciel-private-trial");
+  history.props.onImportState(candidate, generation, "poke-ciel-private-trial");
+  expect(safety).toHaveBeenLastCalledWith(true);
+  cleanup?.();
+});
+
+it("同期側が取り消した更新許可は履歴状態の解除で復活させず、次のreadyまで保持する", async () => {
+  vi.stubGlobal("window", {
+    addEventListener() {},
+    removeEventListener() {},
+    setInterval(callback: () => void) {
+      harness.timer = callback;
+    },
+    clearInterval() {},
+  });
+  vi.stubGlobal("BroadcastChannel", undefined);
+  vi.stubEnv("MODE", "private-trial");
+  harness.slots = [];
+  harness.session.generation = 0;
+  harness.session.owner = "poke-ciel-private-trial";
+  const ticks = harness.session.tick.mock.calls.length;
+  const safety = vi.fn();
+  render(safety);
+  const cleanup = harness.effect?.();
+  await vi.waitFor(() =>
+    expect(harness.session.tick.mock.calls.length).toBeGreaterThanOrEqual(
+      ticks + 2,
+    ),
+  );
+  const ready = () =>
+    harness.notify({ status: "ready", pending: 0, conflicts: 0, blocked: 0 });
+  ready();
+  const history = () =>
+    descendants(render(safety)).find((child) => child.type === BattleHistory) as
+      | ReactElement<{
+          onImportState: (
+            state: HistoryImportState,
+            generation: number,
+            owner: string | null,
+          ) => void;
+          onCalculationUnsaved?: (
+            value: boolean,
+            generation: number,
+            owner: string | null,
+          ) => void;
+        }>
+      | undefined;
+  const generation = harness.session.generation;
+  const owner = "poke-ciel-private-trial";
+  const candidate: HistoryImportState = {
+    preview: { count: 1, rawText: "{}" },
+    failure: null,
+    importing: false,
+  };
+  const historyCalculation = history()?.props.onCalculationUnsaved;
+  if (!historyCalculation) throw new Error("Missing history safety callback");
+
+  expect(safety).toHaveBeenLastCalledWith(true);
+  historyCalculation(true, generation, owner);
+  expect(safety).toHaveBeenLastCalledWith(false);
+  historyCalculation(false, generation, owner);
+  expect(safety).toHaveBeenLastCalledWith(true);
+  historyCalculation(true, generation, owner);
+  harness.unsafe();
+  historyCalculation(false, generation, owner);
+  expect(safety).toHaveBeenLastCalledWith(false);
+  expect(renderToStaticMarkup(render(safety))).toContain("未同期 0 件");
+
+  ready();
+  history()?.props.onImportState(candidate, generation, owner);
+  expect(safety).toHaveBeenLastCalledWith(false);
+  harness.unsafe();
+  history()?.props.onImportState(emptyHistoryImportState, generation, owner);
+  expect(safety).toHaveBeenLastCalledWith(false);
+
+  ready();
+  history()?.props.onImportState(
+    { ...emptyHistoryImportState, preview: "reading" },
+    generation,
+    owner,
+  );
+  expect(safety).toHaveBeenLastCalledWith(false);
+  history()?.props.onImportState(emptyHistoryImportState, generation, owner);
   expect(safety).toHaveBeenLastCalledWith(true);
   cleanup?.();
 });

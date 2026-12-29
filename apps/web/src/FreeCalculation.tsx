@@ -614,6 +614,7 @@ function Calculator({
         setPersistence(
           "仮想下書きを編集しています。保存済みの履歴やほかの版には反映しません",
         );
+        onUnsaved?.(true);
         return;
       }
       onUnsaved?.(true);
@@ -796,6 +797,7 @@ function Calculator({
                 setReport(null);
                 setError("");
                 setUnsaved(false);
+                onUnsaved?.(false);
                 setPersistence(
                   "複製時点の仮想下書きへ戻しました。保存済みの履歴は変更していません",
                 );
@@ -1164,7 +1166,7 @@ export function FreeCalculation({
           master={catalog.master}
           stale={catalog.stale}
           session={session}
-          onUnsaved={fixed ? undefined : reportUnsaved}
+          onUnsaved={reportUnsaved}
           initialDraft={catalog.draft}
           persist={!fixed}
           assumptionNote={assumptionNote}

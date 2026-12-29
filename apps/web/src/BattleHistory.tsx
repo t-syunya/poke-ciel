@@ -45,6 +45,7 @@ type BattleHistorySession = {
 };
 export type HistoryImportPreview =
   | { count: number; rawText: string }
+  | "reading"
   | "failed"
   | "too-large"
   | "unreadable"
@@ -134,6 +135,7 @@ export function BattleHistory({
   visible,
   importState,
   onImportState,
+  onCalculationUnsaved,
 }: {
   session: SyncSession;
   pendingMove?: { current: PendingTrashMove | null };
@@ -142,6 +144,11 @@ export function BattleHistory({
   importState?: HistoryImportState;
   onImportState?: (
     state: HistoryImportState,
+    generation: number,
+    owner: string | null,
+  ) => void;
+  onCalculationUnsaved?: (
+    value: boolean,
     generation: number,
     owner: string | null,
   ) => void;
@@ -319,6 +326,13 @@ export function BattleHistory({
   }, [session, filter, visible, reloadHistory, historyMode]);
   const generation = session.generation;
   const owner = session.owner;
+  const reportCalculationUnsaved = useCallback(
+    (value: boolean) => {
+      if (generation !== session.generation || owner !== session.owner) return;
+      onCalculationUnsaved?.(value, generation, owner);
+    },
+    [session, generation, owner, onCalculationUnsaved],
+  );
   function publishImportState(next: HistoryImportState) {
     if (generation !== session.generation || owner !== session.owner) return;
     if (importState === undefined) setFallbackImportState(next);
@@ -1044,12 +1058,15 @@ export function BattleHistory({
       generation === session.generation &&
       owner === session.owner;
     setRetryConfirmed(false);
-    publishImportState(emptyHistoryImportState);
-    if (!file) return;
+    if (!file) {
+      publishImportState(emptyHistoryImportState);
+      return;
+    }
     if (file.size > HISTORY_JSON_MAX_BYTES) {
       publishImportState({ ...emptyHistoryImportState, preview: "too-large" });
       return;
     }
+    publishImportState({ ...emptyHistoryImportState, preview: "reading" });
     let bytes: ArrayBuffer;
     try {
       bytes = await file.arrayBuffer();
@@ -1135,6 +1152,7 @@ export function BattleHistory({
   }
   const importPreview = currentImportState.preview;
   const importing = currentImportState.importing || importPending.current;
+  const readingImport = importPreview === "reading";
   const importError = currentImportState.failure;
   const importCandidate =
     typeof importPreview === "object" && importPreview !== null
@@ -1370,6 +1388,7 @@ export function BattleHistory({
               session={session}
               battle={comparison}
               onClose={() => setComparison(null)}
+              onUnsaved={reportCalculationUnsaved}
             />
           )}
         </>
@@ -1385,7 +1404,7 @@ export function BattleHistory({
           <input
             accept=".json,application/json"
             type="file"
-            disabled={importing || importError === "unknown"}
+            disabled={importing || readingImport || importError === "unknown"}
             onChange={(event) => {
               const file = event.currentTarget.files?.[0];
               event.currentTarget.value = "";
