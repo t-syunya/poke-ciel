@@ -3,9 +3,9 @@
 ## 目的と範囲
 
 CHG-001 rev.2 の battle・safety・inference・共通UIの受入条件を、統合済みの対戦画面で照合する。
-初回の統合確認対象HEADは `6d47904`（検証時のmain）とする。現在の作業ツリーでは `origin/main` と
-HEADが `acd0427` に進んでおり、今回の文書差分の比較元は
-`refs/remotes/origin/main`（`acd0427`）とする。デザイン基準は
+初回の統合確認対象HEADは `6d47904`（検証時のmain）、初回の文書を実装した時点の比較元は `acd0427` とする。
+前回の文書差分は `acd0427` を比較元とし、復旧後は `refs/remotes/origin/main`（`06264c3`、PR #90）を
+比較元として、tree `e690017` を確認対象とする。デザイン基準は
 `3befe9541212c3d0af871fb9193dee600966a4a4` の `MockWorkspace.tsx` と `mock.css` とする。
 
 ## 着手条件と統合対象
@@ -13,7 +13,8 @@ HEADが `acd0427` に進んでおり、今回の文書差分の比較元は
 - PCIEL-38 は、Backlogの TASK-44／53 に「PCIEL-38 の分割 1/2／2/2」とあり、各仕様の検証結果と main の PR #49（`771b2d4`）・PR #52（`5bb0dca`）が対応する。PR #30 は main の first-parent 履歴にあるマージコミット `2b2a25f` で、対象HEAD `6d47904` の祖先であることを確認した。
 - PlaneのPCIEL-48はDoneで、完了記録の[PR #88](https://github.com/t-syunya/poke-ciel/pull/88)は2026年12月29日08:12 JSTにmainへマージされた。マージコミット `6d479047ee333a627b84e9be107fb8fc3415988e` は検証対象HEADそのもので、mainのCIも成功した。
 - 統合対象は共通配色・ナビの TASK-44／53、3列と折返しの TASK-62／63、名前・画像・HPの TASK-66／67、状態と計算対象の TASK-58／61／70／73／75／76、推定・仮想条件の TASK-83／84である。子PRは main の first-parent 履歴にあり、すべて対象HEADの祖先である。対応は次のとおり。TASK-44 #49 `771b2d4`、TASK-53 #52 `5bb0dca`、TASK-58 #58 `5012a7d`、TASK-61 #63 `4a94f5f`、TASK-62 #56 `6b7ba00`、TASK-63 #59 `9b6e6d5`、TASK-66 #62 `a2a3fbe`、TASK-67 #69 `aff137b`、TASK-70 #74 `50e8581`、TASK-73 #71 `67a7a07`、TASK-75 #80 `3086276`、TASK-76 #81 `ebc7690`、TASK-83 #84 `f6558dc`、TASK-84 #88 `6d47904`。
-- 本タスクでは子実装を再実行せず、受入条件と証跡の照合だけを行う。成果物は本ファイルとBacklog記録だけで、実装・試験・設定・依存関係を変更しない。関連コミットの変更は `apps/web`、対戦E2E、CI設定、仕様・報告に限定され、`packages`、`apps/api`、`infra`、`package.json`、lockfileは変更されていない。
+- 復旧後の main は PR #90（`06264c3`、TASK-85）を含む。PR #90は履歴JSON取込の確認操作、候補保持、未保存時の更新抑止、取込中の編集ロック、本人・世代・ready照合を `BattleHistory`、`SyncStatus`、`SyncSession`、APIと関連試験へ追加した。対戦画面と共有する `SyncStatus` / `SyncSession` の更新安全性判定と排他制御も変わるが、差分照合では3列、仮想条件分離、計算表示、推定の対戦実装と関連試験に変更はない。共有部分の変更は TASK-85 の仕様と試験の範囲として扱い、本タスクで再実装しない。
+- 本タスクでは子実装を再実行せず、受入条件と証跡の照合だけを行う。成果物は本ファイルとBacklog記録だけで、実装・試験・設定・依存関係を変更しない。子PRの関連コミットの変更は `apps/web`、対戦E2E、CI設定、仕様・報告に限定され、`packages`、`apps/api`、`infra`、`package.json`、lockfileは変更されていない。
 
 ## 受入条件の照合
 
@@ -81,21 +82,32 @@ HEADが `acd0427` に進んでおり、今回の文書差分の比較元は
 
 ## 検証結果
 
-- 対象単体: `TMPDIR="$PWD/node_modules/.cache/task-88-tmp" node_modules/.bin/vitest run apps/web/src/BattleColumns.test.tsx apps/web/src/BattleDamageDisplay.test.tsx apps/web/src/BattlePresentation.test.tsx apps/web/src/BattleWorkspace.test.tsx apps/web/src/battleCalculationModel.test.ts apps/web/src/battleLayout.test.ts apps/web/src/battleLocal.test.ts apps/web/src/battlePreparation.test.ts apps/web/src/battleSync.test.ts --coverage.enabled=false` は9ファイル162件成功。
-- ビルド: `node --run build` は成功。既存の500kB超チャンク警告がある。
-- Chromium一覧: `playwright test tests/e2e/battle-workspace.spec.ts --project=chromium --list` は14件を認識した。
-- Chromium実行: ビルド後に同じ対象を実行したが、プレビューサーバーが
-  `listen EPERM: operation not permitted 127.0.0.1` で起動できず、試験本体は未実行である。
-  実ブラウザでの表示・操作・画面画像は未確認とし、PR CIの `make check-browser` へ委譲する。
-- 標準検証: 今回の文書修正前に行われた親Runnerの `make check` は成功した（共有された検証結果）。
-  文書修正後は親Runnerが再確認する。D1はMiniflareのローカル待受けを必要とするため、この実行環境で
-  `node --run test:d1` を実行できない。READMEとCIで必須のD1検証はPR CIへ委譲する。
-  PR CIは未実行であり、対象HEADのChromiumとD1の結果は未確認である。マージには対象HEADのCI成功が必要である。
+- 初回の統合確認時点（対象HEAD `6d47904`）の過去記録は次のとおり。
+  - 関連単体: `TMPDIR="$PWD/node_modules/.cache/task-88-tmp" node_modules/.bin/vitest run apps/web/src/BattleColumns.test.tsx apps/web/src/BattleDamageDisplay.test.tsx apps/web/src/BattlePresentation.test.tsx apps/web/src/BattleWorkspace.test.tsx apps/web/src/battleCalculationModel.test.ts apps/web/src/battleLayout.test.ts apps/web/src/battleLocal.test.ts apps/web/src/battlePreparation.test.ts apps/web/src/battleSync.test.ts --coverage.enabled=false` は9ファイル162件成功。
+  - ビルド: `node --run build` は成功。既存の500kB超チャンク警告がある。
+  - Chromium一覧: `playwright test tests/e2e/battle-workspace.spec.ts --project=chromium --list` は14件を認識した。
+  - Chromium実行: ビルド後に同じ対象を実行したが、プレビューサーバーが
+    `listen EPERM: operation not permitted 127.0.0.1` で起動できず、試験本体は未実行である。
+    実ブラウザでの表示・操作・画面画像は未確認とし、PR CIの `make check-browser` へ委譲する。
+- 前回比較元 `acd0427` 時点の過去記録: 文書修正前に行われた親Runnerの `make check` は成功した
+  （共有された検証結果）。文書修正後は親Runnerが再確認する。D1はMiniflareのローカル待受けを
+  必要とするため、この実行環境で `node --run test:d1` を実行できない。READMEとCIで必須の
+  D1検証はPR CIへ委譲する。
+- 復旧後（比較元 `06264c3`、確認対象 tree `e690017`）: PR #90の差分は TASK-85 の実装・関連試験・
+  仕様に限定され、対戦画面固有の3列、仮想条件分離、計算表示、推定の実装は変更されていないことを差分で照合した。
+  親Runnerから共有された `make check` は成功（`status: passed`）だが、共有結果には実行コミット／treeが
+  含まれず、tree `e690017` での実行とは断定できない。今回の変更は文書のみで、実装・試験は変更しない。
+  対象HEADのPR CIはスキップされており、ChromiumとD1の結果は対象HEADのCI成功まで未確認である。
+  マージには対象HEADのCI成功が必要である。
 
 ## 変更規模
 
-初回の統合確認対象 `6d47904` から現在の `HEAD` である `acd0427` までは、PR #89により6ファイル、
+初回の統合確認対象 `6d47904` から前回比較元 `acd0427` までは、PR #89により6ファイル、
 追加591行・削除15行の差分がある。PR #89の差分は持ち物候補の実装・関連単体・E2Eと文書のみを変更し、
 対戦画面の対象実装と関連試験は変更していない。
-現在の比較元 `refs/remotes/origin/main`（`acd0427`）に対する今回の変更は2ファイル130行
-（`docs/TASK-88.md` 101行、Backlog記録29行）で、実装・試験・設定・依存関係の変更は含まない。
+前回比較元 `acd0427` から復旧後の比較元 `refs/remotes/origin/main`（`06264c3`）までは、PR #90が13ファイルを変更し、
+追加1,325行・削除43行の差分がある。内訳は TASK-85 の実装365行、試験905行、文書・証跡98行で、
+履歴JSON取込を画面と同期層へ接続する機能とその境界試験である。PR #90の変更は main 由来で、
+このタスクの変更には含めない。
+現在の比較元 `refs/remotes/origin/main`（`06264c3`）に対する本タスクの変更は2ファイル
+142行（`docs/TASK-88.md` 113行、Backlog記録29行）で、実装・試験・設定・依存関係の変更は含まない。
