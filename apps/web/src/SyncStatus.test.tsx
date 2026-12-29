@@ -4117,6 +4117,7 @@ it("新規個体の作成競合でも候補を取得できる編集画面に入�
     session: harness.session,
     value: local,
   });
+  expect(editor?.props).not.toHaveProperty("onRulesetIdChange");
   cleanup?.();
 });
 

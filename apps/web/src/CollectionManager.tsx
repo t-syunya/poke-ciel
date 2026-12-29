@@ -19,13 +19,12 @@ import type {
   SyncSession,
 } from "../../../packages/sync/src/session.mjs";
 import { CatalogChoice, type NamedEntry } from "./CatalogChoice";
+import { CollectionReview } from "./CollectionReview";
 import {
-  CollectionReview,
-  type IndividualLegalityResult,
-} from "./CollectionReview";
-import {
+  type CollectionReviewCatalog,
   type IndividualViolationField,
   individualViolationFields,
+  reviewCollection,
 } from "./collectionReviewModel";
 import { rulesetDisplayName, statLabels } from "./freeCalculationPresentation";
 import { NatureChoice } from "./NatureChoice";
@@ -92,6 +91,65 @@ export function partyRulesetForInput(rulesetId: string) {
 
 export function partyRulesetFromInput(rulesetId: string) {
   return rulesetId === "" ? "未選択" : rulesetId;
+}
+
+async function individualSaveReview(
+  session: SyncSession,
+  value: CollectionResource,
+  rulesetId: string,
+) {
+  if (value.kind !== "individual" || rulesetId === "" || rulesetId === "未選択")
+    return null;
+  const result = await reviewCollection(session, value, {
+    dataVersion: "",
+    rulesetId,
+  });
+  return result.status === "reviewed" ? result : null;
+}
+
+function savedMessage(
+  review: Awaited<ReturnType<typeof individualSaveReview>>,
+) {
+  const notices: string[] = [];
+  if (review?.stale)
+    notices.push("端末の保存版を使用して指定ルールを検査しました。");
+  if (review?.legality.status === "illegal")
+    notices.push(
+      `警告: 指定ルールに違反しています（${review.legality.reasons.join(" / ")}）。`,
+    );
+  if (review?.legality.status === "unsupported")
+    notices.push(
+      `警告: 指定ルールを確認できませんでした（${review.legality.reasons.join(" / ")}）。`,
+    );
+  return `端末に保存しました。クラウドへの反映は同期状態を確認してください。${notices.length ? ` ${notices.join(" ")}` : ""}`;
+}
+
+type InputReviewCatalogCache = {
+  session: SyncSession;
+  generation: number;
+  draft: CollectionDraft;
+  catalog: Promise<CollectionReviewCatalog>;
+};
+
+function inputReviewCatalog(
+  session: SyncSession,
+  draft: CollectionDraft,
+  cache: { current: InputReviewCatalogCache | null },
+) {
+  const cached = cache.current;
+  if (
+    cached?.session === session &&
+    cached.generation === session.generation &&
+    cached.draft === draft
+  )
+    return cached.catalog;
+  const catalog = session.loadCatalog(null);
+  const next = { session, generation: session.generation, draft, catalog };
+  cache.current = next;
+  void catalog.catch(() => {
+    if (cache.current === next) cache.current = null;
+  });
+  return catalog;
 }
 
 export function movePartySlot(
@@ -350,6 +408,7 @@ export function CollectionFields({
   change,
   catalog,
   rulesetId,
+  onRulesetIdChange,
   copyMember,
   violations,
   showInputGuide = true,
@@ -359,6 +418,7 @@ export function CollectionFields({
   change: (value: CollectionResource) => void;
   catalog?: CollectionCatalog | undefined;
   rulesetId?: string | undefined;
+  onRulesetIdChange?: ((rulesetId: string) => void) | undefined;
   copyMember?: ((slot: number) => void) | undefined;
   violations?:
     | Partial<Record<IndividualViolationField, readonly string[]>>
@@ -456,6 +516,15 @@ export function CollectionFields({
               : "種族・フォルムと特性はカタログを取得するまで変更できず、保存済みIDを保持します。持ち物と技はIDで手入力できます。新規登録で種族を選ぶにはカタログの取得が必要です。")}
           形式検査は合法性の保証ではありません。
         </p>
+        {onRulesetIdChange && (
+          <label>
+            ルール
+            <input
+              value={rulesetId ?? ""}
+              onChange={(event) => onRulesetIdChange(event.target.value)}
+            />
+          </label>
+        )}
         {(["speciesId", "natureId", "abilityId", "itemId"] as const).map(
           (key) =>
             key === "natureId" ? (
@@ -856,23 +925,27 @@ export function CollectionManager({
   const [speciesSearchFirst, setSpeciesSearchFirst] = useState(false);
   const [detailOpen, setDetailOpen] = useState(false);
   const [registrationRulesetId, setRegistrationRulesetId] = useState("");
-  const [individualLegality, setIndividualLegality] =
-    useState<IndividualLegalityResult | null>(null);
+  const [individualLegality, setIndividualLegality] = useState<{
+    build: Extract<CollectionResource, { kind: "individual" }>["build"];
+    rulesetId: string;
+    violations: Partial<Record<IndividualViolationField, readonly string[]>>;
+    stale: boolean;
+  } | null>(null);
   const [value, setValue] = useState<CollectionResource | null>(null);
   const [destinations, setDestinations] = useState<{
     item: CollectionDraft;
     boxes: CollectionDraft[];
     nextCursor: string | null;
   } | null>(null);
-  const individualViolations =
-    value?.kind === "individual" &&
-    individualLegality?.value === value &&
+  const individualBuild = value?.kind === "individual" ? value.build : null;
+  const currentIndividualLegality =
+    individualBuild !== null &&
+    individualLegality?.build === individualBuild &&
     individualLegality.rulesetId === registrationRulesetId
-      ? individualViolationFields(
-          registrationRulesetId,
-          individualLegality.reasons,
-        )
-      : undefined;
+      ? individualLegality
+      : null;
+  const individualViolations = currentIndividualLegality?.violations;
+  const individualLegalityStale = currentIndividualLegality?.stale ?? false;
 
   function showBoxes(item: CollectionDraft, cursor?: string) {
     void perform(async (active) => {
@@ -920,7 +993,11 @@ export function CollectionManager({
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const [inputCatalogRevision, setInputCatalogRevision] = useState(0);
   const generation = useRef(0);
+  const inputCatalog = useRef<InputReviewCatalogCache | null>(null);
+  const latestValue = useRef<CollectionResource | null>(value);
+  latestValue.current = value;
   const searchingSpecies =
     speciesSearchFirst &&
     value?.kind === "individual" &&
@@ -934,6 +1011,57 @@ export function CollectionManager({
     },
     [onEditing],
   );
+  useEffect(() => {
+    void inputCatalogRevision;
+    setIndividualLegality(null);
+    const reviewedValue = latestValue.current;
+    if (
+      reviewedValue?.kind !== "individual" ||
+      individualBuild === null ||
+      draft === null ||
+      registrationRulesetId === "" ||
+      registrationRulesetId === "未選択"
+    )
+      return;
+    let active = true;
+    void inputReviewCatalog(session, draft, inputCatalog)
+      .then((catalog) =>
+        reviewCollection(
+          session,
+          reviewedValue,
+          {
+            dataVersion: "",
+            rulesetId: registrationRulesetId,
+          },
+          catalog,
+        ),
+      )
+      .then((result) => {
+        if (!active || result.status !== "reviewed") return;
+        setIndividualLegality({
+          build: individualBuild,
+          rulesetId: registrationRulesetId,
+          stale: result.stale,
+          violations: individualViolationFields(
+            registrationRulesetId,
+            result.legality.reasons,
+          ),
+        });
+      })
+      .catch(() => {
+        if (active) setIndividualLegality(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [
+    session,
+    session.generation,
+    draft,
+    individualBuild,
+    registrationRulesetId,
+    inputCatalogRevision,
+  ]);
 
   async function perform(action: (active: () => boolean) => Promise<void>) {
     const token = generation.current;
@@ -1279,7 +1407,13 @@ export function CollectionManager({
               rulesetId={
                 value.kind === "individual" ? registrationRulesetId : undefined
               }
+              onRulesetIdChange={setRegistrationRulesetId}
+              onCatalogLoaded={() => {
+                inputCatalog.current = null;
+                setInputCatalogRevision((revision) => revision + 1);
+              }}
               violations={individualViolations}
+              legalityStale={individualLegalityStale}
               speciesSearchOnly={searchingSpecies && !individualDialogFlow}
               registrationDialog={
                 individualDialogFlow
@@ -1299,13 +1433,6 @@ export function CollectionManager({
                       },
                       content: (
                         <>
-                          <CollectionReview
-                            session={session}
-                            value={value}
-                            rulesetId={registrationRulesetId}
-                            onRulesetIdChange={setRegistrationRulesetId}
-                            onIndividualLegality={setIndividualLegality}
-                          />
                           <div className="collection-detail-actions">
                             <button
                               type="button"
@@ -1321,6 +1448,12 @@ export function CollectionManager({
                               onClick={() =>
                                 void perform(async (active) => {
                                   assertOwnStatPoints(value);
+                                  const review = await individualSaveReview(
+                                    session,
+                                    value,
+                                    registrationRulesetId,
+                                  );
+                                  if (!active()) return;
                                   await session.createCollection(value);
                                   if (!active()) return;
                                   const next = newCollection(
@@ -1340,9 +1473,7 @@ export function CollectionManager({
                                   setItems([]);
                                   setLocalItems([]);
                                   setCursor(null);
-                                  setMessage(
-                                    "端末に保存しました。クラウドへの反映は同期状態を確認してください。",
-                                  );
+                                  setMessage(savedMessage(review));
                                 })
                               }
                             >
@@ -1373,15 +1504,7 @@ export function CollectionManager({
             />
             {!individualDialogFlow && !searchingSpecies && (
               <>
-                {value.kind === "individual" ? (
-                  <CollectionReview
-                    session={session}
-                    value={value}
-                    rulesetId={registrationRulesetId}
-                    onRulesetIdChange={setRegistrationRulesetId}
-                    onIndividualLegality={setIndividualLegality}
-                  />
-                ) : (
+                {value.kind === "party" && (
                   <CollectionReview session={session} value={value} />
                 )}
                 <button
@@ -1389,6 +1512,12 @@ export function CollectionManager({
                   onClick={() =>
                     void perform(async (active) => {
                       assertOwnStatPoints(value);
+                      const review = await individualSaveReview(
+                        session,
+                        value,
+                        registrationRulesetId,
+                      );
+                      if (!active()) return;
                       if (creating) await session.createCollection(value);
                       else await session.saveCollectionLocally(draft, value);
                       if (!active()) return;
@@ -1402,9 +1531,7 @@ export function CollectionManager({
                       setLocalItems([]);
                       setCursor(null);
                       onEditing(false);
-                      setMessage(
-                        "端末に保存しました。クラウドへの反映は同期状態を確認してください。",
-                      );
+                      setMessage(savedMessage(review));
                     })
                   }
                 >
@@ -1432,8 +1559,11 @@ export function CollectionCatalogEditor({
   value,
   change,
   rulesetId,
+  onRulesetIdChange,
+  onCatalogLoaded,
   copyMember,
   violations,
+  legalityStale = false,
   speciesSearchOnly = false,
   registrationDialog,
 }: {
@@ -1441,10 +1571,13 @@ export function CollectionCatalogEditor({
   value: CollectionResource;
   change: (value: CollectionResource) => void;
   rulesetId?: string | undefined;
+  onRulesetIdChange?: ((rulesetId: string) => void) | undefined;
+  onCatalogLoaded?: ((catalog: CollectionReviewCatalog) => void) | undefined;
   copyMember?: ((slot: number) => void) | undefined;
   violations?:
     | Partial<Record<IndividualViolationField, readonly string[]>>
     | undefined;
+  legalityStale?: boolean;
   speciesSearchOnly?: boolean;
   registrationDialog?:
     | {
@@ -1461,14 +1594,14 @@ export function CollectionCatalogEditor({
   const [catalog, setCatalog] = useState<CollectionCatalog>();
   const [message, setMessage] = useState("");
   const [failed, setFailed] = useState(false);
-  const latest = useRef({ value, change });
+  const latest = useRef({ value, change, onCatalogLoaded });
   const dialog = useRef<HTMLDialogElement>(null);
   const dialogTitle = useRef<HTMLHeadingElement>(null);
   const errorAlert = useRef<HTMLParagraphElement>(null);
   const searchArea = useRef<HTMLDivElement>(null);
   const dialogWasOpen = useRef(false);
   const titleId = useId();
-  latest.current = { value, change };
+  latest.current = { value, change, onCatalogLoaded };
   const selectedVersion =
     value.kind === "party" && value.dataVersion !== "未選択"
       ? value.dataVersion
@@ -1487,6 +1620,7 @@ export function CollectionCatalogEditor({
         if (!active) return;
         if (selectedVersion && result.dataVersion !== selectedVersion)
           throw new TypeError("Version mismatch");
+        latest.current.onCatalogLoaded?.(result);
         setCatalog(result.master as CollectionCatalog);
         const currentState = latest.current;
         const current = currentState.value;
@@ -1497,10 +1631,16 @@ export function CollectionCatalogEditor({
             engineVersion: "m02-v2",
           });
         }
+        const guidance =
+          value.kind === "party"
+            ? "合法性は別途検査してください。"
+            : onRulesetIdChange
+              ? "指定ルールは入力時と保存時に自動検査します。"
+              : "";
         setMessage(
           result.status === "stale"
-            ? "端末の保存版で検索しています。合法性は別途検査してください。"
-            : "検索できます。合法性は別途検査してください。",
+            ? `端末の保存版で検索しています。${guidance}`
+            : `検索できます。${guidance}`,
         );
       })
       .catch(() => {
@@ -1514,7 +1654,7 @@ export function CollectionCatalogEditor({
     return () => {
       active = false;
     };
-  }, [session, selectedVersion, retry, value.kind]);
+  }, [session, selectedVersion, retry, value.kind, onRulesetIdChange]);
   useEffect(() => {
     if (!registrationDialog?.open) return;
     const current = dialog.current;
@@ -1569,10 +1709,18 @@ export function CollectionCatalogEditor({
       )}
     </>
   );
+  const legalityNotice = value.kind === "individual" && legalityStale && (
+    <p>端末の保存版を使用して指定ルールを検査しています。</p>
+  );
+  const detailDialogOpen =
+    !!registrationDialog?.open &&
+    value.kind === "individual" &&
+    value.build.speciesId !== "";
   if (registrationDialog)
     return (
       <>
         {status}
+        {!detailDialogOpen && legalityNotice}
         <div ref={searchArea}>
           <CollectionFields
             key={value.id}
@@ -1580,53 +1728,56 @@ export function CollectionCatalogEditor({
             change={changeSearch}
             catalog={catalog}
             rulesetId={rulesetId}
+            onRulesetIdChange={onRulesetIdChange}
             copyMember={copyMember}
             violations={violations}
             speciesSearchOnly
           />
         </div>
-        {registrationDialog.open &&
-          value.kind === "individual" &&
-          value.build.speciesId !== "" && (
-            <dialog
-              ref={dialog}
-              className="collection-detail-dialog"
-              aria-labelledby={titleId}
-              closedby={registrationDialog.disabled ? "none" : "closerequest"}
-              onCancel={(event) => {
-                event.preventDefault();
-                registrationDialog.onCancel();
-              }}
-            >
-              <h3 id={titleId} ref={dialogTitle} tabIndex={-1}>
-                個体の詳細入力
-              </h3>
-              {registrationDialog.error && (
-                <p ref={errorAlert} role="alert" tabIndex={-1}>
-                  {registrationDialog.error}
-                </p>
-              )}
-              <CollectionFields
-                value={value}
-                change={changeDetail}
-                catalog={catalog}
-                rulesetId={rulesetId}
-                copyMember={copyMember}
-                violations={violations}
-              />
-              {registrationDialog.content}
-            </dialog>
-          )}
+        {detailDialogOpen && (
+          <dialog
+            ref={dialog}
+            className="collection-detail-dialog"
+            aria-labelledby={titleId}
+            closedby={registrationDialog.disabled ? "none" : "closerequest"}
+            onCancel={(event) => {
+              event.preventDefault();
+              registrationDialog.onCancel();
+            }}
+          >
+            <h3 id={titleId} ref={dialogTitle} tabIndex={-1}>
+              個体の詳細入力
+            </h3>
+            {registrationDialog.error && (
+              <p ref={errorAlert} role="alert" tabIndex={-1}>
+                {registrationDialog.error}
+              </p>
+            )}
+            {legalityNotice}
+            <CollectionFields
+              value={value}
+              change={changeDetail}
+              catalog={catalog}
+              rulesetId={rulesetId}
+              onRulesetIdChange={onRulesetIdChange}
+              copyMember={copyMember}
+              violations={violations}
+            />
+            {registrationDialog.content}
+          </dialog>
+        )}
       </>
     );
   return (
     <>
       {status}
+      {legalityNotice}
       <CollectionFields
         value={value}
         change={change}
         catalog={catalog}
         rulesetId={rulesetId}
+        onRulesetIdChange={onRulesetIdChange}
         copyMember={copyMember}
         violations={violations}
         speciesSearchOnly={speciesSearchOnly}

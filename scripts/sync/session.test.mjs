@@ -3070,7 +3070,7 @@ test("collection discovery rejects wrong kinds, delayed identities and revoked a
   }
 });
 
-function catalogEnvelope() {
+function catalogEnvelope(version) {
   const source = readFileSync(
     new URL("../../tests/fixtures/master/synthetic-v1.json", import.meta.url),
   );
@@ -3080,9 +3080,10 @@ function catalogEnvelope() {
     ),
   );
   const master = generate(source, pin);
+  if (version) master.dataVersion = version;
   return {
     schemaVersion: 1,
-    dataVersion: master.dataVersion,
+    dataVersion: version ?? master.dataVersion,
     sha256: hash(encode(master)),
     master,
   };
@@ -3198,6 +3199,136 @@ test("catalog session rejects late opens and responses and closes on authenticat
     assert.equal(writes, 0);
     assert.equal(closed, 1);
     assert.equal(f.session.owner, null);
+  }
+});
+
+test("catalog session keeps the newest latest response when responses finish out of order", async () => {
+  const f = fixture();
+  await f.session.tick();
+  const old = catalogEnvelope("m04-old");
+  const current = catalogEnvelope("m04-new");
+  let latest = null;
+  const versions = new Map();
+  f.session.openMaster = async () => ({
+    read: async (version) =>
+      structuredClone(
+        version === null ? latest : (versions.get(version) ?? null),
+      ),
+    save: async (value, makeLatest) => {
+      versions.set(value.dataVersion, structuredClone(value));
+      if (makeLatest) latest = structuredClone(value);
+    },
+    close() {},
+  });
+  let startedOld;
+  let startedCurrent;
+  let releaseOld;
+  let releaseCurrent;
+  const oldStarted = new Promise((resolve) => {
+    startedOld = resolve;
+  });
+  const currentStarted = new Promise((resolve) => {
+    startedCurrent = resolve;
+  });
+  const holdOld = new Promise((resolve) => {
+    releaseOld = resolve;
+  });
+  const holdCurrent = new Promise((resolve) => {
+    releaseCurrent = resolve;
+  });
+  let calls = 0;
+  f.session.request = async () => {
+    calls++;
+    if (calls === 1) {
+      startedOld();
+      await holdOld;
+      return Response.json(old);
+    }
+    startedCurrent();
+    await holdCurrent;
+    return Response.json(current);
+  };
+  const oldLoad = f.session.loadCatalog();
+  await oldStarted;
+  const currentLoad = f.session.loadCatalog();
+  await currentStarted;
+  releaseCurrent();
+  assert.equal((await currentLoad).dataVersion, "m04-new");
+  releaseOld();
+  assert.equal((await oldLoad).dataVersion, "m04-old");
+  assert.equal(latest?.dataVersion, "m04-new");
+  f.session.request = async () => {
+    throw new Error("offline");
+  };
+  const offline = await f.session.loadCatalog();
+  assert.equal(offline.status, "stale");
+  assert.equal(offline.dataVersion, "m04-new");
+  f.session.hide();
+});
+
+test("catalog session keeps a successful older request when a newer request fails", async () => {
+  for (const failure of ["503", "offline"]) {
+    const f = fixture();
+    await f.session.tick();
+    const older = catalogEnvelope("m04-older");
+    let latest = null;
+    const versions = new Map();
+    f.session.openMaster = async () => ({
+      read: async (version) =>
+        structuredClone(
+          version === null ? latest : (versions.get(version) ?? null),
+        ),
+      save: async (value, makeLatest) => {
+        versions.set(value.dataVersion, structuredClone(value));
+        if (makeLatest) latest = structuredClone(value);
+      },
+      close() {},
+    });
+    let startedOlder;
+    let releaseOlder;
+    let startedFailure;
+    let releaseFailure;
+    const olderStarted = new Promise((resolve) => {
+      startedOlder = resolve;
+    });
+    const holdOlder = new Promise((resolve) => {
+      releaseOlder = resolve;
+    });
+    const failureStarted = new Promise((resolve) => {
+      startedFailure = resolve;
+    });
+    const holdFailure = new Promise((resolve) => {
+      releaseFailure = resolve;
+    });
+    let calls = 0;
+    f.session.request = async () => {
+      calls++;
+      if (calls === 1) {
+        startedOlder();
+        await holdOlder;
+        return Response.json(older);
+      }
+      startedFailure();
+      await holdFailure;
+      if (failure === "503") return new Response(null, { status: 503 });
+      throw new Error("offline");
+    };
+    const olderLoad = f.session.loadCatalog();
+    await olderStarted;
+    const failedLoad = f.session.loadCatalog();
+    await failureStarted;
+    releaseFailure();
+    await assert.rejects(failedLoad, /catalog unavailable/);
+    releaseOlder();
+    assert.equal((await olderLoad).dataVersion, "m04-older");
+    assert.equal(latest?.dataVersion, "m04-older");
+    f.session.request = async () => {
+      throw new Error("offline");
+    };
+    const offline = await f.session.loadCatalog();
+    assert.equal(offline.status, "stale");
+    assert.equal(offline.dataVersion, "m04-older");
+    f.session.hide();
   }
 });
 
