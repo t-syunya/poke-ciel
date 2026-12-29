@@ -1,10 +1,16 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { battleSchema } from "../../../packages/domain/src/battle";
+import {
+  battleSchema,
+  checkBattleStart,
+  setSelection,
+} from "../../../packages/domain/src/battle";
 import {
   individualSchema,
   partySchema,
   showdownIdSchema,
+  uuidSchema,
 } from "../../../packages/domain/src/index";
+import { checkTeam } from "../../../packages/master/src/catalog.mjs";
 import { SyncSession } from "../../../packages/sync/src/session.mjs";
 import rawBuild from "../../../tests/fixtures/domain/build-v1.json";
 import fixture from "../../../tests/fixtures/m04-catalog.json";
@@ -135,6 +141,115 @@ it("認証済み読取と固定カタログから合法な開始時コピーを�
   if (!member?.startBuild) throw new Error("Copy required");
   member.startBuild.moves.length = 0;
   expect(individual).toEqual(before);
+});
+
+it("開始判定はルール未指定で保存した個体にも対戦に固定したルールを適用し、判定結果と理由を返す", async () => {
+  const api = session();
+  const prepared = await prepareSessionBattle(api, party.id, options);
+  prepared.complete();
+  const member = prepared.battle.own[0];
+  if (!member) throw new Error("Member required");
+  const selected = setSelection(prepared.battle, "own", member.id, {
+    status: "selected",
+    order: 1,
+  });
+  const before = structuredClone(selected);
+  const review = (input: unknown) =>
+    checkBattleStart(input, (rulesetId, builds) =>
+      checkTeam(fixture.master, rulesetId, builds),
+    );
+  expect(review(selected)).toEqual({ status: "legal", reasons: [] });
+  const illegal = structuredClone(selected);
+  if (!illegal.own[0]?.startBuild) throw new Error("Start build required");
+  illegal.own[0].startBuild.level = 51;
+  illegal.own[0].startBuild.moves = [showdownIdSchema.parse("unknown")];
+  expect(review(illegal)).toEqual({
+    status: "illegal",
+    reasons: ["Level", "Moves unavailable"],
+  });
+  const empty = structuredClone(selected);
+  if (!empty.latest) throw new Error("Latest state required");
+  empty.own = Array(6).fill(null);
+  empty.latest.activeSlots.own = [];
+  empty.latest.pokemon = [];
+  expect(review(empty)).toEqual({ status: "illegal", reasons: ["Team size"] });
+  expect(
+    review({
+      ...selected,
+      versions: { ...selected.versions, rulesetId: "missing" },
+    }),
+  ).toEqual({
+    status: "unsupported",
+    reasons: ["Unknown or unsupported ruleset"],
+  });
+  expect(
+    review({
+      ...selected,
+      versions: { ...selected.versions, rulesetId: "未選択" },
+    }),
+  ).toEqual({ status: "unrestricted", reasons: [] });
+  expect(selected).toEqual(before);
+});
+
+it("開始判定は選出状態や空枠を含む自軍の全構築を再検査し、元の選出を変えない", async () => {
+  const api = session();
+  const prepared = await prepareSessionBattle(api, party.id, options);
+  prepared.complete();
+  const member = prepared.battle.own[0];
+  if (!member) throw new Error("Member required");
+  const selected = setSelection(prepared.battle, "own", member.id, {
+    status: "selected",
+    order: 1,
+  });
+  if (!selected.latest) throw new Error("Latest state required");
+  const violating = structuredClone(member);
+  violating.id = uuidSchema.parse("00000000-0000-4000-8000-000000000005");
+  violating.revealed.pokemonId = violating.id;
+  if (!violating.startBuild) throw new Error("Start build required");
+  violating.startBuild = {
+    ...violating.startBuild,
+    id: uuidSchema.parse("00000000-0000-4000-8000-000000000006"),
+    level: 51,
+    moves: [showdownIdSchema.parse("unknown")],
+  };
+  const state = selected.latest.pokemon[0];
+  if (!state) throw new Error("Pokemon state required");
+  const battle = structuredClone(selected);
+  battle.own[5] = violating;
+  battle.latest?.pokemon.push({
+    ...structuredClone(state),
+    pokemonId: violating.id,
+  });
+  const before = structuredClone(battle);
+  expect(
+    checkBattleStart(battle, (rulesetId, builds) =>
+      checkTeam(fixture.master, rulesetId, builds),
+    ),
+  ).toEqual({
+    status: "illegal",
+    reasons: ["Species clause", "Level", "Moves unavailable"],
+  });
+  expect(battle).toEqual(before);
+  expect(battle.own[0]?.selection).toEqual({ status: "selected", order: 1 });
+  expect(battle.own[5]?.selection).toEqual({ status: "unknown", order: null });
+});
+
+it("既存の対戦復元では開始時のルール再検査を行わず、保存済み入力を返す", async () => {
+  const api = session();
+  const prepared = await prepareSessionBattle(api, party.id, options);
+  prepared.complete();
+  const restored = structuredClone(prepared.battle);
+  const member = restored.own[0];
+  if (!member?.startBuild) throw new Error("Start build required");
+  member.startBuild.moves = [showdownIdSchema.parse("unknown")];
+  localStorage.setItem(
+    `poke-ciel-battle-start-v1:${JSON.stringify([api.owner, party.id])}`,
+    JSON.stringify(restored),
+  );
+  api.loadCollection.mockClear();
+  const result = await prepareSessionBattle(api, party.id, options);
+  expect(result.battle).toEqual(restored);
+  expect(api.loadCollection).not.toHaveBeenCalled();
 });
 
 it("不一致参照・未知エンジン・未知カタログ・非合法構築を拒否する", async () => {
