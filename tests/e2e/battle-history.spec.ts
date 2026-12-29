@@ -153,6 +153,18 @@ async function openHistory(page: Page) {
   return page.locator("#workspace-history");
 }
 
+async function mockWaitingServiceWorker(page: Page) {
+  await page.addInitScript(() => {
+    const waiting = Object.assign(new EventTarget(), { postMessage() {} });
+    const registration = Object.assign(new EventTarget(), { waiting });
+    const container = Object.assign(new EventTarget(), {
+      controller: {},
+      register: async () => registration,
+    });
+    Object.defineProperty(navigator, "serviceWorker", { value: container });
+  });
+}
+
 test.beforeEach(async ({ page }) => {
   await mockOwner(page, owner);
 });
@@ -165,6 +177,8 @@ test("本人一覧を開始日時の両端と全条件で検索し詳細・空�
   const importBodies: string[] = [];
   const importStatuses = [400, 503];
   const importedId = uuidSchema.parse(crypto.randomUUID());
+  let holdImport = false;
+  let releaseImport = () => {};
   let listed = items;
   page.on("request", (request) => {
     if (
@@ -180,6 +194,12 @@ test("本人一覧を開始日時の両端と全条件で検索し詳細・空�
   });
   await page.route("**/api/history/import", async (route) => {
     importBodies.push(route.request().postData() ?? "");
+    if (holdImport) {
+      holdImport = false;
+      await new Promise<void>((resolve) => {
+        releaseImport = () => resolve();
+      });
+    }
     const status = importStatuses.shift();
     if (status) return route.fulfill({ status, json: {} });
     expect(route.request().headers()["x-expected-owner"]).toBe(owner);
@@ -193,7 +213,12 @@ test("本人一覧を開始日時の両端と全条件で検索し詳細・空�
     ];
     return route.fulfill({ json: { imported: 1, resourceIds: [importedId] } });
   });
+  await mockWaitingServiceWorker(page);
   const view = await openHistory(page);
+  const applyUpdate = page.getByRole("button", {
+    name: "保存を終えて更新を適用",
+  });
+  await expect(applyUpdate).toBeEnabled();
   const search = view.getByText("履歴を検索");
   const summary = view.locator("summary");
   await expect(summary).toContainText(payload.startedAt);
@@ -222,14 +247,23 @@ test("本人一覧を開始日時の両端と全条件で検索し詳細・空�
   const downloadedJson = await readFile(jsonPath, "utf8");
   await view.getByLabel("履歴JSONファイル").setInputFiles(jsonPath);
   await expect(view.getByText("取込候補: 1件", { exact: true })).toBeVisible();
+  await expect(applyUpdate).toBeDisabled();
   await expect(view.getByRole("button", { name: "取り込む" })).toBeEnabled();
   await view.getByRole("button", { name: "取消" }).click();
   await expect(view.getByText("取込候補: 1件", { exact: true })).toHaveCount(0);
+  await expect(applyUpdate).toBeEnabled();
   expect(writes).toEqual([]);
   expect(importBodies).toEqual([]);
   await view.getByLabel("履歴JSONファイル").setInputFiles(jsonPath);
   await expect(view.getByText("取込候補: 1件", { exact: true })).toBeVisible();
+  await expect(applyUpdate).toBeDisabled();
+  holdImport = true;
   await view.getByRole("button", { name: "取り込む" }).click();
+  await expect.poll(() => importBodies.length).toBe(1);
+  await expect(view.getByRole("button", { name: "取り込む" })).toBeDisabled();
+  await expect(view.getByText("取込候補: 1件", { exact: true })).toBeVisible();
+  await expect(applyUpdate).toBeDisabled();
+  releaseImport();
   await expect(
     view.getByRole("alert").filter({
       hasText: "履歴JSONを取り込めませんでした。候補は保持しています。",
@@ -237,6 +271,7 @@ test("本人一覧を開始日時の両端と全条件で検索し詳細・空�
   ).toBeVisible();
   await expect(view.getByText("取込候補: 1件", { exact: true })).toBeVisible();
   await expect(view.getByRole("button", { name: "取り込む" })).toBeEnabled();
+  await expect(applyUpdate).toBeDisabled();
   expect(requests).toBe(2);
   expect(importBodies).toEqual([downloadedJson]);
   expect(writes).toHaveLength(1);
@@ -250,11 +285,13 @@ test("本人一覧を開始日時の両端と全条件で検索し詳細・空�
   await expect(view.getByText("取込候補: 1件", { exact: true })).toBeVisible();
   await expect(view.getByRole("button", { name: "取り込む" })).toBeDisabled();
   await expect(view.getByLabel("履歴JSONファイル")).toBeDisabled();
+  await expect(applyUpdate).toBeDisabled();
   await view.getByRole("checkbox").check();
   await expect(view.getByRole("button", { name: "取り込む" })).toBeEnabled();
   await view.getByRole("button", { name: "取り込む" }).click();
   await expect(view.getByText("取込候補: 1件", { exact: true })).toHaveCount(0);
   await expect(view.getByRole("alert")).toHaveCount(0);
+  await expect(applyUpdate).toBeEnabled();
   await expect.poll(() => requests).toBe(3);
   await expect(summary).toHaveCount(2);
   expect(importBodies).toEqual([
@@ -565,15 +602,7 @@ test("履歴の当時版と最新版を独立した仮想下書きで比較す�
       json: path === "/api/catalog" ? latest : recorded,
     });
   });
-  await page.addInitScript(() => {
-    const waiting = Object.assign(new EventTarget(), { postMessage() {} });
-    const registration = Object.assign(new EventTarget(), { waiting });
-    const container = Object.assign(new EventTarget(), {
-      controller: {},
-      register: async () => registration,
-    });
-    Object.defineProperty(navigator, "serviceWorker", { value: container });
-  });
+  await mockWaitingServiceWorker(page);
   const history = await openHistory(page);
   await history.locator("summary").click();
   await history.getByRole("button", { name: "当時版と最新版を比較" }).click();
@@ -745,7 +774,7 @@ test("履歴の当時版と最新版を独立した仮想下書きで比較す�
   const applyUpdate = page.getByRole("button", {
     name: "保存を終えて更新を適用",
   });
-  await expect(applyUpdate).toBeEnabled();
+  await expect(applyUpdate).toBeDisabled();
   let identityResponses = 0;
   const synced = new Promise<void>((resolve) => {
     const listener = (response: { url(): string }) => {
@@ -759,7 +788,7 @@ test("履歴の当時版と最新版を独立した仮想下書きで比較す�
   });
   await page.evaluate(() => window.dispatchEvent(new Event("online")));
   await synced;
-  await expect(applyUpdate).toBeEnabled();
+  await expect(applyUpdate).toBeDisabled();
   await expect(
     recordedView
       .getByRole("group", { name: "攻撃側", exact: true })
@@ -825,6 +854,7 @@ test("履歴の当時版と最新版を独立した仮想下書きで比較す�
   await expect(
     recordedView.getByRole("button", { name: "仮想編集を複製時点へ戻す" }),
   ).toHaveCount(0);
+  await expect(applyUpdate).toBeEnabled();
   expect(
     await page.evaluate(() =>
       Object.keys(localStorage).filter((key) =>
@@ -832,8 +862,64 @@ test("履歴の当時版と最新版を独立した仮想下書きで比較す�
       ),
     ),
   ).toEqual([]);
+  await page.unroute(`**/api/resources/${imported.id}`);
+  let stableImportRequests = 0;
+  let releaseStableImport!: () => void;
+  const stableImportGate = new Promise<void>((resolve) => {
+    releaseStableImport = resolve;
+  });
+  await page.route(`**/api/resources/${imported.id}`, async (route) => {
+    stableImportRequests++;
+    await stableImportGate;
+    await route.fulfill({
+      json: {
+        resourceId: imported.id,
+        revision: imported.revision,
+        payload: imported,
+      },
+    });
+  });
+  await recordedView.getByLabel("個体ID", { exact: true }).fill(imported.id);
+  await recordedView
+    .getByRole("button", { name: "個体を仮想下書きへ読み込む" })
+    .click();
+  await expect.poll(() => stableImportRequests).toBe(1);
+  let identityResponsesAfterImport = 0;
+  const rerendered = new Promise<void>((resolve) => {
+    const listener = (response: { url(): string }) => {
+      if (new URL(response.url()).pathname !== "/api/me") return;
+      identityResponsesAfterImport++;
+      if (identityResponsesAfterImport < 2) return;
+      page.off("response", listener);
+      resolve();
+    };
+    page.on("response", listener);
+  });
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await rerendered;
+  await page.waitForTimeout(100);
+  expect(stableImportRequests).toBe(1);
+  const stableResponse = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === `/api/resources/${imported.id}`,
+  );
+  releaseStableImport();
+  await stableResponse;
+  await expect(
+    recordedView
+      .getByRole("group", { name: "攻撃側", exact: true })
+      .getByLabel("攻撃配分", { exact: true }),
+  ).toHaveValue("32");
+  await expect(applyUpdate).toBeDisabled();
+  await recordedView
+    .getByRole("button", { name: "仮想編集を複製時点へ戻す" })
+    .click();
+  await expect(applyUpdate).toBeEnabled();
+  await recordedAttackRank.fill("1");
+  await expect(applyUpdate).toBeDisabled();
   await comparison.getByRole("button", { name: "比較を閉じる" }).click();
   await expect(comparison).toHaveCount(0);
+  await expect(applyUpdate).toBeEnabled();
 });
 
 test("比較中に別の履歴へ切り替えると、切り替え先の個体を対象にする", async ({

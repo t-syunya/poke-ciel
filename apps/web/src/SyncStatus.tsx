@@ -245,6 +245,47 @@ export function SyncStatus({
   const battleEditing = useRef(false);
   const battleRecovering = useRef(true);
   const [battleRecoveryMessage, setBattleRecoveryMessage] = useState("");
+  const calculationUnsaved = useRef(false);
+  const publishUpdateSafety = useCallback(
+    (value: Status) => {
+      const session = current.current;
+      const imported = historyImport.current;
+      const calculation = historyCalculationUnsaved.current;
+      const activeImport =
+        !!imported &&
+        !!session &&
+        imported.owner === session.owner &&
+        imported.generation === session.generation
+          ? imported.state
+          : null;
+      const activeCalculation =
+        !!calculation &&
+        !!session &&
+        calculation.owner === session.owner &&
+        calculation.generation === session.generation &&
+        calculation.value;
+      onUpdateSafety(
+        value.status === "ready" &&
+          (value.pending ?? 0) === 0 &&
+          (value.conflicts ?? 0) === 0 &&
+          (value.blocked ?? 0) === 0 &&
+          !editing.current &&
+          !collectionEditing.current &&
+          !battleEditing.current &&
+          !battleRecovering.current &&
+          !calculationUnsaved.current &&
+          !(
+            activeImport &&
+            (activeImport.importing ||
+              activeImport.preview === "reading" ||
+              hasHistoryImportCandidate(activeImport))
+          ) &&
+          !activeCalculation &&
+          !temporaryEditing.current,
+      );
+    },
+    [onUpdateSafety],
+  );
   const onBattleEditing = useCallback(
     (value: boolean) => {
       battleEditing.current = value;
@@ -252,13 +293,27 @@ export function SyncStatus({
     },
     [onUpdateSafety],
   );
-  const calculationUnsaved = useRef(false);
   const onCalculationUnsaved = useCallback(
     (value: boolean) => {
       calculationUnsaved.current = value;
       if (value) onUpdateSafety(false);
     },
     [onUpdateSafety],
+  );
+  const onHistoryCalculationUnsaved = useCallback(
+    (value: boolean, generation: number, owner: string | null) => {
+      const session = current.current;
+      if (
+        !session ||
+        owner === null ||
+        session.generation !== generation ||
+        session.owner !== owner
+      )
+        return;
+      historyCalculationUnsaved.current = { owner, generation, value };
+      publishUpdateSafety(statusRef.current);
+    },
+    [publishUpdateSafety],
   );
   const [resolving, setResolving] = useState(false);
   const current = useRef<SyncSession | null>(null);
@@ -280,15 +335,21 @@ export function SyncStatus({
         return;
       historyImport.current = { owner, generation, state };
       setHistoryImportRevision((value) => value + 1);
-      if (hasHistoryImportCandidate(state)) onUpdateSafety(false);
+      publishUpdateSafety(statusRef.current);
     },
-    [onUpdateSafety],
+    [publishUpdateSafety],
   );
   const loggedOut = useRef(false);
   const broadcast = useRef<BroadcastChannel | null>(null);
   const pendingMove = useRef<PendingTrashMove | null>(null);
   const pendingRestore = useRef<PendingTrashRestore | null>(null);
   const historyEpoch = useRef(0);
+  const statusRef = useRef<Status>({ status: "offline" });
+  const historyCalculationUnsaved = useRef<{
+    owner: string;
+    generation: number;
+    value: boolean;
+  } | null>(null);
   const onTemporaryEditing = useCallback(
     (value: boolean) => {
       temporaryEditing.current = value;
@@ -307,11 +368,18 @@ export function SyncStatus({
     let active = true;
     const session = new SyncSession({
       onUnsafe: () => {
-        if (active) onUpdateSafety(false);
+        if (!active) return;
+        statusRef.current = { status: "offline" };
+        onUpdateSafety(false);
       },
       notify: (value) => {
         if (!active) return;
-        if (value.status !== "ready") historyEpoch.current++;
+        statusRef.current = value;
+        if (value.status !== "ready") {
+          historyEpoch.current++;
+          if (historyImport.current?.state.preview === "reading")
+            historyImport.current = null;
+        }
         setState(value);
         if (value.status === "ready") {
           setAuthenticated(true);
@@ -322,6 +390,13 @@ export function SyncStatus({
               imported.generation !== session.generation)
           )
             historyImport.current = null;
+          const calculation = historyCalculationUnsaved.current;
+          if (
+            calculation &&
+            (calculation.owner !== session.owner ||
+              calculation.generation !== session.generation)
+          )
+            historyCalculationUnsaved.current = null;
         }
         if (value.status === "signed_out") {
           battleRecovering.current = true;
@@ -337,24 +412,10 @@ export function SyncStatus({
           setResourceId("");
           editing.current = false;
           calculationUnsaved.current = false;
+          historyCalculationUnsaved.current = null;
           historyImport.current = null;
         }
-        const historyUnsaved =
-          !!historyImport.current &&
-          hasHistoryImportCandidate(historyImport.current.state);
-        onUpdateSafety(
-          value.status === "ready" &&
-            value.pending === 0 &&
-            value.conflicts === 0 &&
-            value.blocked === 0 &&
-            !editing.current &&
-            !collectionEditing.current &&
-            !battleEditing.current &&
-            !battleRecovering.current &&
-            !calculationUnsaved.current &&
-            !historyUnsaved &&
-            !temporaryEditing.current,
-        );
+        publishUpdateSafety(value);
       },
     });
     current.current = session;
@@ -419,7 +480,7 @@ export function SyncStatus({
       current.current = null;
       session.hide();
     };
-  }, [onUpdateSafety]);
+  }, [onUpdateSafety, publishUpdateSafety]);
   const historySession = current.current;
   const activeHistoryImport =
     historySession &&
@@ -461,6 +522,7 @@ export function SyncStatus({
               visible={workspacePage === "history"}
               importState={activeHistoryImport}
               onImportState={onHistoryImportState}
+              onCalculationUnsaved={onHistoryCalculationUnsaved}
             />
           ) : null
         }

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type Battle, battleSchema } from "../../../packages/domain/src/battle";
 import type { SyncSession } from "../../../packages/sync/src/session.mjs";
 import { type CatalogMaster, FreeCalculation } from "./FreeCalculation";
@@ -15,10 +15,12 @@ export function HistoryCalculation({
   session,
   battle,
   onClose,
+  onUnsaved,
 }: {
   session: SyncSession;
   battle: Battle | HistoryBattle;
   onClose: () => void;
+  onUnsaved?: ((value: boolean) => void) | undefined;
 }) {
   const stableBattle = useMemo(() => battleSchema.parse(battle), [battle]);
   const candidates = useMemo(
@@ -28,6 +30,30 @@ export function HistoryCalculation({
   const [targets, setTargets] = useState<HistoryCalculationTargets>(
     candidates.initial,
   );
+  const recordedUnsaved = useRef(false);
+  const latestUnsaved = useRef(false);
+  const reportUnsaved = useCallback(
+    (side: "recorded" | "latest", value: boolean) => {
+      if (side === "recorded") recordedUnsaved.current = value;
+      else latestUnsaved.current = value;
+      onUnsaved?.(recordedUnsaved.current || latestUnsaved.current);
+    },
+    [onUnsaved],
+  );
+  const reportRecordedUnsaved = useCallback(
+    (value: boolean) => reportUnsaved("recorded", value),
+    [reportUnsaved],
+  );
+  const reportLatestUnsaved = useCallback(
+    (value: boolean) => reportUnsaved("latest", value),
+    [reportUnsaved],
+  );
+  const resetUnsaved = useCallback(() => {
+    recordedUnsaved.current = false;
+    latestUnsaved.current = false;
+    onUnsaved?.(false);
+  }, [onUnsaved]);
+  useEffect(() => resetUnsaved, [resetUnsaved]);
   const assumptions = useMemo(
     () =>
       historyOpponentAssumptions(
@@ -67,7 +93,13 @@ export function HistoryCalculation({
       <p>
         版を取得できない場合、別の版で代用しません。当時版と最新版は独立した仮想下書きです。
       </p>
-      <button type="button" onClick={onClose}>
+      <button
+        type="button"
+        onClick={() => {
+          resetUnsaved();
+          onClose();
+        }}
+      >
         比較を閉じる
       </button>
       <fieldset>
@@ -77,12 +109,13 @@ export function HistoryCalculation({
           <select
             aria-label="履歴の自分の個体"
             value={targets.own}
-            onChange={(event) =>
+            onChange={(event) => {
+              resetUnsaved();
               setTargets((current) => ({
                 ...current,
                 own: event.target.value,
-              }))
-            }
+              }));
+            }}
           >
             {candidates.own.map((row) => (
               <option key={row.id} value={row.id}>
@@ -96,12 +129,13 @@ export function HistoryCalculation({
           <select
             aria-label="履歴の相手の個体"
             value={targets.opponent}
-            onChange={(event) =>
+            onChange={(event) => {
+              resetUnsaved();
               setTargets((current) => ({
                 ...current,
                 opponent: event.target.value,
-              }))
-            }
+              }));
+            }}
           >
             {candidates.opponent.map((row) => (
               <option key={row.id} value={row.id}>
@@ -133,6 +167,7 @@ export function HistoryCalculation({
             initialDraft={recordedDraft}
             assumptionNote={assumptions}
             opponentUnknownItem={opponentUnknownItem}
+            onUnsaved={reportRecordedUnsaved}
           />
           <FreeCalculation
             key={`latest:${stableBattle.id}:${targets.own}:${targets.opponent}`}
@@ -143,6 +178,7 @@ export function HistoryCalculation({
             initialDraft={latestDraft}
             assumptionNote={assumptions}
             opponentUnknownItem={opponentUnknownItem}
+            onUnsaved={reportLatestUnsaved}
           />
         </div>
       )}
