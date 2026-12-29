@@ -1259,7 +1259,7 @@ test("restore lease conflict is a collection conflict while other lease failures
   }
 });
 
-test("expired restore keeps its conflict and does not adopt a deleted state as live", async () => {
+test("expired restore adopts verified deleted state and clears its conflict", async () => {
   const f = fixture();
   await f.session.tick();
   const resource = {
@@ -1280,6 +1280,11 @@ test("expired restore keeps its conflict and does not adopt a deleted state as l
       attempts: 0,
       nextAttemptAt: 0,
     });
+  let adopted = null;
+  store.adoptConflict = async (...args) => {
+    adopted = args;
+    store.items = [];
+  };
   let stateReads = 0;
   f.session.request = async (url) => {
     if (url === "/api/me") return Response.json({ id: "alice" });
@@ -1298,15 +1303,102 @@ test("expired restore keeps its conflict and does not adopt a deleted state as l
 
   await f.session.restoreCollection(resource.id, "box", resource.revision);
   assert.equal(store.items[0].status, "conflict");
+  const pending = structuredClone(store.items[0]);
+  assert.equal(pending.httpStatus, 410);
   const reconciled = await f.session.reconcileRestoreConflict(
     resource.id,
     "box",
   );
   await f.session.syncing;
-  assert.equal(reconciled, false);
+  assert.equal(reconciled, true);
   assert.equal(stateReads, 1);
-  assert.equal(store.items.length, 1);
-  assert.equal(store.items[0].status, "conflict");
+  assert.deepEqual(adopted, [
+    pending,
+    {
+      resourceId: resource.id,
+      revision: resource.revision,
+      payload: resource,
+    },
+    true,
+    null,
+  ]);
+  assert.deepEqual(store.items, []);
+  assert.equal(f.notifications.at(-1).conflicts, 0);
+});
+
+test("restore reconciliation clears only a matching local tombstone after live state", async () => {
+  for (const mode of ["live", "deleted", "queue-added"]) {
+    const f = fixture();
+    await f.session.tick();
+    const battle = battleResource();
+    const server = { ...battle, revision: battle.revision + 1 };
+    const store = f.stores[0];
+    let local = {
+      resourceId: battle.id,
+      status: "trashed",
+      payload: battle,
+    };
+    store.collectionEntries = async () => [local];
+    store.rememberBattle = async (payload) => {
+      if (local.status !== "synced") throw new Error("local battle trashed");
+      return payload;
+    };
+    let reconciled;
+    store.reconcileRestoredCollection = async (...args) => {
+      reconciled = args;
+      if (mode === "queue-added") throw new Error("local queue changed");
+      local = { resourceId: battle.id, status: "synced", payload: server };
+    };
+    let stateReads = 0;
+    f.session.request = async (url) => {
+      if (url === "/api/me") return Response.json({ id: "alice" });
+      if (url.endsWith("/state")) {
+        stateReads++;
+        return Response.json({
+          resourceId: battle.id,
+          revision: server.revision,
+          payload: server,
+          deleted: !["live", "queue-added"].includes(mode),
+        });
+      }
+      assert.equal(url, `/api/resources/${battle.id}`);
+      return Response.json({
+        resourceId: battle.id,
+        revision: server.revision,
+        payload: server,
+      });
+    };
+
+    if (mode === "queue-added") {
+      await assert.rejects(
+        f.session.reconcileRestoreConflict(battle.id, "battle"),
+        /local queue changed/,
+      );
+    } else {
+      const result = await f.session.reconcileRestoreConflict(
+        battle.id,
+        "battle",
+      );
+      assert.equal(result, mode === "live");
+    }
+    assert.equal(stateReads, 1);
+    if (mode === "live") {
+      assert.deepEqual(reconciled?.[0], {
+        resourceId: battle.id,
+        revision: server.revision,
+        payload: server,
+        deleted: false,
+      });
+      assert.deepEqual(reconciled?.[1], []);
+      const draft = await f.session.restoreCloudBattle(battle.id);
+      assert.deepEqual(draft.payload, server);
+    } else if (mode === "queue-added") {
+      assert.ok(reconciled);
+      assert.equal(local.status, "trashed");
+    } else {
+      assert.equal(reconciled, undefined);
+    }
+  }
 });
 
 test("restore lease and persistence failure retry the private token without losing the local tombstone", async () => {

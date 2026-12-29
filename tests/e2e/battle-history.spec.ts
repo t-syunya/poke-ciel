@@ -1179,6 +1179,7 @@ async function openTrashMove(
       expire: () => void;
     },
   ) => Promise<void>,
+  onLease?: (route: Route, actions: { restore: () => void }) => Promise<void>,
 ) {
   const battle = structuredClone(payload);
   const writes: string[] = [];
@@ -1218,8 +1219,20 @@ async function openTrashMove(
         },
       });
     }
-    if (pathname === `/api/resources/${battle.id}/lease`)
+    if (pathname === `/api/resources/${battle.id}/lease`) {
+      if (onLease)
+        return onLease(route, {
+          restore: () => {
+            const current = trashItems[0]?.payload ?? resourceState.payload;
+            revision = current.revision + 1;
+            const updated = { ...current, revision };
+            resourceState = { payload: updated, deleted: false };
+            liveItems = [{ resourceId: battle.id, revision, payload: updated }];
+            trashItems = [];
+          },
+        });
       return route.fulfill({ json: { token: crypto.randomUUID() } });
+    }
     if (pathname === `/api/resources/${battle.id}/trash`)
       return onTrash(route, () => {
         const input = request.postDataJSON() as { baseRevision: number };
@@ -1476,6 +1489,37 @@ test("復元409で別端末が通常状態に戻していても競合を残さ�
   expect(
     writes.filter((value) => value.endsWith(`/${battle.id}/restore`)),
   ).toHaveLength(1);
+  await history.getByRole("button", { name: "ゴミ箱へ移動" }).click();
+  await history.getByRole("button", { name: "移動する" }).click();
+  await expect(
+    history.getByText("対戦履歴をゴミ箱へ移動しました。"),
+  ).toBeVisible();
+  await expect(history.locator("summary")).toContainText(battle.startedAt);
+});
+
+test("復元の編集権取得409で別端末が通常状態に戻していても再削除できる", async ({
+  page,
+}) => {
+  let leases = 0;
+  const { history, battle, writes } = await openTrashMove(
+    page,
+    (route, apply) => route.fulfill({ json: apply() }),
+    undefined,
+    (route, { restore }) => {
+      leases++;
+      if (leases !== 2)
+        return route.fulfill({ json: { token: crypto.randomUUID() } });
+      restore();
+      return route.fulfill({ status: 409, json: {} });
+    },
+  );
+  await history.getByRole("button", { name: "移動する" }).click();
+  await history.getByRole("button", { name: "元に戻す" }).click();
+  await expect(history.getByText("対戦履歴を元に戻しました。")).toBeVisible();
+  await expect(history.getByText(/競合したため/)).toHaveCount(0);
+  expect(
+    writes.filter((value) => value.endsWith(`/${battle.id}/restore`)),
+  ).toHaveLength(0);
   await history.getByRole("button", { name: "ゴミ箱へ移動" }).click();
   await history.getByRole("button", { name: "移動する" }).click();
   await expect(

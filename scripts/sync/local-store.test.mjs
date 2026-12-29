@@ -110,6 +110,58 @@ test("cloud battle restore resumes a synced baseline and preserves pending edits
   assert.throws(() => transactionHarness().store.rememberBattle(payload));
 });
 
+test("restored battle reconciliation replaces a tombstone only while the outbox has not grown", async () => {
+  const battle = battleResource();
+  const server = { ...battle, revision: battle.revision + 1 };
+  const state = {
+    resourceId: battle.id,
+    revision: server.revision,
+    payload: server,
+    deleted: false,
+  };
+  const tombstone = {
+    resourceId: battle.id,
+    status: "trashed",
+    payload: battle,
+  };
+  const live = transactionHarness([tombstone]);
+  const saved = live.store.reconcileRestoredCollection(state, []);
+  live.requests[0].result = [];
+  live.requests[0].onsuccess();
+  assert.ok(
+    live.calls.some(
+      ([name, method, row]) =>
+        name === "state" &&
+        method === "put" &&
+        row.status === "synced" &&
+        JSON.stringify(row.payload) === JSON.stringify(server),
+    ),
+  );
+  live.tx.oncomplete();
+  await saved;
+
+  const added = creation();
+  const changed = transactionHarness([
+    tombstone,
+    {
+      resourceId: added.resourceId,
+      payload: added.payload,
+      status: "pending",
+      operation: "create",
+    },
+  ]);
+  const rejected = changed.store.reconcileRestoredCollection(state, []);
+  changed.requests[0].result = [added];
+  changed.requests[0].onsuccess();
+  await assert.rejects(rejected);
+  assert.equal(
+    changed.calls.some(
+      ([name, method]) => name === "state" && method === "put",
+    ),
+    false,
+  );
+});
+
 const payload = JSON.parse(
   readFileSync(
     new URL("../../tests/fixtures/domain/build-v1.json", import.meta.url),

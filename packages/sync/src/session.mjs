@@ -1411,17 +1411,23 @@ export class SyncSession {
         const generation = this.generation;
         const owner = this.owner;
         const store = this.store;
-        const pending = (await store.entries()).find(
-          (row) => row.resourceId === resourceId,
-        );
+        const entries = await store.entries();
         if (generation !== this.generation) throw new Error("session changed");
+        const pending = entries.find((row) => row.resourceId === resourceId);
         if (
-          !pending ||
-          pending.operation !== "restore" ||
-          pending.payload?.kind !== kind ||
-          !["conflict", "blocked"].includes(pending.status)
+          pending &&
+          (pending.operation !== "restore" ||
+            pending.payload?.kind !== kind ||
+            !["conflict", "blocked"].includes(pending.status))
         )
           return true;
+        const local = pending
+          ? null
+          : (await store.collectionEntries(kind)).find(
+              (row) => row.resourceId === resourceId,
+            );
+        if (generation !== this.generation) throw new Error("session changed");
+        if (!pending && local?.status !== "trashed") return true;
         const state = await this.#currentCollectionState(
           resourceId,
           kind,
@@ -1429,16 +1435,35 @@ export class SyncSession {
           owner,
           store,
         );
-        if (state.deleted) return false;
-        await this.#adoptRestoreConflict(
-          pending,
-          state,
-          generation,
-          owner,
-          store,
-        );
-        await this.publish();
-        return true;
+        if (!state.deleted) {
+          if (pending)
+            await this.#adoptRestoreConflict(
+              pending,
+              state,
+              generation,
+              owner,
+              store,
+            );
+          else {
+            await store.reconcileRestoredCollection(state, entries);
+            if (generation !== this.generation)
+              throw new Error("session changed");
+          }
+          await this.publish();
+          return true;
+        }
+        if (pending?.status === "conflict" && pending.httpStatus === 410) {
+          await this.#adoptRestoreConflict(
+            pending,
+            state,
+            generation,
+            owner,
+            store,
+          );
+          await this.publish();
+          return true;
+        }
+        return false;
       },
       false,
       true,
