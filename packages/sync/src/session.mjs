@@ -1411,32 +1411,60 @@ export class SyncSession {
         const generation = this.generation;
         const owner = this.owner;
         const store = this.store;
-        const entries = await store.entries();
-        if (generation !== this.generation) throw new Error("session changed");
-        const pending = entries.find((row) => row.resourceId === resourceId);
-        if (
-          pending &&
-          (pending.operation !== "restore" ||
-            pending.payload?.kind !== kind ||
-            !["conflict", "blocked"].includes(pending.status))
-        )
-          return true;
-        const local = pending
-          ? null
-          : (await store.collectionEntries(kind)).find(
-              (row) => row.resourceId === resourceId,
-            );
-        if (generation !== this.generation) throw new Error("session changed");
-        if (!pending && local?.status !== "trashed") return true;
-        const state = await this.#currentCollectionState(
-          resourceId,
-          kind,
-          generation,
-          owner,
-          store,
-        );
-        if (!state.deleted) {
-          if (pending)
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const entries = await store.entries();
+          if (generation !== this.generation)
+            throw new Error("session changed");
+          const pending = entries.find((row) => row.resourceId === resourceId);
+          if (
+            pending &&
+            (pending.operation !== "restore" ||
+              pending.payload?.kind !== kind ||
+              !["conflict", "blocked"].includes(pending.status))
+          )
+            return true;
+          const local = pending
+            ? null
+            : (await store.collectionEntries(kind)).find(
+                (row) => row.resourceId === resourceId,
+              );
+          if (generation !== this.generation)
+            throw new Error("session changed");
+          if (
+            !pending &&
+            (!local || !["synced", "trashed"].includes(local.status))
+          )
+            return true;
+          const state = await this.#currentCollectionState(
+            resourceId,
+            kind,
+            generation,
+            owner,
+            store,
+          );
+          if (!state.deleted) {
+            if (pending)
+              await this.#adoptRestoreConflict(
+                pending,
+                state,
+                generation,
+                owner,
+                store,
+              );
+            else {
+              const reconciled = await store.reconcileRestoredCollection(
+                state,
+                entries,
+                local,
+              );
+              if (reconciled === false) continue;
+              if (generation !== this.generation)
+                throw new Error("session changed");
+            }
+            await this.publish();
+            return true;
+          }
+          if (pending?.status === "conflict" && pending.httpStatus === 410) {
             await this.#adoptRestoreConflict(
               pending,
               state,
@@ -1444,26 +1472,12 @@ export class SyncSession {
               owner,
               store,
             );
-          else {
-            await store.reconcileRestoredCollection(state, entries);
-            if (generation !== this.generation)
-              throw new Error("session changed");
+            await this.publish();
+            return true;
           }
-          await this.publish();
-          return true;
+          return false;
         }
-        if (pending?.status === "conflict" && pending.httpStatus === 410) {
-          await this.#adoptRestoreConflict(
-            pending,
-            state,
-            generation,
-            owner,
-            store,
-          );
-          await this.publish();
-          return true;
-        }
-        return false;
+        throw new Error("restore reconciliation failed");
       },
       false,
       true,

@@ -441,9 +441,10 @@ export class LocalStore {
       };
     });
   }
-  reconcileRestoredCollection(server, expectedEntries) {
+  reconcileRestoredCollection(server, expectedEntries, expectedLocal) {
     server = structuredClone(server);
     expectedEntries = structuredClone(expectedEntries);
+    expectedLocal = structuredClone(expectedLocal);
     if (!Array.isArray(expectedEntries))
       throw new TypeError("expected outbox required");
     const payload = collectionResourceSchema.parse(server?.payload);
@@ -451,10 +452,17 @@ export class LocalStore {
       server.resourceId !== payload.id ||
       server.revision !== payload.revision ||
       server.deleted !== false ||
-      expectedEntries.some((entry) => entry.resourceId === payload.id)
+      expectedEntries.some((entry) => entry.resourceId === payload.id) ||
+      !expectedLocal ||
+      typeof expectedLocal !== "object" ||
+      expectedLocal.resourceId !== payload.id ||
+      !["synced", "trashed"].includes(expectedLocal.status)
     )
       throw new Error("invalid restored collection");
-    return this.transact("readwrite", (tx, _result, states) => {
+    const localPayload = collectionResourceSchema.parse(expectedLocal.payload);
+    if (localPayload.id !== payload.id || localPayload.kind !== payload.kind)
+      throw new Error("invalid restored collection");
+    return this.transact("readwrite", (tx, result, states) => {
       const outbox = tx.objectStore("outbox");
       const request = outbox.getAll();
       request.onsuccess = () => {
@@ -474,15 +482,20 @@ export class LocalStore {
           const existing = states.find((row) => row.resourceId === payload.id);
           if (
             !existing ||
-            existing.status !== "trashed" ||
-            existing.payload?.kind !== payload.kind
-          )
-            throw new Error("local tombstone changed");
+            existing.status !== expectedLocal.status ||
+            existing.payload?.kind !== payload.kind ||
+            payloadFingerprint(existing.payload) !==
+              payloadFingerprint(localPayload)
+          ) {
+            result(false);
+            return;
+          }
           tx.objectStore("state").put({
             resourceId: payload.id,
             payload,
             status: "synced",
           });
+          result(true);
         } catch {
           tx.abort();
         }

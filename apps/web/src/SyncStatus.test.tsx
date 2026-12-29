@@ -1397,7 +1397,7 @@ it("送信待ちの復元が競合してもクラウドが通常状態なら競�
   cleanup();
 });
 
-it("送信待ちの復元で初回再照合が失敗しても取得結果で元の一覧を消さない", async () => {
+it("送信待ちの復元で初回再照合が失敗しても対象を保持して状態を再確認できる", async () => {
   const { session, row, view, openTrash } = historyFixture();
   const { searchHistory, listTrashHistory, listLocalCollection } = session;
   listTrashHistory.mockResolvedValueOnce([row]).mockResolvedValue([]);
@@ -1420,19 +1420,286 @@ it("送信待ちの復元で初回再照合が失敗しても取得結果で元�
   await vi.waitFor(
     () =>
       expect(renderToStaticMarkup(view())).toContain(
-        "対戦履歴を復元できませんでした。",
+        "復元状態を確認できませんでした。",
       ),
     { timeout: 3000 },
   );
   const failed = renderToStaticMarkup(view());
   expect(failed).toContain("本人メモ");
-  expect(failed).toContain("再試行してください");
-  expect(buttonByText(view(), "元に戻す")?.props.disabled).toBe(false);
+  expect(failed).not.toContain("競合したため");
+  expect(buttonByText(view(), "状態を再確認")).toBeDefined();
+  expect(buttonByText(view(), "元に戻す")?.props.disabled).toBe(true);
   expect(session.reconcileRestoreConflict).toHaveBeenCalledOnce();
   expect(listLocalCollection).toHaveBeenCalledTimes(2);
   expect(listTrashHistory).toHaveBeenCalledTimes(2);
   expect(searchHistory).toHaveBeenCalledWith({});
   cleanup();
+});
+
+it("即時復元では再照合の状態取得失敗を先行する競合より優先する", async () => {
+  const { session, row, view, openTrash } = historyFixture();
+  const { searchHistory, listTrashHistory, listLocalCollection } = session;
+  const conflict = new Error("lease conflict");
+  conflict.name = "CollectionConflictError";
+  session.restoreCollection.mockRejectedValue(conflict);
+  listLocalCollection.mockResolvedValue([
+    { resourceId: String(row.id), status: "conflict", payload: row },
+  ]);
+  session.reconcileRestoreConflict.mockRejectedValueOnce(
+    new Error("state unavailable"),
+  );
+  listTrashHistory.mockResolvedValueOnce([row]).mockResolvedValue([row]);
+  searchHistory.mockResolvedValue([]);
+  const cleanup = openTrash();
+  await vi.waitFor(() =>
+    expect(renderToStaticMarkup(view())).toContain("元に戻す"),
+  );
+  buttonByText(view(), "元に戻す")?.props.onClick?.();
+  await vi.waitFor(() =>
+    expect(renderToStaticMarkup(view())).toContain(
+      "対戦履歴を復元できませんでした。",
+    ),
+  );
+  const failed = renderToStaticMarkup(view());
+  expect(failed).toContain("本人メモ");
+  expect(failed).not.toContain("競合したため");
+  expect(failed).not.toContain("復元状態を確認できませんでした。");
+  expect(session.reconcileRestoreConflict).toHaveBeenCalledOnce();
+  cleanup();
+});
+
+it.each([
+  "initial",
+  "watch",
+] as const)("409後の状態APIと一覧取得が%s経路で失敗しても対象を保持し、再確認から再削除できる", async (phase) => {
+  const { session, row, view, openTrash } = historyFixture();
+  const {
+    searchHistory,
+    listTrashHistory,
+    listLocalCollection,
+    reconcileRestoreConflict,
+  } = session;
+  const conflict = new Error("lease conflict");
+  conflict.name = "CollectionConflictError";
+  const request = deferred<void>();
+  if (phase === "initial")
+    session.restoreCollection.mockRejectedValue(conflict);
+  else session.restoreCollection.mockReturnValue(request.promise);
+  if (phase === "initial") {
+    listLocalCollection.mockResolvedValue([
+      { resourceId: String(row.id), status: "conflict", payload: row },
+    ]);
+  } else {
+    listLocalCollection
+      .mockResolvedValueOnce([
+        { resourceId: String(row.id), status: "pending", payload: row },
+      ])
+      .mockResolvedValue([
+        { resourceId: String(row.id), status: "conflict", payload: row },
+      ]);
+  }
+  reconcileRestoreConflict
+    .mockRejectedValueOnce(new Error("state unavailable"))
+    .mockResolvedValue(true);
+  let online = false;
+  searchHistory.mockImplementation(async () => {
+    if (!online) throw new Error("offline");
+    return [row];
+  });
+  listTrashHistory.mockResolvedValueOnce([row]).mockImplementation(async () => {
+    if (!online) throw new Error("offline");
+    return [];
+  });
+
+  const cleanup = openTrash();
+  await vi.waitFor(() =>
+    expect(renderToStaticMarkup(view())).toContain("元に戻す"),
+  );
+  buttonByText(view(), "元に戻す")?.props.onClick?.();
+  let cleanupShown: (() => void) | undefined;
+  if (phase === "watch") {
+    await vi.waitFor(() =>
+      expect(session.restoreCollection).toHaveBeenCalledOnce(),
+    );
+    view(false);
+    cleanup();
+    const cleanupHidden = (harness.effect as () => () => void)();
+    request.reject(conflict);
+    await new Promise(setImmediate);
+    view(true);
+    cleanupHidden();
+    cleanupShown = (harness.effect as () => () => void)();
+  }
+  await vi.waitFor(
+    () =>
+      expect(renderToStaticMarkup(view())).toContain(
+        "復元状態を確認できませんでした。",
+      ),
+    { timeout: phase === "watch" ? 4500 : 2000 },
+  );
+  const held = renderToStaticMarkup(view());
+  if (phase === "initial") expect(held).toContain("本人メモ");
+  expect(held).not.toContain("競合したため");
+  expect(buttonByText(view(), "状態を再確認")).toBeDefined();
+  expect(searchHistory).toHaveBeenCalled();
+  expect(listTrashHistory.mock.calls.length).toBeGreaterThanOrEqual(2);
+
+  online = true;
+  buttonByText(view(), "状態を再確認")?.props.onClick?.();
+  await vi.waitFor(
+    () =>
+      expect(renderToStaticMarkup(view())).toContain(
+        "対戦履歴を元に戻しました。",
+      ),
+    { timeout: 3500 },
+  );
+  expect(reconcileRestoreConflict.mock.calls.length).toBeGreaterThanOrEqual(2);
+  expect(session.restoreCollection).toHaveBeenCalledOnce();
+
+  buttonByText(view(), "ゴミ箱へ移動")?.props.onClick?.();
+  view();
+  buttonByText(view(), "移動する")?.props.onClick?.();
+  await vi.waitFor(() =>
+    expect(session.trashCollection).toHaveBeenCalledOnce(),
+  );
+  (cleanupShown ?? cleanup)();
+});
+
+it("409後の状態取得失敗で対象を保持し、再確認から競合解消して再削除できる", async () => {
+  const { session, row, view, openTrash } = historyFixture();
+  const { searchHistory, listTrashHistory, reconcileRestoreConflict } = session;
+  const conflict = new Error("lease conflict");
+  conflict.name = "CollectionConflictError";
+  session.restoreCollection.mockRejectedValue(conflict);
+  listTrashHistory.mockResolvedValueOnce([row]).mockResolvedValue([]);
+  searchHistory.mockResolvedValue([row]);
+  reconcileRestoreConflict
+    .mockRejectedValueOnce(new Error("state unavailable"))
+    .mockResolvedValueOnce(true);
+
+  const cleanup = openTrash();
+  await vi.waitFor(() =>
+    expect(renderToStaticMarkup(view())).toContain("元に戻す"),
+  );
+  buttonByText(view(), "元に戻す")?.props.onClick?.();
+  await vi.waitFor(() =>
+    expect(renderToStaticMarkup(view())).toContain(
+      "復元状態を確認できませんでした。",
+    ),
+  );
+  expect(buttonByText(view(), "状態を再確認")).toBeDefined();
+
+  cleanup();
+  buttonByText(view(), "履歴一覧へ戻る")?.props.onClick?.();
+  view();
+  buttonByText(view(), "ゴミ箱の履歴を表示")?.props.onClick?.();
+  view();
+  const reopened = harness.effect?.() as () => void;
+  await vi.waitFor(() =>
+    expect(renderToStaticMarkup(view())).toContain(
+      "ゴミ箱に対戦履歴はありません。",
+    ),
+  );
+  expect(renderToStaticMarkup(view())).toContain(
+    "復元状態を確認できませんでした。",
+  );
+
+  buttonByText(view(), "状態を再確認")?.props.onClick?.();
+  await vi.waitFor(
+    () =>
+      expect(renderToStaticMarkup(view())).toContain(
+        "対戦履歴を元に戻しました。",
+      ),
+    { timeout: 3500 },
+  );
+  expect(session.restoreCollection).toHaveBeenCalledOnce();
+  expect(reconcileRestoreConflict).toHaveBeenCalledTimes(2);
+
+  buttonByText(view(), "ゴミ箱へ移動")?.props.onClick?.();
+  view();
+  buttonByText(view(), "移動する")?.props.onClick?.();
+  await vi.waitFor(() =>
+    expect(session.trashCollection).toHaveBeenCalledOnce(),
+  );
+  reopened();
+});
+
+it.each([
+  "trash",
+  "live",
+] as const)("非表示中の送信前失敗から再表示後に読取が失敗しても送信済みと表示しない（%s）", async (remote) => {
+  const { session, row, view, openTrash } = historyFixture();
+  const request = deferred<void>();
+  session.restoreCollection.mockReturnValue(request.promise);
+  session.listTrashHistory
+    .mockResolvedValueOnce([row])
+    .mockResolvedValue(remote === "live" ? [] : [row]);
+  session.searchHistory.mockResolvedValue(remote === "live" ? [row] : []);
+  session.listLocalCollection
+    .mockRejectedValueOnce(new Error("local unavailable"))
+    .mockRejectedValueOnce(new Error("local unavailable"))
+    .mockResolvedValue([
+      { resourceId: String(row.id), status: "trashed", payload: row },
+    ]);
+  const cleanup = openTrash();
+  await vi.waitFor(() =>
+    expect(renderToStaticMarkup(view())).toContain("元に戻す"),
+  );
+  buttonByText(view(), "元に戻す")?.props.onClick?.();
+  await vi.waitFor(() =>
+    expect(session.restoreCollection).toHaveBeenCalledOnce(),
+  );
+
+  view(false);
+  const hiddenEffect = harness.effect as () => () => void;
+  cleanup();
+  const cleanupHidden = hiddenEffect();
+  request.reject(new Error("lease unavailable"));
+  await new Promise(setImmediate);
+
+  view(true);
+  const shownEffect = harness.effect as () => () => void;
+  cleanupHidden();
+  const cleanupShown = shownEffect();
+  await vi.waitFor(
+    () =>
+      expect(renderToStaticMarkup(view())).toContain(
+        "復元状態を確認できませんでした。",
+      ),
+    { timeout: 3500 },
+  );
+  const checked = renderToStaticMarkup(view());
+  expect(checked).toContain("状態を再確認");
+  expect(checked).not.toContain("送信済みの要求は保持しています。");
+  expect(session.listLocalCollection).toHaveBeenCalledTimes(2);
+  expect(session.restoreCollection).toHaveBeenCalledOnce();
+
+  buttonByText(view(), "状態を再確認")?.props.onClick?.();
+  if (remote === "live") {
+    await vi.waitFor(
+      () =>
+        expect(renderToStaticMarkup(view())).toContain(
+          "対戦履歴を元に戻しました。",
+        ),
+      { timeout: 2500 },
+    );
+    expect(session.reconcileRestoreConflict).toHaveBeenCalledOnce();
+  } else {
+    await vi.waitFor(
+      () =>
+        expect(renderToStaticMarkup(view())).toContain(
+          "対戦履歴を復元できませんでした。",
+        ),
+      { timeout: 2500 },
+    );
+    expect(session.reconcileRestoreConflict).not.toHaveBeenCalled();
+  }
+  const retried = renderToStaticMarkup(view());
+  expect(retried).toContain("本人メモ");
+  expect(retried).not.toContain("競合したため");
+  expect(session.restoreCollection).toHaveBeenCalledOnce();
+  expect(session.listLocalCollection).toHaveBeenCalledTimes(3);
+  cleanupShown();
 });
 
 it("復元の送信前失敗と状態確認失敗は一覧取得に成功しても競合と表示しない", async () => {
@@ -3818,7 +4085,9 @@ it("復元競合は一覧取得後に再照合し、解消できなければ元�
       expect(renderToStaticMarkup(view())).toContain(
         outcome === true
           ? "対戦履歴を元に戻しました。"
-          : "対戦履歴を復元できませんでした。",
+          : outcome === "error"
+            ? "復元状態を確認できませんでした。"
+            : "対戦履歴を復元できませんでした。",
       ),
     );
     expect(session.reconcileRestoreConflict).toHaveBeenCalledTimes(2);
@@ -3826,7 +4095,12 @@ it("復元競合は一覧取得後に再照合し、解消できなければ元�
     expect(html.includes("対戦履歴を元に戻しました。")).toBe(outcome === true);
     if (outcome !== true) {
       expect(html).toContain("本人メモ");
-      expect(buttonByText(view(), "元に戻す")?.props.disabled).toBe(false);
+      expect(buttonByText(view(), "元に戻す")?.props.disabled).toBe(
+        outcome === "error",
+      );
+      expect(buttonByText(view(), "状態を再確認") !== undefined).toBe(
+        outcome === "error",
+      );
     }
     cleanup();
   }

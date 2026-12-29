@@ -1567,6 +1567,7 @@ test("復元409の状態確認後に別端末が通常状態へ戻しても、�
     }
     return route.fallback();
   });
+  await history.getByRole("button", { name: "移動する" }).click();
   await history.getByRole("button", { name: "元に戻す" }).click();
   await expect(history.getByText("対戦履歴を元に戻しました。")).toBeVisible();
   await expect(history.getByText(/競合したため/)).toHaveCount(0);
@@ -1629,6 +1630,7 @@ test("復元の編集権取得が410なら、一覧から消えた対象を期�
       return route.fulfill({ json: { items: [], nextCursor: null } });
     return route.fallback();
   });
+  await history.getByRole("button", { name: "移動する" }).click();
   await history.getByRole("button", { name: "元に戻す" }).click();
   await expect(
     history.getByText(

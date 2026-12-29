@@ -2054,6 +2054,108 @@ test("restore reconciliation clears only a matching live restore conflict", asyn
   }
 });
 
+test("restore reconciliation refreshes a stale synced battle before deleting it again", async () => {
+  const f = fixture();
+  await f.session.tick();
+  const local = battleResource();
+  const server = { ...local, revision: 4 };
+  const store = f.stores[0];
+  let row = { resourceId: local.id, status: "synced", payload: local };
+  store.collectionEntries = async (kind) => {
+    assert.equal(kind, "battle");
+    return [row];
+  };
+  let reconciled;
+  store.reconcileRestoredCollection = async (state, entries, expected) => {
+    reconciled = { state, entries, expected };
+    row = { resourceId: local.id, status: "synced", payload: state.payload };
+  };
+  store.rememberBattle = async () => {
+    assert.deepEqual(row, {
+      resourceId: local.id,
+      status: "synced",
+      payload: server,
+    });
+    return row.payload;
+  };
+  const lease = crypto.randomUUID();
+  f.session.request = async (url, options) => {
+    if (url === "/api/me") return Response.json({ id: "alice" });
+    if (url.endsWith("/state"))
+      return Response.json({
+        resourceId: local.id,
+        revision: server.revision,
+        payload: server,
+        deleted: false,
+      });
+    if (url === `/api/resources/${local.id}` && options.method === undefined)
+      return Response.json({
+        resourceId: local.id,
+        revision: server.revision,
+        payload: server,
+      });
+    if (url.endsWith("/lease")) return Response.json({ token: lease });
+    assert.equal(url, `/api/resources/${local.id}/trash`);
+    assert.equal(JSON.parse(options.body).baseRevision, server.revision);
+    return Response.json({
+      resourceId: local.id,
+      revision: server.revision + 1,
+    });
+  };
+
+  assert.equal(
+    await f.session.reconcileRestoreConflict(local.id, "battle"),
+    true,
+  );
+  await f.session.syncing;
+  assert.deepEqual(reconciled.expected, {
+    resourceId: local.id,
+    status: "synced",
+    payload: local,
+  });
+  const draft = await f.session.restoreCloudBattle(local.id);
+  assert.equal(draft.revision, server.revision);
+  await f.session.trashCollection(draft);
+  assert.equal(
+    store.items.find((item) => item.operation === "trash")?.baseRevision,
+    server.revision,
+  );
+  f.session.hide();
+});
+
+test("restore reconciliation refetches state after its local snapshot changes", async () => {
+  const f = fixture();
+  await f.session.tick();
+  const resource = battleResource();
+  const store = f.stores[0];
+  store.collectionEntries = async () => [
+    {
+      resourceId: resource.id,
+      status: "trashed",
+      payload: resource,
+    },
+  ];
+  store.reconcileRestoredCollection = async () => false;
+  let stateReads = 0;
+  f.session.request = async (url) => {
+    assert.equal(url, `/api/resources/${resource.id}/state`);
+    stateReads++;
+    return Response.json({
+      resourceId: resource.id,
+      revision: resource.revision + stateReads,
+      payload: { ...resource, revision: resource.revision + stateReads },
+      deleted: stateReads > 1,
+    });
+  };
+
+  assert.equal(
+    await f.session.reconcileRestoreConflict(resource.id, "battle"),
+    false,
+  );
+  assert.equal(stateReads, 2);
+  f.session.hide();
+});
+
 test("new collections persist before network, all kinds send the saved payload and accept revision zero", async () => {
   for (const kind of ["individual", "box", "party"]) {
     const f = fixture();

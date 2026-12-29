@@ -125,7 +125,7 @@ test("restored battle reconciliation replaces a tombstone only while the outbox 
     payload: battle,
   };
   const live = transactionHarness([tombstone]);
-  const saved = live.store.reconcileRestoredCollection(state, []);
+  const saved = live.store.reconcileRestoredCollection(state, [], tombstone);
   live.requests[0].result = [];
   live.requests[0].onsuccess();
   assert.ok(
@@ -150,10 +150,70 @@ test("restored battle reconciliation replaces a tombstone only while the outbox 
       operation: "create",
     },
   ]);
-  const rejected = changed.store.reconcileRestoredCollection(state, []);
+  const rejected = changed.store.reconcileRestoredCollection(
+    state,
+    [],
+    tombstone,
+  );
   changed.requests[0].result = [added];
   changed.requests[0].onsuccess();
   await assert.rejects(rejected);
+  assert.equal(
+    changed.calls.some(
+      ([name, method]) => name === "state" && method === "put",
+    ),
+    false,
+  );
+});
+
+test("restored reconciliation requires the reviewed state and revision", async () => {
+  const battle = battleResource();
+  const synced = {
+    resourceId: battle.id,
+    status: "synced",
+    payload: battle,
+  };
+  const server = { ...battle, revision: battle.revision + 2 };
+  const state = {
+    resourceId: battle.id,
+    revision: server.revision,
+    payload: server,
+    deleted: false,
+  };
+  const current = transactionHarness([synced]);
+  const saved = current.store.reconcileRestoredCollection(state, [], synced);
+  current.requests[0].result = [];
+  current.requests[0].onsuccess();
+  assert.ok(
+    current.calls.some(
+      ([name, method, row]) =>
+        name === "state" &&
+        method === "put" &&
+        row.status === "synced" &&
+        row.payload.revision === server.revision,
+    ),
+  );
+  current.tx.oncomplete();
+  await saved;
+
+  const tombstone = {
+    ...synced,
+    status: "trashed",
+  };
+  const retrashed = {
+    ...tombstone,
+    payload: { ...battle, revision: server.revision + 1 },
+  };
+  const changed = transactionHarness([retrashed]);
+  const rejected = changed.store.reconcileRestoredCollection(
+    state,
+    [],
+    tombstone,
+  );
+  changed.requests[0].result = [];
+  changed.requests[0].onsuccess();
+  changed.tx.oncomplete();
+  assert.equal(await rejected, false);
   assert.equal(
     changed.calls.some(
       ([name, method]) => name === "state" && method === "put",

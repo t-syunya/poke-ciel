@@ -200,6 +200,7 @@ export function BattleHistory({
     preserved: boolean;
     readFailures: number;
     failure?: unknown;
+    failureFromCheck: boolean;
   } | null>(
     resumeRestoreId
       ? {
@@ -212,6 +213,7 @@ export function BattleHistory({
           resume: false,
           preserved: false,
           readFailures: 0,
+          failureFromCheck: false,
         }
       : null,
   );
@@ -390,6 +392,7 @@ export function BattleHistory({
   function preserveRestore(
     target: NonNullable<typeof restoreTarget.current>,
     failure?: unknown,
+    failureFromCheck = false,
   ) {
     if (
       restoreTarget.current !== target ||
@@ -400,6 +403,7 @@ export function BattleHistory({
     )
       return false;
     target.failure = failure;
+    target.failureFromCheck = failureFromCheck;
     target.preserved = true;
     setRestoreBusy(true);
     setRestoreStatus(failure === undefined ? "pending" : "restoring");
@@ -420,9 +424,23 @@ export function BattleHistory({
     }
     return true;
   }
+  function holdRestoreCheck(
+    target: NonNullable<typeof restoreTarget.current>,
+    failure: unknown,
+    failureFromCheck: boolean,
+  ) {
+    if (!currentRestore(target)) return false;
+    target.failure = failure;
+    target.failureFromCheck = failureFromCheck;
+    target.preserved = true;
+    setRestoreStatus("check-failed");
+    setRestoreBusy(false);
+    return true;
+  }
   async function readRestoreLists(
     target: NonNullable<typeof restoreTarget.current>,
     failure?: unknown,
+    failureFromCheck = false,
   ) {
     let live: History;
     let trash: History;
@@ -432,8 +450,11 @@ export function BattleHistory({
         session.listTrashHistory(),
       ]);
     } catch {
-      if (currentRestore(target))
+      if (currentRestore(target)) {
+        if (failure && (failureFromCheck || isRestoreConflict(failure)))
+          return holdRestoreCheck(target, failure, true);
         return finishRestore(target, failure ? "failed" : "unavailable");
+      }
       return false;
     }
     if (!currentRestore(target)) return false;
@@ -441,24 +462,28 @@ export function BattleHistory({
     const inTrash = trash.some((item) => String(item.id) === target.id);
     if (!inLive && !inTrash && isRestoreExpired(failure)) {
       return finishRestore(target, "expired", live, trash);
-    } else if (failure && !isRestoreConflict(failure)) {
-      return finishRestore(target, "failed");
     } else if (inLive && !inTrash) {
+      if (failure && failureFromCheck && !isRestoreConflict(failure))
+        return holdRestoreCheck(target, failure, failureFromCheck);
       try {
         if (
           !(await battleSession.reconcileRestoreConflict(target.id, "battle"))
         ) {
           return finishRestore(target, "failed");
         }
-      } catch {
-        return finishRestore(target, "failed");
+      } catch (error) {
+        return holdRestoreCheck(target, error, true);
       }
       return finishRestore(target, "success", live, trash);
+    } else if (failure && !isRestoreConflict(failure)) {
+      return finishRestore(target, "failed");
     } else if (!inLive && !inTrash) {
       let latestLive: History;
       try {
         latestLive = await session.searchHistory({});
       } catch {
+        if (failure && (failureFromCheck || isRestoreConflict(failure)))
+          return holdRestoreCheck(target, failure, true);
         return finishRestore(target, "unavailable");
       }
       if (!currentRestore(target)) return false;
@@ -468,8 +493,8 @@ export function BattleHistory({
             !(await battleSession.reconcileRestoreConflict(target.id, "battle"))
           )
             return finishRestore(target, "failed");
-        } catch {
-          return finishRestore(target, "failed");
+        } catch (error) {
+          return holdRestoreCheck(target, error, true);
         }
         return finishRestore(target, "success", latestLive, trash);
       }
@@ -515,6 +540,7 @@ export function BattleHistory({
           )?.status;
           if (status === "pending") continue;
           let failure = target.failure;
+          let failureFromCheck = target.failureFromCheck;
           if (["conflict", "blocked"].includes(status ?? "")) {
             let reconciled = false;
             try {
@@ -524,13 +550,16 @@ export function BattleHistory({
               );
             } catch (error) {
               failure = error;
+              failureFromCheck = true;
             }
             if (!currentRestore(target)) return;
-            if (reconciled && isRestoreConflict(failure)) failure = undefined;
-            else if (status === "blocked" && !reconciled && !failure)
+            if (reconciled && isRestoreConflict(failure)) {
+              failure = undefined;
+              failureFromCheck = false;
+            } else if (status === "blocked" && !reconciled && !failure)
               failure = new Error("restore blocked");
           }
-          await readRestoreLists(target, failure);
+          await readRestoreLists(target, failure, failureFromCheck);
           return;
         }
       } finally {
@@ -584,6 +613,7 @@ export function BattleHistory({
       resume: false,
       preserved: false,
       readFailures: 0,
+      failureFromCheck: false,
     };
     restoreTarget.current = target;
     restorePending.current = true;
@@ -593,6 +623,7 @@ export function BattleHistory({
     let sent = false;
     try {
       let failure: unknown;
+      let failureFromCheck = false;
       try {
         await battleSession.restoreCollection(
           target.id,
@@ -615,7 +646,10 @@ export function BattleHistory({
         failure = error;
       }
       if (!currentRestore(target)) {
-        if ((sent || failure !== undefined) && preserveRestore(target, failure))
+        if (
+          (sent || failure !== undefined) &&
+          preserveRestore(target, failure, failureFromCheck)
+        )
           waiting = true;
         return;
       }
@@ -628,7 +662,7 @@ export function BattleHistory({
         if (!currentRestore(target)) {
           if (
             (sent || failure !== undefined) &&
-            preserveRestore(target, failure)
+            preserveRestore(target, failure, failureFromCheck)
           )
             waiting = true;
           return;
@@ -638,17 +672,24 @@ export function BattleHistory({
           if (preserveRestore(target)) waiting = true;
           return;
         }
-        const finished = await readRestoreLists(target, failure ?? error);
+        const finished = await readRestoreLists(
+          target,
+          failure ?? error,
+          failureFromCheck,
+        );
         if (
           !finished &&
           (sent || failure !== undefined) &&
-          preserveRestore(target, failure)
+          preserveRestore(target, failure, failureFromCheck)
         )
           waiting = true;
         return;
       }
       if (!currentRestore(target)) {
-        if ((sent || failure !== undefined) && preserveRestore(target, failure))
+        if (
+          (sent || failure !== undefined) &&
+          preserveRestore(target, failure, failureFromCheck)
+        )
           waiting = true;
         return;
       }
@@ -670,29 +711,36 @@ export function BattleHistory({
             "battle",
           );
         } catch (error) {
-          failure = failure ?? error;
+          failure = error;
+          failureFromCheck = true;
         }
         if (!currentRestore(target)) {
           if (
             (sent || failure !== undefined) &&
-            preserveRestore(target, failure)
+            preserveRestore(target, failure, failureFromCheck)
           )
             waiting = true;
           return;
         }
-        if (reconciled && isRestoreConflict(failure)) failure = undefined;
-        else if (status === "blocked" && !reconciled && !failure)
+        if (reconciled && isRestoreConflict(failure)) {
+          failure = undefined;
+          failureFromCheck = false;
+        } else if (status === "blocked" && !reconciled && !failure)
           failure = new Error("restore blocked");
       }
-      const finished = await readRestoreLists(target, failure);
+      const finished = await readRestoreLists(
+        target,
+        failure,
+        failureFromCheck,
+      );
       if (
         !finished &&
         (sent || failure !== undefined) &&
-        preserveRestore(target, failure)
+        preserveRestore(target, failure, failureFromCheck)
       )
         waiting = true;
     } finally {
-      if (!waiting && restoreTarget.current === target) {
+      if (!waiting && restoreTarget.current === target && !target.preserved) {
         restorePending.current = false;
         restoreTarget.current = null;
         setRestoreBusy(false);
@@ -714,6 +762,10 @@ export function BattleHistory({
     restorePending.current = true;
     setRestoreBusy(true);
     setRestoreStatus(target.failure === undefined ? "pending" : "restoring");
+    if (target.failureFromCheck) {
+      target.failure = undefined;
+      target.failureFromCheck = false;
+    }
     if (renderState.current.historyMode !== "trash") {
       setHistoryMode("trash");
       return;
@@ -1045,9 +1097,7 @@ export function BattleHistory({
       </p>
     ) : restoreStatus === "check-failed" ? (
       <>
-        <p role="alert">
-          復元状態を確認できませんでした。送信済みの要求は保持しています。
-        </p>
+        <p role="alert">復元状態を確認できませんでした。</p>
         <button type="button" onClick={retryRestoreCheck}>
           状態を再確認
         </button>
