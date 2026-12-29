@@ -21,6 +21,7 @@ import type {
 import { CatalogChoice, type NamedEntry } from "./CatalogChoice";
 import { CollectionReview } from "./CollectionReview";
 import {
+  type CollectionReviewCatalog,
   type IndividualViolationField,
   individualViolationFields,
   reviewCollection,
@@ -121,6 +122,34 @@ function savedMessage(
       `警告: 指定ルールを確認できませんでした（${review.legality.reasons.join(" / ")}）。`,
     );
   return `端末に保存しました。クラウドへの反映は同期状態を確認してください。${notices.length ? ` ${notices.join(" ")}` : ""}`;
+}
+
+type InputReviewCatalogCache = {
+  session: SyncSession;
+  generation: number;
+  draft: CollectionDraft;
+  catalog: Promise<CollectionReviewCatalog>;
+};
+
+function inputReviewCatalog(
+  session: SyncSession,
+  draft: CollectionDraft,
+  cache: { current: InputReviewCatalogCache | null },
+) {
+  const cached = cache.current;
+  if (
+    cached?.session === session &&
+    cached.generation === session.generation &&
+    cached.draft === draft
+  )
+    return cached.catalog;
+  const catalog = session.loadCatalog(null);
+  const next = { session, generation: session.generation, draft, catalog };
+  cache.current = next;
+  void catalog.catch(() => {
+    if (cache.current === next) cache.current = null;
+  });
+  return catalog;
 }
 
 export function movePartySlot(
@@ -897,7 +926,7 @@ export function CollectionManager({
   const [detailOpen, setDetailOpen] = useState(false);
   const [registrationRulesetId, setRegistrationRulesetId] = useState("");
   const [individualLegality, setIndividualLegality] = useState<{
-    value: Extract<CollectionResource, { kind: "individual" }>;
+    build: Extract<CollectionResource, { kind: "individual" }>["build"];
     rulesetId: string;
     violations: Partial<Record<IndividualViolationField, readonly string[]>>;
     stale: boolean;
@@ -908,9 +937,10 @@ export function CollectionManager({
     boxes: CollectionDraft[];
     nextCursor: string | null;
   } | null>(null);
+  const individualBuild = value?.kind === "individual" ? value.build : null;
   const currentIndividualLegality =
-    value?.kind === "individual" &&
-    individualLegality?.value === value &&
+    individualBuild !== null &&
+    individualLegality?.build === individualBuild &&
     individualLegality.rulesetId === registrationRulesetId
       ? individualLegality
       : null;
@@ -963,7 +993,11 @@ export function CollectionManager({
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const [inputCatalogRevision, setInputCatalogRevision] = useState(0);
   const generation = useRef(0);
+  const inputCatalog = useRef<InputReviewCatalogCache | null>(null);
+  const latestValue = useRef<CollectionResource | null>(value);
+  latestValue.current = value;
   const searchingSpecies =
     speciesSearchFirst &&
     value?.kind === "individual" &&
@@ -978,22 +1012,34 @@ export function CollectionManager({
     [onEditing],
   );
   useEffect(() => {
+    void inputCatalogRevision;
     setIndividualLegality(null);
+    const reviewedValue = latestValue.current;
     if (
-      value?.kind !== "individual" ||
+      reviewedValue?.kind !== "individual" ||
+      individualBuild === null ||
+      draft === null ||
       registrationRulesetId === "" ||
       registrationRulesetId === "未選択"
     )
       return;
     let active = true;
-    void reviewCollection(session, value, {
-      dataVersion: "",
-      rulesetId: registrationRulesetId,
-    })
+    void inputReviewCatalog(session, draft, inputCatalog)
+      .then((catalog) =>
+        reviewCollection(
+          session,
+          reviewedValue,
+          {
+            dataVersion: "",
+            rulesetId: registrationRulesetId,
+          },
+          catalog,
+        ),
+      )
       .then((result) => {
         if (!active || result.status !== "reviewed") return;
         setIndividualLegality({
-          value,
+          build: individualBuild,
           rulesetId: registrationRulesetId,
           stale: result.stale,
           violations: individualViolationFields(
@@ -1008,7 +1054,14 @@ export function CollectionManager({
     return () => {
       active = false;
     };
-  }, [session, value, registrationRulesetId]);
+  }, [
+    session,
+    session.generation,
+    draft,
+    individualBuild,
+    registrationRulesetId,
+    inputCatalogRevision,
+  ]);
 
   async function perform(action: (active: () => boolean) => Promise<void>) {
     const token = generation.current;
@@ -1355,6 +1408,10 @@ export function CollectionManager({
                 value.kind === "individual" ? registrationRulesetId : undefined
               }
               onRulesetIdChange={setRegistrationRulesetId}
+              onCatalogLoaded={() => {
+                inputCatalog.current = null;
+                setInputCatalogRevision((revision) => revision + 1);
+              }}
               violations={individualViolations}
               legalityStale={individualLegalityStale}
               speciesSearchOnly={searchingSpecies && !individualDialogFlow}
@@ -1503,6 +1560,7 @@ export function CollectionCatalogEditor({
   change,
   rulesetId,
   onRulesetIdChange,
+  onCatalogLoaded,
   copyMember,
   violations,
   legalityStale = false,
@@ -1514,6 +1572,7 @@ export function CollectionCatalogEditor({
   change: (value: CollectionResource) => void;
   rulesetId?: string | undefined;
   onRulesetIdChange?: ((rulesetId: string) => void) | undefined;
+  onCatalogLoaded?: ((catalog: CollectionReviewCatalog) => void) | undefined;
   copyMember?: ((slot: number) => void) | undefined;
   violations?:
     | Partial<Record<IndividualViolationField, readonly string[]>>
@@ -1535,14 +1594,14 @@ export function CollectionCatalogEditor({
   const [catalog, setCatalog] = useState<CollectionCatalog>();
   const [message, setMessage] = useState("");
   const [failed, setFailed] = useState(false);
-  const latest = useRef({ value, change });
+  const latest = useRef({ value, change, onCatalogLoaded });
   const dialog = useRef<HTMLDialogElement>(null);
   const dialogTitle = useRef<HTMLHeadingElement>(null);
   const errorAlert = useRef<HTMLParagraphElement>(null);
   const searchArea = useRef<HTMLDivElement>(null);
   const dialogWasOpen = useRef(false);
   const titleId = useId();
-  latest.current = { value, change };
+  latest.current = { value, change, onCatalogLoaded };
   const selectedVersion =
     value.kind === "party" && value.dataVersion !== "未選択"
       ? value.dataVersion
@@ -1561,6 +1620,7 @@ export function CollectionCatalogEditor({
         if (!active) return;
         if (selectedVersion && result.dataVersion !== selectedVersion)
           throw new TypeError("Version mismatch");
+        latest.current.onCatalogLoaded?.(result);
         setCatalog(result.master as CollectionCatalog);
         const currentState = latest.current;
         const current = currentState.value;

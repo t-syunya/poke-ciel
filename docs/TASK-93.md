@@ -4,7 +4,7 @@
 
 個体の指定ルール違反は警告し、保存・同期を許可する。個体入力欄の近くに違反理由を表示し、個体専用の検査欄・検査ボタン・検査結果欄を廃止する。入力形式と能力配分の必須検査、パーティの開始時コピーと対戦開始の制限は維持する。
 
-対象は `CollectionManager`、`CollectionReview` と対応する単体・Chromium 試験、仕様記録に限定する。保存形式、公開API、DBスキーマ、認証、同期、計算処理、依存関係は変更しない。
+対象は `CollectionManager`、`CollectionReview`、入力検査モデルと対応する単体・Chromium 試験、仕様記録に限定する。保存形式、公開API、DBスキーマ、認証、計算処理、依存関係は変更しない。同期処理は、検索用と入力検査用の並行したカタログ取得が逆順に完了しても、保存済みの最新カタログを古い応答で上書きしないよう、カタログ書込みを順序制御するために変更する。
 
 ## 契約
 
@@ -19,15 +19,16 @@
 
 ## 検証
 
-- `TMPDIR="$PWD/.cache/task93-tmp" node_modules/.bin/vitest run apps/web/src/CollectionManager.test.tsx apps/web/src/collectionReview.test.ts --coverage.enabled=false`: 2ファイル43件成功。判定表、ルール未指定・指定、項目別理由、ルール欄の表示条件、開始時コピー制限の既存回帰を確認した。
+- `TMPDIR="$PWD/.cache/task93-tmp" node_modules/.bin/vitest run apps/web/src/CollectionManager.review.test.tsx apps/web/src/CollectionManager.test.tsx apps/web/src/collectionReview.test.ts --coverage.enabled=false`: 3ファイル44件成功。入力検査のメモ編集・ビルド変更・下書き切替・検索カタログ再取得時のキャッシュ更新と取得失敗時の理由消去、判定表、ルール未指定・指定、項目別理由、ルール欄の表示条件、開始時コピー制限を確認した。
 - `TMPDIR="$PWD/.cache/task93-tmp" node_modules/.bin/vitest run apps/web/src/SyncStatus.test.tsx --coverage.enabled=false`: 1ファイル56件成功。競合画面の既存回帰を確認した。
-- `node_modules/.bin/biome check`（変更した実装・試験4ファイル）: 成功。
+- `node --experimental-strip-types --test scripts/sync/session.test.mjs`: 成功。カタログ取得が逆順に完了しても最新の応答を保存し、取得失敗時に直前の成功版を保持する同期回帰を確認した。
+- `node_modules/.bin/biome check`（変更した実装・試験）: 成功。
 - `TMPDIR="$PWD/.cache/task93-tmp" node --run typecheck`: 成功。
 - `TMPDIR="$PWD/.cache/task93-tmp" node --run build`: 成功。既存の500 kB超チャンク警告あり。
-- `TMPDIR="$PWD/.cache/task93-tmp" node_modules/.bin/playwright test tests/e2e/collection-manager.spec.ts --project=chromium --list`: Chromium向け36件を認識。個体の専用検査UI不存在、入力・保存時の自動再検査、古い応答破棄、保存時検査失敗時の入力保持と再試行、未対応ルールの区別、保存版利用時の通知、詳細ダイアログ内での保存版通知、検索と検査の双方が保存版となる経路、作成競合で自動検査を案内しない経路、配分不明時の保存拒否と修正後再試行を追加・更新した。パーティの開始時コピーと同一入力での再検査は維持した。
+- `TMPDIR="$PWD/.cache/task93-tmp" node_modules/.bin/playwright test tests/e2e/collection-manager.spec.ts --project=chromium --list`: Chromium向け36件を認識。個体の専用検査UI不存在、入力・保存時の自動再検査、初回カタログ要求の保留中の入力変更後に最新入力で違反理由を表示すること、取得失敗時の入力保持、修正後の再試行、メモ編集で再取得しないこと、未対応ルールの区別、保存版利用時の通知、詳細ダイアログ内での保存版通知、検索と検査の双方が保存版となる経路、作成競合で自動検査を案内しない経路、配分不明時の保存拒否と修正後再試行を追加・更新した。パーティの開始時コピーと同一入力での再検査は維持した。
 - Chromium実行はプレビューサーバー起動時に `listen EPERM: operation not permitted 127.0.0.1` となり実行できなかった。PRのCIが実行する `make check-browser` へ委譲し、実ブラウザ操作は未確認とする。
 - API・DBを変更しないため `node --run test:d1` は対象外である。標準検証 `make check` は親Runnerへ委ねる。
 
 ## 変更規模
 
-比較元は `58163d7`。実装2ファイルは301行（追加172、削除129）、試験は660行（追加526、削除134）、文書は `docs/M04.md`、本記録、Backlogタスクである。個体専用検査を使う既存Chromiumシナリオを自動再検査・保存時再検査へ書き換え、保存時失敗、未対応ルール、保存版利用、詳細ダイアログ、作成競合、パーティ再検査の回帰を追加したため、試験を中心に見積もりを上回った。新しい責務は追加していない。
+比較元は `58163d7`。実装4ファイルは393行（追加258、削除135）、試験5ファイルは1,102行（追加960、削除142）、文書は `docs/M04.md`、本記録、Backlogタスクである。入力検査キャッシュの下書き限定・検索カタログ成功時の無効化と、同期層のカタログ書込み順序制御を加えた。個体専用検査を使う既存Chromiumシナリオを自動再検査・保存時再検査へ書き換え、古い応答破棄、保存時失敗、未対応ルール、保存版利用、詳細ダイアログ、作成競合、パーティ再検査の回帰を追加したため、試験を中心に見積もりを上回った。新しい責務は追加していない。

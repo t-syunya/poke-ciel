@@ -2417,18 +2417,14 @@ test("読込中は種族と特性を固定し、取得後も未保存のメモ�
   ).toHaveValue("pressure");
 });
 
-test("個体のルール検査は自動再検査で古い応答を破棄し、検査失敗で理由を消去しても下書きを保持する", async ({
+test("個体のルール検査は保留中の変更を最新入力で再検査し、取得に失敗しても下書きを保持する", async ({
   page,
 }) => {
   const draft = savedIndividualDraft("roughskin");
   draft.payload.build.speciesId = "beta";
   draft.payload.build.moves = ["tackle"];
-  const oldCatalog = abilityCatalog(
-    ["pressure", "roughskin"],
-    false,
-    "m04-old",
-  );
-  const currentCatalog = abilityCatalog(["pressure"], false, "m04-new");
+  const oldCatalog = abilityCatalog(["pressure"], false, "m04-old");
+  const currentCatalog = abilityCatalog(["roughskin"], false, "m04-new");
   let mode: "ready" | "hold" | "fail" | "offline" = "ready";
   let catalogRequests = 0;
   let failedRequests = 0;
@@ -2481,8 +2477,8 @@ test("個体のルール検査は自動再検査で古い応答を破棄し、�
   const ruleset = view.getByLabel("ルール", { exact: true });
   await expect(ability.locator("option")).toHaveText([
     "未選択",
-    "試験特性",
     "試験粗皮",
+    "試験特性",
   ]);
   await expect(
     view.getByRole("region", {
@@ -2497,27 +2493,29 @@ test("個体のルール検査は自動再検査で古い応答を破棄し、�
     }),
   ).toHaveCount(0);
   await expect(ability).toHaveAccessibleDescription("");
-  await ruleset.fill("synthetic");
-  await expect(ability).toHaveAccessibleDescription("Ability unavailable");
-  await memo.fill("検査中の編集");
-  await expect(ability).toHaveAccessibleDescription("Ability unavailable");
-
   mode = "hold";
   await ability.selectOption("pressure");
-  await expect(ability).toHaveAccessibleDescription("");
-  await holdStarted;
-  mode = "ready";
-  await ruleset.fill("");
-  await ability.selectOption("roughskin");
   await ruleset.fill("synthetic");
-  await expect(ability).toHaveAccessibleDescription("Ability unavailable");
+  await holdStarted;
+  await ability.selectOption("roughskin");
+  await memo.fill("検査中の編集");
+  await expect(ability).toHaveAccessibleDescription("");
   releaseHold();
-  await expect
-    .poll(() => savedCatalogVersion(page, "version:m04-old"))
-    .toBe("m04-old");
-  await expect.poll(() => savedCatalogVersion(page, "latest")).toBe("m04-new");
   await expect(ability).toHaveAccessibleDescription("Ability unavailable");
   await expect(memo).toHaveValue("検査中の編集");
+
+  await view
+    .getByRole("button", { name: "未保存の変更を破棄して閉じる", exact: true })
+    .click();
+  mode = "ready";
+  await view.getByRole("button", { name: "編集", exact: true }).click();
+  await expect(ability.locator("option")).toHaveText([
+    "未選択",
+    "試験粗皮",
+    "試験特性",
+  ]);
+  await expect.poll(() => savedCatalogVersion(page, "latest")).toBe("m04-new");
+  await ability.selectOption("pressure");
 
   const failedBefore = failedRequests;
   const responsesBeforeFailure = await page.evaluate(
@@ -2525,9 +2523,9 @@ test("個体のルール検査は自動再検査で古い応答を破棄し、�
       (window as Window & { catalogResponses?: number }).catalogResponses ?? 0,
   );
   mode = "fail";
-  await memo.fill("再検査失敗後も保持");
-  await expect(ability).toHaveAccessibleDescription("");
+  await ruleset.fill("synthetic");
   await expect.poll(() => failedRequests).toBe(failedBefore + 1);
+  await expect(ability).toHaveAccessibleDescription("");
   await expect
     .poll(() =>
       page.evaluate(
@@ -2537,9 +2535,23 @@ test("個体のルール検査は自動再検査で古い応答を破棄し、�
       ),
     )
     .toBeGreaterThan(responsesBeforeFailure);
+  await memo.fill("再検査失敗後も保持");
   await expect(ability).toHaveAccessibleDescription("");
   await expect(ability).not.toHaveAttribute("aria-invalid", "true");
   await expect(memo).toHaveValue("再検査失敗後も保持");
+
+  mode = "ready";
+  const requestsBeforeRetry = catalogRequests;
+  const level = view.getByLabel("レベル", { exact: true });
+  await level.fill("49");
+  await expect.poll(() => catalogRequests).toBeGreaterThan(requestsBeforeRetry);
+  await expect(ability).toHaveAccessibleDescription("Ability unavailable");
+  await level.fill("50");
+  await expect(ability).toHaveAccessibleDescription("Ability unavailable");
+  const requestsBeforeMemo = catalogRequests;
+  await memo.fill("再検査後も保持");
+  await expect(ability).toHaveAccessibleDescription("Ability unavailable");
+  await expect.poll(() => catalogRequests).toBe(requestsBeforeMemo);
 
   mode = "offline";
   const requestsBeforeSave = catalogRequests;
@@ -2559,8 +2571,8 @@ test("個体のルール検査は自動再検査で古い応答を破棄し、�
     .toMatchObject({
       payload: {
         id: draft.resourceId,
-        memo: "再検査失敗後も保持",
-        build: { abilityId: "roughskin" },
+        memo: "再検査後も保持",
+        build: { abilityId: "pressure" },
       },
     });
 });
