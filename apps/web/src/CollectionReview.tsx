@@ -1,18 +1,26 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { CollectionResource } from "../../../packages/domain/src/index";
 import type { SyncSession } from "../../../packages/sync/src/session.mjs";
 import { reviewCollection } from "./collectionReviewModel";
+
+export type IndividualLegalityResult = {
+  value: Extract<CollectionResource, { kind: "individual" }>;
+  rulesetId: string;
+  reasons: string[];
+};
 
 export function CollectionReview({
   session,
   value,
   rulesetId: controlledRulesetId,
   onRulesetIdChange,
+  onIndividualLegality,
 }: {
   session: SyncSession;
   value: CollectionResource;
   rulesetId?: string;
   onRulesetIdChange?: (rulesetId: string) => void;
+  onIndividualLegality?: (result: IndividualLegalityResult | null) => void;
 }) {
   const dataVersion = "";
   const [localRulesetId, setLocalRulesetId] = useState("");
@@ -31,6 +39,8 @@ export function CollectionReview({
   > | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const onIndividualLegalityRef = useRef(onIndividualLegality);
+  onIndividualLegalityRef.current = onIndividualLegality;
   const current =
     request?.value === value &&
     request.dataVersion === dataVersion &&
@@ -40,19 +50,34 @@ export function CollectionReview({
     setError("");
     if (!request || !current) {
       setBusy(false);
+      if (request) {
+        if (request.value.kind === "individual")
+          onIndividualLegalityRef.current?.(null);
+        setRequest(null);
+      }
       return;
     }
     let active = true;
     setBusy(true);
     void reviewCollection(session, request.value, request)
       .then((result) => {
-        if (active) setReport(result);
+        if (!active) return;
+        setReport(result);
+        if (result.status === "reviewed" && request.value.kind === "individual")
+          onIndividualLegalityRef.current?.({
+            value: request.value,
+            rulesetId: request.rulesetId,
+            reasons: result.legality.reasons,
+          });
       })
       .catch(() => {
-        if (active)
+        if (active) {
           setError(
             "検査できません。版・ルール・参照個体・接続を確認してください。開始時コピーは作成していません。",
           );
+          if (request.value.kind === "individual")
+            onIndividualLegalityRef.current?.(null);
+        }
       })
       .finally(() => {
         if (active) setBusy(false);
@@ -79,6 +104,7 @@ export function CollectionReview({
         type="button"
         disabled={current && busy}
         onClick={() => {
+          if (value.kind === "individual") onIndividualLegality?.(null);
           setReport(null);
           setError("");
           setRequest({ value, dataVersion, rulesetId });
