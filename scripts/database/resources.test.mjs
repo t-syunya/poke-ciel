@@ -2258,6 +2258,42 @@ test("history import rejects invalid input and rolls back on authorization loss 
   );
 });
 
+test("ゴミ箱の対戦履歴は先頭・後続ページの欠損で部分結果を返さない", async (context) => {
+  const { sqlite, db } = fixture();
+  context.after(() => sqlite.close());
+  const origin = "https://example.test";
+  const api = { getSession: async () => ({ user: { id: "owner" } }) };
+  const app = createApi(db, { origin }, { api });
+  const url = `${origin}/api/resources/trash?kind=battle`;
+  const request = (path) =>
+    app.request(path, { headers: { "X-Expected-Owner": "owner" } });
+  const insert = sqlite.prepare(
+    "INSERT INTO resources(id,owner_id,revision,payload,deleted_at) VALUES (?,'owner',0,?,?)",
+  );
+  for (let index = 0; index < 51; index++) {
+    const battle = battleResource();
+    insert.run(battle.id, JSON.stringify(battle), Date.now());
+  }
+  const { nextCursor } = await (await request(url)).json();
+  assert.ok(nextCursor);
+  const next = `${url}&cursor=${encodeURIComponent(nextCursor)}`;
+  for (const [change, ...args] of [
+    ["payload=json_remove(payload,'$.kind')"],
+    ["revision=revision+1"],
+    ["payload=json_set(payload,'$.id',?)", battleResource().id],
+    ["payload=json_set(payload,'$.status','finished','$.result',NULL)"],
+  ]) {
+    sqlite.exec("SAVEPOINT corrupt");
+    sqlite.prepare(`UPDATE resources SET ${change}`).run(...args);
+    for (const path of [url, next]) {
+      const response = await request(path);
+      assert.equal(response.status, 503);
+      assert.equal((await response.json()).items, undefined);
+    }
+    sqlite.exec("ROLLBACK TO corrupt; RELEASE corrupt");
+  }
+});
+
 test("battle discovery binds every page to the visible owner across delayed account switches", async (context) => {
   const { sqlite, db } = fixture();
   context.after(() => sqlite.close());

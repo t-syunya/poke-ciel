@@ -1834,6 +1834,10 @@ test("ゴミ箱履歴は先頭への再取得を一度だけ行い、重複と�
   const [first, second, third] = Array.from({ length: 3 }, historyBattle);
   const cases = [
     {
+      responses: [historyPage([first], "v1.next"), 503],
+      error: /collection unavailable/,
+    },
+    {
       responses: [
         historyPage([first], "v1.first"),
         400,

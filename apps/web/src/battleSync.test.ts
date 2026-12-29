@@ -559,6 +559,40 @@ describe("対戦の端末最新状態から outbox への投影", () => {
       "offline",
     );
   });
+  it("終了済みの原本と一致するゴミ箱の履歴だけを同期済みとする", async () => {
+    const { battle, session } = fixture();
+    const finished = finishBattle(battle, {
+      outcome: "unknown",
+      reason: "手動",
+      tags: [],
+      memo: "",
+      finishedAt: "2026-12-06T00:01:00.000Z",
+    });
+    if (!finished.result) throw new Error("missing result");
+    const row = {
+      id: battle.id,
+      sequence: 0,
+      editor: createBattleEditor(finished),
+    };
+    const local = { list: async () => [row], load: async () => row };
+    for (const memo of ["", "別端末"]) {
+      session.listLocalBattles.mockResolvedValue([
+        {
+          resourceId: battle.id,
+          status: "trashed",
+          payload: {
+            ...finished,
+            revision: 4,
+            result: { ...finished.result, memo },
+          },
+        },
+      ]);
+      expect(await recoverSavedBattles(session, local, () => true)).toEqual({
+        unsynced: memo !== "",
+      });
+    }
+    expect(session.saveBattleLocally).not.toHaveBeenCalled();
+  });
   it("新規作成を待ち行列へ保存し、仮想・Undo履歴を送らない", async () => {
     const { battle, session } = fixture();
     expect(await synchronizeBattle(session, battle)).toBe("pending");

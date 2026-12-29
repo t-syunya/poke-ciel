@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createBattleEditor } from "../../../packages/domain/src/battle-editor";
 import { exportHistoryCsv } from "../../../packages/history/src/export-csv.ts";
 import { exportHistoryJson } from "../../../packages/history/src/export-json.ts";
 import {
@@ -7,6 +8,7 @@ import {
 } from "../../../packages/history/src/import-json.ts";
 import type { HistoryFilter } from "../../../packages/history/src/search.ts";
 import type { SyncSession } from "../../../packages/sync/src/session.mjs";
+import { openBattleLocal } from "./battleLocal";
 import { HistoryAnalysis } from "./HistoryAnalysis";
 import { HistoryCalculation } from "./HistoryCalculation";
 
@@ -138,6 +140,7 @@ export function BattleHistory({
     owner: string | null;
     read: number;
     checking: Promise<boolean> | null;
+    localFailures: number;
     watching: boolean;
     finished: boolean;
   } | null>(null);
@@ -285,8 +288,10 @@ export function BattleHistory({
         local = await battleSession.listLocalCollection("battle");
       } catch {
         finishTrashMove(target, "unknown");
-        return true;
+        target.localFailures++;
+        return target.localFailures === 1;
       }
+      target.localFailures = 0;
       if (!currentTrashMove(target) || target.finished) return false;
       const status = local.find(
         (item) => item.resourceId === String(target.battle.id),
@@ -368,6 +373,7 @@ export function BattleHistory({
       owner,
       read,
       checking: null,
+      localFailures: 0,
       watching: false,
       finished: false,
     };
@@ -378,6 +384,19 @@ export function BattleHistory({
       let draft: BattleDraft;
       try {
         draft = await session.loadBattle(String(battle.id));
+        if (!owner || !currentTrashMove(target)) return;
+        // 別端末で保存した履歴にも、競合を解消するための端末原本が必要になる。
+        const local = await openBattleLocal(owner);
+        try {
+          if (!(await local.load(draft.resourceId)) && currentTrashMove(target))
+            await local.save(
+              draft.resourceId,
+              null,
+              createBattleEditor(draft.payload),
+            );
+        } finally {
+          local.close();
+        }
       } catch {
         finishTrashMove(target, "failed");
         return;
@@ -549,7 +568,7 @@ export function BattleHistory({
     <>
       <button
         type="button"
-        disabled={["moving", "pending"].includes(trashMove)}
+        disabled={trashMove === "moving"}
         onClick={() => {
           setTrashConfirmation(null);
           if (!["pending", "unknown"].includes(trashMove)) setTrashMove("idle");
@@ -561,7 +580,7 @@ export function BattleHistory({
       </button>
       {trashMove === "failed" && (
         <p role="alert">
-          ゴミ箱へ移動できませんでした。対戦履歴は残しています。接続・権限・競合を確認してください。
+          ゴミ箱への移動を確認できませんでした。対戦履歴とゴミ箱を再確認してください。
         </p>
       )}
       {trashMove === "pending" && (

@@ -44,6 +44,8 @@ const harness = vi.hoisted(() => ({
   notify: (_value: unknown) => {},
   timer: () => {},
   list: vi.fn().mockResolvedValue([]),
+  load: vi.fn(),
+  save: vi.fn(),
   session: {
     generation: 0,
     owner: "alice" as string | null,
@@ -54,7 +56,12 @@ const harness = vi.hoisted(() => ({
   },
 }));
 vi.mock("./battleLocal", () => ({
-  openBattleLocal: async () => ({ list: harness.list, close() {} }),
+  openBattleLocal: async () => ({
+    list: harness.list,
+    load: harness.load,
+    save: harness.save,
+    close() {},
+  }),
 }));
 
 vi.mock("react", async (importOriginal) => ({
@@ -2174,7 +2181,7 @@ it("履歴移動の確定失敗ではエラーを出し原本を残す", async (
     const row = historyRow();
     const searchHistory = vi.fn().mockResolvedValue([row]);
     const loadBattle = scenario.loadFailed
-      ? vi.fn().mockRejectedValue(new Error("load failed"))
+      ? vi.fn().mockRejectedValue(new Error("410 deleted"))
       : vi
           .fn()
           .mockResolvedValue({ resourceId: row.id, payload: row, revision: 0 });
@@ -2212,7 +2219,7 @@ it("履歴移動の確定失敗ではエラーを出し原本を残す", async (
     buttonByText(view(), "移動する")?.props.onClick?.();
     await vi.waitFor(() =>
       expect(renderToStaticMarkup(view())).toContain(
-        "ゴミ箱へ移動できませんでした。対戦履歴は残しています。接続・権限・競合を確認してください。",
+        "ゴミ箱への移動を確認できませんでした。対戦履歴とゴミ箱を再確認してください。",
       ),
     );
     const markup = renderToStaticMarkup(view());
@@ -2278,6 +2285,14 @@ it("履歴移動は再送待ちを原本保持と断定せず、同期後の実�
     ),
   );
   expect(renderToStaticMarkup(view())).not.toContain("対戦履歴は残しています");
+  expect(buttonByText(view(), "ゴミ箱の履歴を表示")?.props.disabled).toBe(
+    false,
+  );
+  expect(harness.save).toHaveBeenCalledWith(
+    row.id,
+    null,
+    expect.objectContaining({ battle: row }),
+  );
   localStatus = "conflict";
   await vi.waitFor(
     () => {
@@ -2293,7 +2308,9 @@ it("履歴移動は再送待ちを原本保持と断定せず、同期後の実�
   cleanup();
 });
 
-it("履歴移動は送信後のローカル確認失敗だけで確定失敗にせず再送成功を確認する", async () => {
+it.each([
+  1, 2,
+])("履歴移動後のローカル確認が%i回失敗した場合の再確認", async (failures) => {
   harness.slots = [];
   harness.effects = [];
   const page = Object.assign(new EventTarget(), { hidden: false });
@@ -2304,7 +2321,7 @@ it("履歴移動は送信後のローカル確認失敗だけで確定失敗に�
   const listTrashHistory = vi.fn().mockResolvedValue([]);
   const listLocalCollection = vi.fn(async () => {
     localReads++;
-    if (localReads === 1) throw new Error("local failed");
+    if (localReads <= failures) throw new Error("local failed");
     return [{ resourceId: row.id, status: "trashed", payload: row }];
   });
   const session = {
@@ -2331,24 +2348,33 @@ it("履歴移動は送信後のローカル確認失敗だけで確定失敗に�
   );
   buttonByText(view(), "ゴミ箱へ移動")?.props.onClick?.();
   view();
-  buttonByText(view(), "移動する")?.props.onClick?.();
-  await vi.waitFor(() =>
+  vi.useFakeTimers();
+  try {
+    buttonByText(view(), "移動する")?.props.onClick?.();
+    await vi.advanceTimersByTimeAsync(0);
     expect(renderToStaticMarkup(view())).toContain(
       "ゴミ箱への移動結果を確認できません。",
-    ),
-  );
-  expect(renderToStaticMarkup(view())).not.toContain("対戦履歴は残しています");
-  expect(searchHistory).toHaveBeenCalledTimes(1);
-  expect(listTrashHistory).not.toHaveBeenCalled();
-  await vi.waitFor(
-    () =>
+    );
+    expect(renderToStaticMarkup(view())).not.toContain(
+      "対戦履歴は残しています",
+    );
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(localReads).toBe(2);
+    expect(searchHistory).toHaveBeenCalledTimes(1);
+    if (failures === 2) {
       expect(renderToStaticMarkup(view())).toContain(
-        "対戦履歴をゴミ箱へ移動しました。",
-      ),
-    { timeout: 2500 },
-  );
-  expect(searchHistory).toHaveBeenCalledTimes(1);
-  expect(listTrashHistory).not.toHaveBeenCalled();
+        "ゴミ箱への移動結果を確認できません。",
+      );
+      page.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(renderToStaticMarkup(view())).toContain(
+      "対戦履歴をゴミ箱へ移動しました。",
+    );
+    expect(listTrashHistory).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
   cleanup();
 });
 
@@ -2471,9 +2497,7 @@ it("結果不明でもゴミ箱を確認でき、再取得時の再照合で操�
   buttonByText(view(), "履歴一覧へ戻る")?.props.onClick?.();
   view();
   const returned = renderToStaticMarkup(view());
-  expect(returned).toContain(
-    "ゴミ箱へ移動できませんでした。対戦履歴は残しています。",
-  );
+  expect(returned).toContain("ゴミ箱への移動を確認できませんでした。");
   expect(buttonByText(view(), "ゴミ箱の履歴を表示")?.props.disabled).toBe(
     false,
   );

@@ -1293,7 +1293,7 @@ test("履歴のゴミ箱移動が競合したら原本を残してゴミ箱一�
   await expect(
     history.getByRole("alert").filter({
       hasText:
-        "ゴミ箱へ移動できませんでした。対戦履歴は残しています。接続・権限・競合を確認してください。",
+        "ゴミ箱への移動を確認できませんでした。対戦履歴とゴミ箱を再確認してください。",
     }),
   ).toBeVisible();
   await expect(history.locator("summary")).toContainText(battle.startedAt);
@@ -1406,14 +1406,16 @@ test("履歴のゴミ箱移動は応答消失後も再接続時に実状態を�
   await history.getByRole("button", { name: "ゴミ箱へ移動" }).click();
   await history.getByRole("button", { name: "移動する" }).click();
   await expect(
-    history.getByText("条件に一致する同期済みの終了した対戦はありません。"),
+    history.getByText("対戦履歴をゴミ箱へ移動しました。"),
   ).toBeVisible({ timeout: 15000 });
-  await expect(history.locator("summary")).toHaveCount(0);
-  await expect(history.getByText("対戦履歴を残しています")).toHaveCount(0);
-  await history.getByRole("button", { name: "ゴミ箱の履歴を表示" }).click();
   await expect(history.locator("summary")).toContainText(battle.startedAt);
   expect(trashWrites).toBe(2);
-  expect(trashReads).toBe(1);
+  expect(trashReads).toBeGreaterThanOrEqual(2);
+  await history.getByRole("button", { name: "履歴一覧へ戻る" }).click();
+  await expect(
+    history.getByText("条件に一致する同期済みの終了した対戦はありません。"),
+  ).toBeVisible();
+  await expect(history.locator("summary")).toHaveCount(0);
 });
 
 test("本人限定のゴミ箱一覧は空と取得失敗を区別する", async ({ page }) => {

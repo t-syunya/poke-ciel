@@ -230,6 +230,16 @@ export async function synchronizeBattle(
     assertActive();
     return "pending" as const;
   }
+  if (row.status === "trashed" && battle.status === "finished") {
+    const saved = battleSchema.parse(row.payload);
+    if (
+      JSON.stringify({ ...battle, revision: saved.revision }) ===
+      JSON.stringify(saved)
+    ) {
+      await beforeWrite();
+      return "synced" as const;
+    }
+  }
   if (row.status !== "synced") return row.status;
   const baseline = battleSchema.parse(row.payload);
   if (battleStartFingerprint(baseline) !== battleStartFingerprint(battle))
