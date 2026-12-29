@@ -1621,3 +1621,20 @@ it("種族が未確定の間は種族検索だけを表示し、確定後は選�
   ])
     expect(detailHtml).toContain(label);
 });
+
+it("個体のルール入力欄は登録用の変更処理がある場合だけ表示する", () => {
+  const draft = newCollection("individual", crypto.randomUUID());
+  const without = renderToStaticMarkup(
+    createElement(CollectionFields, { value: draft, change: () => {} }),
+  );
+  expect(without).not.toContain("ルール<input");
+  const withRule = renderToStaticMarkup(
+    createElement(CollectionFields, {
+      value: draft,
+      change: () => {},
+      rulesetId: "synthetic",
+      onRulesetIdChange: () => {},
+    }),
+  );
+  expect(withRule).toContain('ルール<input value="synthetic"');
+});
