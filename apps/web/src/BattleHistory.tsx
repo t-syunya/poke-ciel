@@ -488,13 +488,19 @@ export function BattleHistory({
           "battle",
         );
       } catch (error) {
+        if (isRestoreExpired(error))
+          return finishRestore(target, "expired", live, trash);
         return holdRestoreCheck(target, error, true);
       }
-      if (!restored)
+      if (!restored) {
+        const expired = isRestoreExpired(failure);
         return finishRestore(
           target,
-          isRestoreExpired(failure) ? "expired" : "failed",
+          expired ? "expired" : "failed",
+          expired ? live : undefined,
+          expired ? trash : undefined,
         );
+      }
       return finishRestore(
         target,
         "success",
@@ -528,13 +534,24 @@ export function BattleHistory({
             "battle",
           );
         } catch (error) {
+          if (isRestoreExpired(error))
+            return finishRestore(
+              target,
+              "expired",
+              latestLive,
+              latestTrash ?? trash,
+            );
           return holdRestoreCheck(target, error, true);
         }
-        if (!restored)
+        if (!restored) {
+          const expired = isRestoreExpired(failure);
           return finishRestore(
             target,
-            isRestoreExpired(failure) ? "expired" : "failed",
+            expired ? "expired" : "failed",
+            expired ? latestLive : undefined,
+            expired ? (latestTrash ?? trash) : undefined,
           );
+        }
         return finishRestore(
           target,
           "success",
@@ -596,7 +613,7 @@ export function BattleHistory({
               );
             } catch (error) {
               failure = error;
-              failureFromCheck = true;
+              failureFromCheck = !isRestoreExpired(error);
             }
             if (!currentRestore(target)) return;
             if (reconciled && isRestoreConflict(failure)) {
@@ -758,7 +775,7 @@ export function BattleHistory({
           );
         } catch (error) {
           failure = error;
-          failureFromCheck = true;
+          failureFromCheck = !isRestoreExpired(error);
         }
         if (!currentRestore(target)) {
           if (

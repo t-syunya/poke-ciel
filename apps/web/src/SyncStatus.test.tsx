@@ -4085,7 +4085,6 @@ it("復元410後の状態確認失敗を保持し、再確認で削除済みな�
   const { session, row, view, openTrash } = historyFixture();
   const expired = new Error("collection expired");
   expired.name = "CollectionExpiredError";
-  session.restoreCollection.mockRejectedValue(expired);
   session.searchHistory.mockResolvedValue([]);
   session.listTrashHistory.mockResolvedValueOnce([row]).mockResolvedValue([]);
   session.listLocalCollection.mockResolvedValue([
@@ -4093,7 +4092,7 @@ it("復元410後の状態確認失敗を保持し、再確認で削除済みな�
   ]);
   session.reconcileRestoreConflict
     .mockRejectedValueOnce(new Error("state unavailable"))
-    .mockResolvedValueOnce(false);
+    .mockRejectedValueOnce(expired);
 
   const cleanup = openTrash();
   await vi.waitFor(() =>
@@ -4118,8 +4117,36 @@ it("復元410後の状態確認失敗を保持し、再確認で削除済みな�
   );
   expect(session.restoreCollection).toHaveBeenCalledOnce();
   expect(session.reconcileRestoreConflict).toHaveBeenCalledTimes(2);
-  expect(session.searchHistory).toHaveBeenCalledTimes(3);
-  expect(session.listTrashHistory).toHaveBeenCalledTimes(4);
+  expect(session.searchHistory).toHaveBeenCalledTimes(2);
+  expect(session.listTrashHistory).toHaveBeenCalledTimes(3);
+  expect(buttonByText(view(), "元に戻す")).toBeUndefined();
+  cleanup();
+});
+
+it("復元要求410で削除状態を確認したら追加取得せず期限切れにする", async () => {
+  const { session, row, view, openTrash } = historyFixture();
+  const expired = new Error("collection expired");
+  expired.name = "CollectionExpiredError";
+  session.searchHistory.mockResolvedValue([]);
+  session.listTrashHistory.mockResolvedValueOnce([row]).mockResolvedValue([]);
+  session.listLocalCollection.mockResolvedValue([
+    { resourceId: String(row.id), status: "conflict", payload: row },
+  ]);
+  session.reconcileRestoreConflict.mockRejectedValue(expired);
+
+  const cleanup = openTrash();
+  await vi.waitFor(() =>
+    expect(renderToStaticMarkup(view())).toContain("元に戻す"),
+  );
+  buttonByText(view(), "元に戻す")?.props.onClick?.();
+  await vi.waitFor(() =>
+    expect(renderToStaticMarkup(view())).toContain(
+      "復元期限切れのため、この対戦履歴は元に戻せませんでした。",
+    ),
+  );
+  expect(buttonByText(view(), "元に戻す")).toBeUndefined();
+  expect(session.searchHistory).toHaveBeenCalledTimes(1);
+  expect(session.listTrashHistory).toHaveBeenCalledTimes(2);
   cleanup();
 });
 
@@ -4323,6 +4350,7 @@ it("通常一覧だけで照合した状態APIが削除状態なら410を成功�
   );
   const html = renderToStaticMarkup(view());
   expect(html).not.toContain("対戦履歴を元に戻しました。");
+  expect(buttonByText(view(), "元に戻す")).toBeUndefined();
   expect(session.reconcileRestoreConflict).toHaveBeenCalledOnce();
   cleanup();
 });

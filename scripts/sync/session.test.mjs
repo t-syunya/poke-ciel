@@ -1259,7 +1259,7 @@ test("restore lease conflict is a collection conflict while other lease failures
   }
 });
 
-test("expired restore adopts verified deleted state and clears its conflict", async () => {
+test("expired restore adopts verified deleted state, clears its conflict, and reports expiration", async () => {
   const f = fixture();
   await f.session.tick();
   const resource = {
@@ -1305,12 +1305,15 @@ test("expired restore adopts verified deleted state and clears its conflict", as
   assert.equal(store.items[0].status, "conflict");
   const pending = structuredClone(store.items[0]);
   assert.equal(pending.httpStatus, 410);
-  const reconciled = await f.session.reconcileRestoreConflict(
-    resource.id,
-    "box",
+  await assert.rejects(
+    f.session.reconcileRestoreConflict(resource.id, "box"),
+    (error) => {
+      assert.equal(error.name, "CollectionExpiredError");
+      assert.match(error.message, /collection expired/);
+      return true;
+    },
   );
   await f.session.syncing;
-  assert.equal(reconciled, false);
   assert.equal(stateReads, 1);
   assert.deepEqual(adopted, [
     pending,

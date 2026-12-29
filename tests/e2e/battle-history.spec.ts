@@ -1607,7 +1607,46 @@ test("ゴミ箱の復元が410期限切れなら期限切れを表示する", as
   );
   expect(reads.restore).toBe(1);
   expect(reads.trash).toBe(2);
-  expect(reads.history).toBeGreaterThanOrEqual(2);
+  expect(reads.history).toBe(2);
+});
+
+test("復元410後の追加一覧取得が失敗しても削除状態なら期限切れを確定する", async ({
+  page,
+}) => {
+  let afterRestore = 0;
+  const { history, reads } = await openTrashMove(
+    page,
+    (route, apply) => route.fulfill({ json: apply() }),
+    (route, actions) => {
+      actions.expire();
+      afterRestore = 1;
+      return route.fulfill({ status: 410, json: {} });
+    },
+  );
+  await page.route("**/api/resources**", (route) => {
+    const { pathname } = new URL(route.request().url());
+    if (
+      afterRestore &&
+      (pathname === "/api/resources" || pathname === "/api/resources/trash")
+    ) {
+      afterRestore++;
+      if (afterRestore > 3) return route.abort("failed");
+    }
+    return route.fallback();
+  });
+  await history.getByRole("button", { name: "移動する" }).click();
+  await history.getByRole("button", { name: "元に戻す" }).click();
+  await expect(
+    history.getByText(
+      "復元期限切れのため、この対戦履歴は元に戻せませんでした。",
+    ),
+  ).toBeVisible();
+  await expect(history.getByRole("button", { name: "元に戻す" })).toHaveCount(
+    0,
+  );
+  expect(afterRestore).toBe(3);
+  expect(reads.trash).toBe(2);
+  expect(reads.history).toBe(2);
 });
 
 test("復元の編集権取得が410なら、一覧から消えた対象を期限切れと表示する", async ({

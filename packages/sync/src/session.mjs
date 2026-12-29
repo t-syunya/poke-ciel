@@ -1480,7 +1480,7 @@ export class SyncSession {
               store,
             );
             await this.publish();
-            return false;
+            throw collectionExpired();
           }
           return false;
         }
