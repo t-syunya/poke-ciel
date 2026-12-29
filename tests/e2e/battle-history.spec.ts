@@ -17,6 +17,7 @@ import { normalizeSynthetic } from "../../packages/meta/src/index";
 import { battleResource } from "../fixtures/battle-resource.mjs";
 import { historyAnalysisBattles } from "../fixtures/history-analysis.mjs";
 import rawCatalog from "../fixtures/m04-catalog.json";
+import { switchWorkspace } from "./helpers/workspace";
 
 const owner = "poke-ciel-private-trial";
 const url = String(process.env.PC_TRIAL_URL);
@@ -1223,7 +1224,7 @@ test("履歴のゴミ箱移動は取消で通信せず、成功後だけ本人�
     return route.fulfill({ status: 404, json: {} });
   });
   await page.goto(url);
-  await page.getByRole("button", { name: "対戦履歴" }).click();
+  await switchWorkspace(page, "対戦履歴");
   const history = page.locator("#workspace-history");
   await expect(history.locator("summary")).toContainText(battle.startedAt);
   await history.getByRole("button", { name: "ゴミ箱へ移動" }).click();
@@ -1285,7 +1286,7 @@ test("履歴のゴミ箱移動が競合したら原本を残してゴミ箱一�
     return route.fulfill({ status: 404, json: {} });
   });
   await page.goto(url);
-  await page.getByRole("button", { name: "対戦履歴" }).click();
+  await switchWorkspace(page, "対戦履歴");
   const history = page.locator("#workspace-history");
   await expect(history.locator("summary")).toContainText(battle.startedAt);
   await history.getByRole("button", { name: "ゴミ箱へ移動" }).click();
@@ -1340,7 +1341,7 @@ test("履歴のゴミ箱移動は503後に自動再送され、成功確認後�
     return route.fulfill({ status: 404, json: {} });
   });
   await page.goto(url);
-  await page.getByRole("button", { name: "対戦履歴" }).click();
+  await switchWorkspace(page, "対戦履歴");
   const history = page.locator("#workspace-history");
   await expect(history.locator("summary")).toContainText(battle.startedAt);
   await history.getByRole("button", { name: "ゴミ箱へ移動" }).click();
@@ -1400,7 +1401,7 @@ test("履歴のゴミ箱移動は応答消失後も再接続時に実状態を�
     return route.fulfill({ status: 404, json: {} });
   });
   await page.goto(url);
-  await page.getByRole("button", { name: "対戦履歴" }).click();
+  await switchWorkspace(page, "対戦履歴");
   const history = page.locator("#workspace-history");
   await expect(history.locator("summary")).toContainText(battle.startedAt);
   await history.getByRole("button", { name: "ゴミ箱へ移動" }).click();
@@ -1430,7 +1431,7 @@ test("本人限定のゴミ箱一覧は空と取得失敗を区別する", async
       : route.fulfill({ json: { items: [], nextCursor: null } });
   });
   await page.goto(url);
-  await page.getByRole("button", { name: "対戦履歴" }).click();
+  await switchWorkspace(page, "対戦履歴");
   const history = page.locator("#workspace-history");
   await history.getByRole("button", { name: "ゴミ箱の履歴を表示" }).click();
   await expect(

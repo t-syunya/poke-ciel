@@ -171,12 +171,21 @@ export function BattleHistory({
   if (previousImporting.current && !currentImportState.importing)
     importPending.current = false;
   previousImporting.current = currentImportState.importing;
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    // StrictModeで再マウントした場合も、古い照合結果を受け取らずに再開する。
+    const target = trashMoveTarget.current;
+    if (target && target.read !== readEpoch.current) {
+      trashMoveTarget.current = {
+        ...target,
+        read: readEpoch.current,
+        checking: null,
+        watching: false,
+      };
+    }
+    return () => {
       readEpoch.current++;
-    },
-    [],
-  );
+    };
+  }, []);
   useEffect(() => {
     void reloadHistory;
     let request: AbortController | undefined;
@@ -388,7 +397,7 @@ export function BattleHistory({
     try {
       let draft: BattleDraft;
       try {
-        draft = await session.loadBattle(String(battle.id));
+        draft = await session.restoreCloudBattle(String(battle.id));
         if (!owner || !currentTrashMove(target)) return;
         // 別端末で保存した履歴にも、競合を解消するための端末原本が必要になる。
         const local = await openBattleLocal(owner);

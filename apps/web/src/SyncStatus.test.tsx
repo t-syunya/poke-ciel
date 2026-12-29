@@ -2125,7 +2125,7 @@ it("履歴のゴミ箱移動は確認を取り消すと通信も一覧状態も�
   vi.stubGlobal("document", page);
   const row = historyRow();
   const searchHistory = vi.fn().mockResolvedValue([row]);
-  const loadBattle = vi.fn();
+  const restoreCloudBattle = vi.fn();
   const trashCollection = vi.fn();
   const listLocalCollection = vi.fn();
   const listTrashHistory = vi.fn();
@@ -2133,7 +2133,7 @@ it("履歴のゴミ箱移動は確認を取り消すと通信も一覧状態も�
     generation: 0,
     owner: "alice",
     searchHistory,
-    loadBattle,
+    restoreCloudBattle,
     trashCollection,
     listLocalCollection,
     listTrashHistory,
@@ -2156,7 +2156,7 @@ it("履歴のゴミ箱移動は確認を取り消すと通信も一覧状態も�
   expect(markup).toContain("本人メモ");
   expect(buttonByText(view(), "移動する")).toBeUndefined();
   expect(searchHistory).toHaveBeenCalledTimes(1);
-  expect(loadBattle).not.toHaveBeenCalled();
+  expect(restoreCloudBattle).not.toHaveBeenCalled();
   expect(trashCollection).not.toHaveBeenCalled();
   expect(listLocalCollection).not.toHaveBeenCalled();
   expect(listTrashHistory).not.toHaveBeenCalled();
@@ -2180,7 +2180,7 @@ it("履歴移動の確定失敗ではエラーを出し原本を残す", async (
     harness.effects = [];
     const row = historyRow();
     const searchHistory = vi.fn().mockResolvedValue([row]);
-    const loadBattle = scenario.loadFailed
+    const restoreCloudBattle = scenario.loadFailed
       ? vi.fn().mockRejectedValue(new Error("410 deleted"))
       : vi
           .fn()
@@ -2200,7 +2200,7 @@ it("履歴移動の確定失敗ではエラーを出し原本を残す", async (
       generation: 0,
       owner: "alice",
       searchHistory,
-      loadBattle,
+      restoreCloudBattle,
       trashCollection,
       listLocalCollection,
       listTrashHistory,
@@ -2262,7 +2262,7 @@ it.each([
     generation: 0,
     owner: "alice",
     searchHistory,
-    loadBattle: vi.fn().mockResolvedValue({
+    restoreCloudBattle: vi.fn().mockResolvedValue({
       resourceId: row.id,
       payload: row,
       revision: row.revision,
@@ -2304,6 +2304,9 @@ it.each([
     harness.slots = [];
     harness.effects = [];
     view();
+    const setup = harness.effects[0];
+    (setup?.() as () => void)();
+    setup?.();
     cleanup = harness.effect?.() as () => void;
   }
   await vi.waitFor(
@@ -2341,7 +2344,7 @@ it.each([
     generation: 0,
     owner: "alice",
     searchHistory,
-    loadBattle: vi.fn().mockResolvedValue({
+    restoreCloudBattle: vi.fn().mockResolvedValue({
       resourceId: row.id,
       payload: row,
       revision: row.revision,
@@ -2404,7 +2407,7 @@ it.each([
     generation: 0,
     owner: "alice",
     searchHistory: vi.fn().mockResolvedValueOnce([row]).mockResolvedValue([]),
-    loadBattle: vi.fn().mockResolvedValue({
+    restoreCloudBattle: vi.fn().mockResolvedValue({
       resourceId: row.id,
       payload: row,
       revision: row.revision,
@@ -2472,7 +2475,7 @@ it("結果不明でもゴミ箱を確認でき、再取得時の再照合で操�
     generation: 0,
     owner: "alice",
     searchHistory,
-    loadBattle: vi.fn().mockResolvedValue({
+    restoreCloudBattle: vi.fn().mockResolvedValue({
       resourceId: row.id,
       payload: row,
       revision: row.revision,
@@ -2539,7 +2542,7 @@ it("一覧照合が失敗し続けても履歴を自動取得し続けない", a
     generation: 0,
     owner: "alice",
     searchHistory,
-    loadBattle: vi.fn().mockResolvedValue({
+    restoreCloudBattle: vi.fn().mockResolvedValue({
       resourceId: row.id,
       payload: row,
       revision: row.revision,
@@ -2593,7 +2596,7 @@ it("再送待ちの監視は画面を離れたら取得を続けない", async (
     generation: 0,
     owner: "alice",
     searchHistory,
-    loadBattle: vi.fn().mockResolvedValue({
+    restoreCloudBattle: vi.fn().mockResolvedValue({
       resourceId: row.id,
       payload: row,
       revision: row.revision,
@@ -2646,7 +2649,7 @@ it("履歴移動中に画面を離れても処理状態を解除し、送信後�
       generation: 0,
       owner: "alice",
       searchHistory: vi.fn().mockResolvedValue([row]),
-      loadBattle: vi.fn(() =>
+      restoreCloudBattle: vi.fn(() =>
         sent
           ? Promise.resolve({
               resourceId: row.id,
@@ -2715,7 +2718,7 @@ it("履歴移動はローカルのtrashed確認後だけゴミ箱一覧へ切り
   const row = historyRow();
   const events: string[] = [];
   const searchHistory = vi.fn().mockResolvedValue([row]);
-  const loadBattle = vi.fn(async () => {
+  const restoreCloudBattle = vi.fn(async () => {
     events.push("load");
     return { resourceId: row.id, payload: row, revision: row.revision };
   });
@@ -2736,7 +2739,7 @@ it("履歴移動はローカルのtrashed確認後だけゴミ箱一覧へ切り
     generation: 0,
     owner: "alice",
     searchHistory,
-    loadBattle,
+    restoreCloudBattle,
     trashCollection,
     listLocalCollection,
     listTrashHistory,
