@@ -96,13 +96,21 @@ function downloadHistory(filename: string, type: string, content: string) {
   }
 }
 
+export type PendingTrashMove = {
+  owner: string;
+  generation: number;
+  id: History[number]["id"];
+};
+
 export function BattleHistory({
+  pendingMove,
   session,
   visible,
   importState,
   onImportState,
 }: {
   session: SyncSession;
+  pendingMove?: { current: PendingTrashMove | null };
   visible: boolean;
   importState?: HistoryImportState;
   onImportState?: (
@@ -127,23 +135,33 @@ export function BattleHistory({
   const [trashConfirmation, setTrashConfirmation] = useState<
     History[number] | null
   >(null);
+  const saved = pendingMove?.current;
+  const resumeId =
+    saved &&
+    saved.owner === session.owner &&
+    saved.generation === session.generation
+      ? saved.id
+      : null;
   const [trashMove, setTrashMove] = useState<
     "idle" | "moving" | "success" | "failed" | "pending" | "unknown"
-  >("idle");
+  >(resumeId ? "unknown" : "idle");
   const importRequest = useRef(0);
   const readEpoch = useRef(0);
   const trashMoveRequest = useRef(0);
-  const trashMoveTarget = useRef<{
-    battle: History[number];
-    request: number;
-    generation: number;
-    owner: string | null;
-    read: number;
-    checking: Promise<boolean> | null;
-    localFailures: number;
-    watching: boolean;
-    finished: boolean;
-  } | null>(null);
+  function moveTarget(id: History[number]["id"], request: number) {
+    return {
+      id,
+      request,
+      generation: session.generation,
+      owner: session.owner,
+      read: readEpoch.current,
+      checking: null as Promise<boolean> | null,
+      localFailures: 0,
+      watching: false,
+      finished: false,
+    };
+  }
+  const trashMoveTarget = useRef(resumeId ? moveTarget(resumeId, 0) : null);
   const resumeTrashMove = useRef<() => void>(() => {});
   const renderState = useRef({ session, visible, historyMode });
   renderState.current = { session, visible, historyMode };
@@ -232,18 +250,17 @@ export function BattleHistory({
     if (outcome === "success") {
       setRows((current) =>
         current && current !== "failed"
-          ? current.filter((item) => item.id !== target.battle.id)
+          ? current.filter((item) => item.id !== target.id)
           : current,
       );
-      setComparison((current) =>
-        current?.id === target.battle.id ? null : current,
-      );
+      setComparison((current) => (current?.id === target.id ? null : current));
       if (renderState.current.historyMode !== "trash") {
         setTrashRows(null);
         setHistoryMode("trash");
       } else setReloadHistory((value) => value + 1);
     }
     target.finished = outcome === "success" || outcome === "failed";
+    if (target.finished && pendingMove) pendingMove.current = null;
     setTrashMove(outcome);
     return true;
   }
@@ -257,13 +274,13 @@ export function BattleHistory({
         session.listTrashHistory(),
       ]);
       if (!currentTrashMove(target) || target.finished) return false;
-      const inLive = live.some((item) => item.id === target.battle.id);
-      const inTrash = trash.some((item) => item.id === target.battle.id);
+      const inLive = live.some((item) => item.id === target.id);
+      const inTrash = trash.some((item) => item.id === target.id);
       if (inTrash && !inLive) {
         finishTrashMove(target, "success");
         return false;
       }
-      if (inLive && !inTrash) {
+      if (!inTrash) {
         finishTrashMove(target, "failed");
         return false;
       }
@@ -294,7 +311,7 @@ export function BattleHistory({
       target.localFailures = 0;
       if (!currentTrashMove(target) || target.finished) return false;
       const status = local.find(
-        (item) => item.resourceId === String(target.battle.id),
+        (item) => item.resourceId === String(target.id),
       )?.status;
       if (status === "pending") {
         finishTrashMove(target, "pending");
@@ -363,20 +380,8 @@ export function BattleHistory({
   async function moveToTrash(battle: History[number]) {
     if (!["idle", "failed"].includes(trashMove)) return;
     const request = ++trashMoveRequest.current;
-    const generation = session.generation;
-    const owner = session.owner;
-    const read = readEpoch.current;
-    const target = {
-      battle,
-      request,
-      generation,
-      owner,
-      read,
-      checking: null,
-      localFailures: 0,
-      watching: false,
-      finished: false,
-    };
+    const target = moveTarget(battle.id, request);
+    const { owner, generation } = target;
     trashMoveTarget.current = target;
     setTrashConfirmation(null);
     setTrashMove("moving");
@@ -407,6 +412,8 @@ export function BattleHistory({
         return;
       }
       try {
+        if (pendingMove)
+          pendingMove.current = { owner, generation, id: battle.id };
         await battleSession.trashCollection(draft);
       } catch {
         finishTrashMove(target, "failed");

@@ -2239,7 +2239,11 @@ it("履歴移動の確定失敗ではエラーを出し原本を残す", async (
   }
 });
 
-it("履歴移動は再送待ちを原本保持と断定せず、同期後の実状態で成功へ切り替える", async () => {
+it.each([
+  false,
+  true,
+])("再送後の移動確認（画面の再生成 %s）", async (remount) => {
+  const pendingMove = { current: null };
   harness.slots = [];
   harness.effects = [];
   const page = Object.assign(new EventTarget(), { hidden: false });
@@ -2248,7 +2252,7 @@ it("履歴移動は再送待ちを原本保持と断定せず、同期後の実�
   const searchHistory = vi
     .fn()
     .mockResolvedValueOnce([row])
-    .mockResolvedValueOnce([]);
+    .mockResolvedValue([]);
   const listTrashHistory = vi.fn().mockResolvedValue([row]);
   let localStatus = "pending";
   const listLocalCollection = vi.fn(async () => [
@@ -2269,10 +2273,10 @@ it("履歴移動は再送待ちを原本保持と断定せず、同期後の実�
   } as unknown as SyncSession;
   const view = () => {
     harness.cursor = 0;
-    return BattleHistory({ session, visible: true });
+    return BattleHistory({ session, visible: true, pendingMove });
   };
   view();
-  const cleanup = harness.effect?.() as () => void;
+  let cleanup = harness.effect?.() as () => void;
   await vi.waitFor(() =>
     expect(buttonByText(view(), "ゴミ箱へ移動")).toBeDefined(),
   );
@@ -2294,6 +2298,14 @@ it("履歴移動は再送待ちを原本保持と断定せず、同期後の実�
     expect.objectContaining({ battle: row }),
   );
   localStatus = "conflict";
+  if (remount) {
+    (harness.effects[0]?.() as () => void)();
+    cleanup();
+    harness.slots = [];
+    harness.effects = [];
+    view();
+    cleanup = harness.effect?.() as () => void;
+  }
   await vi.waitFor(
     () => {
       const markup = renderToStaticMarkup(view());
@@ -2304,6 +2316,7 @@ it("履歴移動は再送待ちを原本保持と断定せず、同期後の実�
   );
   expect(listLocalCollection).toHaveBeenCalledTimes(2);
   expect(searchHistory).toHaveBeenLastCalledWith({});
+  expect(pendingMove.current).toBeNull();
   expect(listTrashHistory).toHaveBeenCalledOnce();
   cleanup();
 });
@@ -2378,7 +2391,10 @@ it.each([
   cleanup();
 });
 
-it("履歴移動の送信後確認が失敗しても原本保持と断定せず結果不明を表示する", async () => {
+it.each([
+  true,
+  false,
+])("移動の再照合で原本保持を断定しない（取得失敗 %s）", async (offline) => {
   harness.slots = [];
   harness.effects = [];
   const page = Object.assign(new EventTarget(), { hidden: false });
@@ -2387,18 +2403,17 @@ it("履歴移動の送信後確認が失敗しても原本保持と断定せず�
   const session = {
     generation: 0,
     owner: "alice",
-    searchHistory: vi
-      .fn()
-      .mockResolvedValueOnce([row])
-      .mockRejectedValue(new Error("offline")),
+    searchHistory: vi.fn().mockResolvedValueOnce([row]).mockResolvedValue([]),
     loadBattle: vi.fn().mockResolvedValue({
       resourceId: row.id,
       payload: row,
       revision: row.revision,
     }),
     trashCollection: vi.fn().mockResolvedValue(undefined),
-    listLocalCollection: vi.fn().mockRejectedValue(new Error("local failed")),
-    listTrashHistory: vi.fn().mockRejectedValue(new Error("offline")),
+    listLocalCollection: offline
+      ? vi.fn().mockRejectedValue(new Error("local failed"))
+      : vi.fn().mockResolvedValue([]),
+    listTrashHistory: vi.fn().mockResolvedValue([]),
   } as unknown as SyncSession;
   const view = () => {
     harness.cursor = 0;
@@ -2415,7 +2430,9 @@ it("履歴移動の送信後確認が失敗しても原本保持と断定せず�
   buttonByText(view(), "移動する")?.props.onClick?.();
   await vi.waitFor(() =>
     expect(renderToStaticMarkup(view())).toContain(
-      "ゴミ箱への移動結果を確認できません。",
+      offline
+        ? "ゴミ箱への移動結果を確認できません。"
+        : "ゴミ箱への移動を確認できませんでした。",
     ),
   );
   const markup = renderToStaticMarkup(view());
@@ -2423,7 +2440,7 @@ it("履歴移動の送信後確認が失敗しても原本保持と断定せず�
   expect(buttonByText(view(), "ゴミ箱の履歴を表示")?.props.disabled).toBe(
     false,
   );
-  expect(buttonByText(view(), "ゴミ箱へ移動")?.props.disabled).toBe(true);
+  expect(buttonByText(view(), "ゴミ箱へ移動")?.props.disabled).toBe(offline);
   unmount();
   cleanup();
 });
