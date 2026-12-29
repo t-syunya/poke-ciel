@@ -445,6 +445,7 @@ export function createApi(
     await next();
   });
   app.post("/api/history/import", async (c) => {
+    assertExpectedOwner(c);
     const input = parseHistoryJson(await bodyText(c, HISTORY_JSON_MAX_BYTES));
     const remapped = remapHistoryIds(input);
     return c.json(

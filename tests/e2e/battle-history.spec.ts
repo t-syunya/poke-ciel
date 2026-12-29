@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
 import {
   finishBattle,
@@ -9,6 +10,7 @@ import {
   buildSchema,
   individualSchema,
   partySchema,
+  uuidSchema,
 } from "../../packages/domain/src/index";
 import { encode } from "../../packages/master/src/catalog.mjs";
 import { normalizeSynthetic } from "../../packages/meta/src/index";
@@ -155,6 +157,10 @@ test("本人一覧を開始日時の両端と全条件で検索し詳細・空�
 }) => {
   let requests = 0;
   const writes: string[] = [];
+  const importBodies: string[] = [];
+  const importStatuses = [400, 503];
+  const importedId = uuidSchema.parse(crypto.randomUUID());
+  let listed = items;
   page.on("request", (request) => {
     if (
       !["GET", "HEAD"].includes(request.method()) &&
@@ -165,7 +171,22 @@ test("本人一覧を開始日時の両端と全条件で検索し詳細・空�
   await page.route("**/api/resources?kind=battle", (route) => {
     expect(route.request().headers()["x-expected-owner"]).toBe(owner);
     requests++;
-    return route.fulfill({ json: { items, nextCursor: null } });
+    return route.fulfill({ json: { items: listed, nextCursor: null } });
+  });
+  await page.route("**/api/history/import", async (route) => {
+    importBodies.push(route.request().postData() ?? "");
+    const status = importStatuses.shift();
+    if (status) return route.fulfill({ status, json: {} });
+    expect(route.request().headers()["x-expected-owner"]).toBe(owner);
+    listed = [
+      ...items,
+      {
+        revision: payload.revision,
+        resourceId: importedId,
+        payload: { ...payload, id: importedId },
+      },
+    ];
+    return route.fulfill({ json: { imported: 1, resourceIds: [importedId] } });
   });
   await page.goto(url);
   await page.getByRole("button", { name: "対戦履歴" }).click();
@@ -195,11 +216,53 @@ test("本人一覧を開始日時の両端と全条件で検索し詳細・空�
   expect(await jsonDownload.failure()).toBeNull();
   const jsonPath = await jsonDownload.path();
   if (jsonPath === null) throw new Error("JSON download path is unavailable");
+  const downloadedJson = await readFile(jsonPath, "utf8");
   await view.getByLabel("履歴JSONファイル").setInputFiles(jsonPath);
   await expect(view.getByText("取込候補: 1件", { exact: true })).toBeVisible();
+  await expect(view.getByRole("button", { name: "取り込む" })).toBeEnabled();
   await view.getByRole("button", { name: "取消" }).click();
   await expect(view.getByText("取込候補: 1件", { exact: true })).toHaveCount(0);
   expect(writes).toEqual([]);
+  expect(importBodies).toEqual([]);
+  await view.getByLabel("履歴JSONファイル").setInputFiles(jsonPath);
+  await expect(view.getByText("取込候補: 1件", { exact: true })).toBeVisible();
+  await view.getByRole("button", { name: "取り込む" }).click();
+  await expect(
+    view.getByRole("alert").filter({
+      hasText: "履歴JSONを取り込めませんでした。候補は保持しています。",
+    }),
+  ).toBeVisible();
+  await expect(view.getByText("取込候補: 1件", { exact: true })).toBeVisible();
+  await expect(view.getByRole("button", { name: "取り込む" })).toBeEnabled();
+  expect(requests).toBe(2);
+  expect(importBodies).toEqual([downloadedJson]);
+  expect(writes).toHaveLength(1);
+  expect(writes[0]).toContain("/api/history/import");
+  await view.getByRole("button", { name: "取り込む" }).click();
+  await expect(
+    view.getByRole("alert").filter({
+      hasText: "履歴JSONの保存結果を確認できませんでした。",
+    }),
+  ).toBeVisible();
+  await expect(view.getByText("取込候補: 1件", { exact: true })).toBeVisible();
+  await expect(view.getByRole("button", { name: "取り込む" })).toBeDisabled();
+  await expect(view.getByLabel("履歴JSONファイル")).toBeDisabled();
+  await view.getByRole("checkbox").check();
+  await expect(view.getByRole("button", { name: "取り込む" })).toBeEnabled();
+  await view.getByRole("button", { name: "取り込む" }).click();
+  await expect(view.getByText("取込候補: 1件", { exact: true })).toHaveCount(0);
+  await expect(view.getByRole("alert")).toHaveCount(0);
+  await expect.poll(() => requests).toBe(3);
+  await expect(summary).toHaveCount(2);
+  expect(importBodies).toEqual([
+    downloadedJson,
+    downloadedJson,
+    downloadedJson,
+  ]);
+  expect(writes).toHaveLength(3);
+  expect(writes.every((value) => value.includes("/api/history/import"))).toBe(
+    true,
+  );
   await view.getByLabel("下限").clear();
   await view.getByLabel("上限").clear();
   const mismatches = [
@@ -225,7 +288,9 @@ test("本人一覧を開始日時の両端と全条件で検索し詳細・空�
   await view.getByLabel("上限").fill("2026-12-05T23:59:59.999Z");
   await search.click();
   await expect(view.getByRole("alert")).toBeVisible();
-  expect(requests).toBe(2 + mismatches.length);
+  await view.getByLabel("履歴JSONファイル").setInputFiles(jsonPath);
+  await expect(view.getByRole("button", { name: "取り込む" })).toBeDisabled();
+  expect(requests).toBe(3 + mismatches.length);
 });
 
 test("本人の対戦分析を構築版で切り替え、記録なしと本人切替後の非表示を確認する", async ({

@@ -1978,12 +1978,13 @@ function historyImportRequest(f) {
       },
     },
   );
-  return (body, cookie = "owner") =>
+  return (body, cookie = "owner", expected) =>
     app.request("https://example.test/api/history/import", {
       method: "POST",
       headers: {
         origin: "https://example.test",
         ...(cookie ? { cookie } : {}),
+        ...(expected ? { "X-Expected-Owner": expected } : {}),
         "content-type": "application/json",
       },
       body,
@@ -2038,6 +2039,10 @@ test("history import remaps IDs and leaves source rows, input and other owners u
   const body =
     raw + " ".repeat(HISTORY_JSON_MAX_BYTES - Buffer.byteLength(raw));
   assert.equal(Buffer.byteLength(body), HISTORY_JSON_MAX_BYTES);
+  const before = count("resources");
+  const mismatch = await historyImportRequest(f)(raw, "other", "owner");
+  assert.equal(mismatch.status, 403);
+  assert.equal(count("resources"), before);
   const response = await historyImportRequest(f)(body);
   assert.equal(response.status, 200);
   assert.equal(response.headers.get("cache-control"), "no-store");

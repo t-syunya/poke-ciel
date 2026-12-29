@@ -1721,6 +1721,14 @@ function historyPage(payloads, nextCursor = null) {
   });
 }
 
+function historyImportJson(count) {
+  return JSON.stringify({
+    schemaVersion: 1,
+    kind: "history-export",
+    battles: Array.from({ length: count }, historyBattle),
+  });
+}
+
 test("history rebuilds after one restart and rejects duplicates, cycles, and repeated restarts", async () => {
   const [old, fresh, tail] = Array.from({ length: 3 }, historyBattle);
   const restarted = (nextCursor, rest = []) => [
@@ -1826,6 +1834,339 @@ test("history rejects broken continuations without changing the source", async (
     assert.equal(pages.length, 0);
   }
   assert.deepEqual(payload, original);
+});
+
+test("履歴取込は検査済みの生JSONを一度だけ送り、凍結した結果を返す", async () => {
+  const f = fixture();
+  await f.session.tick();
+  const text = historyImportJson(2);
+  const resourceIds = [crypto.randomUUID(), crypto.randomUUID()];
+  let calls = 0;
+  f.session.request = async (url, options) => {
+    calls++;
+    assert.equal(url, "/api/history/import");
+    assert.equal(options.method, "POST");
+    assert.equal(options.credentials, "same-origin");
+    assert.equal(options.cache, "no-store");
+    assert.equal(options.headers["Content-Type"], "application/json");
+    assert.equal(options.headers["X-Expected-Owner"], f.session.owner);
+    assert.ok(options.signal instanceof AbortSignal);
+    assert.equal(options.body, text);
+    return Response.json({ imported: 2, resourceIds, ignored: true });
+  };
+  const result = await f.session.importHistory(text);
+  assert.equal(calls, 1);
+  assert.deepEqual(result, { imported: 2, resourceIds });
+  assert.ok(Object.isFrozen(result));
+  assert.ok(Object.isFrozen(result.resourceIds));
+  assert.notEqual(result.resourceIds, resourceIds);
+  f.session.hide();
+});
+
+test("履歴取込は空の履歴も件数を保って受け付ける", async () => {
+  const f = fixture();
+  await f.session.tick();
+  const text = historyImportJson(0);
+  f.session.request = async (url, options) => {
+    assert.equal(url, "/api/history/import");
+    assert.equal(options.body, text);
+    return Response.json({ imported: 0, resourceIds: [] });
+  };
+  const result = await f.session.importHistory(text);
+  assert.deepEqual(result, { imported: 0, resourceIds: [] });
+  assert.ok(Object.isFrozen(result));
+  assert.ok(Object.isFrozen(result.resourceIds));
+  f.session.hide();
+});
+
+test("履歴取込はセッション確認より先にJSON全体を検査する", async () => {
+  const f = fixture();
+  f.session.request = () => assert.fail("invalid input must not write");
+  await assert.rejects(f.session.importHistory("{"), SyntaxError);
+  await assert.rejects(
+    f.session.importHistory(
+      JSON.stringify({
+        schemaVersion: 1,
+        kind: "history-export",
+        battles: [battleResource()],
+      }),
+    ),
+    /Unfinished battle/,
+  );
+  await assert.rejects(
+    f.session.importHistory(historyImportJson(1)),
+    /session unavailable/,
+  );
+  assert.equal(f.stores.length, 0);
+});
+
+test("履歴取込は保存前のHTTP拒否を再送せず同じエラーで返す", async () => {
+  for (const status of [400, 409]) {
+    const f = fixture();
+    await f.session.tick();
+    let calls = 0;
+    f.session.request = async () => {
+      calls++;
+      return new Response(null, { status });
+    };
+    await assert.rejects(
+      f.session.importHistory(historyImportJson(1)),
+      /history import unavailable/,
+    );
+    assert.equal(calls, 1);
+    assert.equal(f.session.owner, "alice");
+    assert.equal(f.session.editing, false);
+    f.session.hide();
+  }
+});
+
+test("履歴取込は5xx応答を保存結果不明として返す", async () => {
+  for (const status of [500, 502, 503]) {
+    const f = fixture();
+    await f.session.tick();
+    let calls = 0;
+    f.session.request = async () => {
+      calls++;
+      return new Response(null, { status });
+    };
+    await assert.rejects(
+      f.session.importHistory(historyImportJson(1)),
+      (error) => {
+        assert.equal(error.name, "HistoryImportOutcomeUnknownError");
+        assert.match(error.message, /history import unavailable/);
+        return true;
+      },
+    );
+    assert.equal(calls, 1);
+    assert.equal(f.session.owner, "alice");
+    assert.equal(f.session.editing, false);
+    f.session.hide();
+  }
+});
+
+test("履歴取込は送信後の通信例外を保存結果不明として返す", async () => {
+  const f = fixture();
+  await f.session.tick();
+  f.session.request = async () => {
+    throw new Error("connection lost");
+  };
+  await assert.rejects(
+    f.session.importHistory(historyImportJson(1)),
+    (error) => {
+      assert.equal(error.name, "HistoryImportOutcomeUnknownError");
+      assert.match(error.message, /history import outcome unknown/);
+      return true;
+    },
+  );
+  assert.equal(f.session.owner, "alice");
+  assert.equal(f.session.editing, false);
+  f.session.hide();
+});
+
+test("履歴取込は認証失効時にセッションを非表示にする", async () => {
+  for (const status of [401, 403]) {
+    const f = fixture();
+    await f.session.tick();
+    let calls = 0;
+    f.session.request = async () => {
+      calls++;
+      return new Response(null, { status });
+    };
+    await assert.rejects(
+      f.session.importHistory(historyImportJson(1)),
+      /session unavailable/,
+    );
+    assert.equal(calls, 1);
+    assert.equal(f.session.owner, null);
+    assert.equal(f.stores[0].closed, true);
+    assert.equal(f.session.editing, false);
+    assert.equal(f.notifications.at(-1).status, "signed_out");
+    f.session.hide();
+  }
+});
+
+test("履歴取込は不正または不一致の成功応答を拒否する", async () => {
+  const first = crypto.randomUUID();
+  const second = crypto.randomUUID();
+  const responses = [
+    new Response("{", { status: 200 }),
+    Response.json(null),
+    Response.json([]),
+    Response.json({ imported: 1, resourceIds: [first, second] }),
+    Response.json({ imported: 2, resourceIds: [first] }),
+    Response.json({ imported: 2, resourceIds: [first, first] }),
+    Response.json({ imported: 2, resourceIds: [first, "not-a-uuid"] }),
+    Response.json({ imported: "2", resourceIds: [first, second] }),
+  ];
+  for (const response of responses) {
+    const f = fixture();
+    await f.session.tick();
+    let calls = 0;
+    f.session.request = async () => {
+      calls++;
+      return response.clone();
+    };
+    await assert.rejects(
+      f.session.importHistory(historyImportJson(2)),
+      (error) => {
+        assert.equal(error.name, "HistoryImportOutcomeUnknownError");
+        assert.match(error.message, /invalid history import response/);
+        return true;
+      },
+    );
+    assert.equal(calls, 1);
+    assert.equal(f.session.owner, "alice");
+    f.session.hide();
+  }
+});
+
+test("履歴取込は世代変更後の遅延した認証失敗を無視する", async () => {
+  const f = fixture();
+  await f.session.tick();
+  const text = historyImportJson(1);
+  let release;
+  f.session.request = async (url) => {
+    if (url === "/api/me") return Response.json({ id: "alice" });
+    assert.equal(url, "/api/history/import");
+    return new Promise((resolve) => {
+      release = resolve;
+    });
+  };
+  const pending = f.session.importHistory(text);
+  while (!release) await new Promise(setImmediate);
+  f.session.hide();
+  release(new Response(null, { status: 401 }));
+  await assert.rejects(pending, /session changed/);
+  assert.equal(f.session.owner, null);
+  assert.equal(f.stores[0].closed, true);
+  f.session.hide();
+});
+
+test("履歴取込はログアウトによる通信中止を世代変更として拒否する", async () => {
+  const f = fixture();
+  await f.session.tick();
+  let started;
+  const requestStarted = new Promise((resolve) => {
+    started = resolve;
+  });
+  f.session.request = (_url, options) => {
+    started();
+    return new Promise((_resolve, reject) => {
+      options.signal.addEventListener("abort", () => {
+        reject(new DOMException("aborted", "AbortError"));
+      });
+    });
+  };
+  const pending = f.session.importHistory(historyImportJson(1));
+  await requestStarted;
+  f.session.hide();
+  await assert.rejects(pending, /session changed/);
+});
+
+test("履歴取込は進行中のtick完了を待ってから一度だけ書き込む", async () => {
+  const f = fixture();
+  await f.session.tick();
+  const text = historyImportJson(1);
+  const resourceId = crypto.randomUUID();
+  const calls = [];
+  let releaseTick;
+  let tickStarted;
+  const started = new Promise((resolve) => {
+    tickStarted = resolve;
+  });
+  f.session.request = async (url, options) => {
+    calls.push(url);
+    if (url === "/api/me") {
+      tickStarted();
+      await new Promise((resolve) => {
+        releaseTick = resolve;
+      });
+      return Response.json({ id: "alice" });
+    }
+    assert.equal(url, "/api/history/import");
+    assert.equal(options.body, text);
+    return Response.json({ imported: 1, resourceIds: [resourceId] });
+  };
+  const tick = f.session.tick();
+  await started;
+  const importing = f.session.importHistory(text);
+  await new Promise(setImmediate);
+  assert.deepEqual(calls, ["/api/me"]);
+  releaseTick();
+  await tick;
+  assert.deepEqual(await importing, { imported: 1, resourceIds: [resourceId] });
+  assert.deepEqual(calls, ["/api/me", "/api/history/import"]);
+  f.session.hide();
+});
+
+test("履歴取込は待機したtickがofflineで終わった場合は送信しない", async () => {
+  for (const mode of ["503", "throw"]) {
+    const f = fixture();
+    await f.session.tick();
+    const text = historyImportJson(1);
+    const calls = [];
+    let releaseTick;
+    let tickStarted;
+    const started = new Promise((resolve) => {
+      tickStarted = resolve;
+    });
+    f.session.request = async (url) => {
+      calls.push(url);
+      tickStarted();
+      await new Promise((resolve) => {
+        releaseTick = resolve;
+      });
+      if (mode === "throw") throw new Error("connection lost");
+      return new Response(null, { status: 503 });
+    };
+    const tick = f.session.tick();
+    await started;
+    const importing = f.session.importHistory(text);
+    await new Promise(setImmediate);
+    assert.deepEqual(calls, ["/api/me"]);
+    releaseTick();
+    await tick;
+    await assert.rejects(importing, /session not ready/);
+    f.session.request = () => assert.fail("history import must not be sent");
+    await f.session.publish();
+    await assert.rejects(f.session.importHistory(text), /session not ready/);
+    assert.deepEqual(calls, ["/api/me"]);
+    assert.equal(f.session.owner, "alice");
+    f.session.hide();
+  }
+});
+
+test("履歴取込は定期更新と同時書込を編集ロックで抑止する", async () => {
+  const f = fixture();
+  await f.session.tick();
+  const text = historyImportJson(1);
+  const resourceId = crypto.randomUUID();
+  let release;
+  let postStarted;
+  const started = new Promise((resolve) => {
+    postStarted = resolve;
+  });
+  let calls = 0;
+  f.session.request = async (url, options) => {
+    calls++;
+    assert.equal(url, "/api/history/import");
+    assert.equal(options.body, text);
+    assert.equal(f.session.editing, true);
+    postStarted();
+    await new Promise((resolve) => {
+      release = resolve;
+    });
+    return Response.json({ imported: 1, resourceIds: [resourceId] });
+  };
+  const importing = f.session.importHistory(text);
+  await started;
+  await f.session.tick();
+  await assert.rejects(f.session.importHistory(text), /edit in progress/);
+  assert.equal(calls, 1);
+  release();
+  assert.deepEqual(await importing, { imported: 1, resourceIds: [resourceId] });
+  assert.equal(f.session.editing, false);
+  f.session.hide();
 });
 
 test("中断後の認証失敗は同じ世代の一覧だけを非表示にする", async () => {
