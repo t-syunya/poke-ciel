@@ -131,6 +131,51 @@ const itemCatalog: CollectionCatalog = {
   ],
 };
 
+const abilityCatalog: CollectionCatalog = {
+  species: [
+    {
+      id: "alpha",
+      abilities: ["roughskin", "pressure"],
+      requiredItems: ["requireda"],
+    },
+    { id: "beta", abilities: ["sandveil", "roughskin"] },
+    { id: "namelessabilities" },
+    { id: "outsidecatalog", abilities: ["unlisted"] },
+  ],
+  abilities: [
+    { id: "overgrow", nameJa: "試験茂み" },
+    { id: "pressure", nameJa: "試験特性" },
+    { id: "sandveil", nameJa: "試験砂隠れ" },
+    { id: "roughskin", nameJa: "試験粗皮" },
+    { id: "nameless" },
+  ],
+  items: [
+    { id: "optionala", nameJa: "道具甲" },
+    { id: "requireda", nameJa: "道具乙" },
+  ],
+  moves: [],
+  rulesets: [
+    {
+      id: "actual",
+      species: ["alpha", "beta"],
+      items: ["optionala", "requireda"],
+    },
+    { id: "alpha-only", species: ["alpha"], items: ["optionala", "requireda"] },
+    { id: "no-species", items: [] },
+    {
+      id: "all",
+      species: [
+        "alpha",
+        "beta",
+        "namelessabilities",
+        "outsidecatalog",
+        "missing",
+      ],
+      items: ["optionala", "requireda"],
+    },
+  ],
+};
+
 type FieldElement = ReactElement<{
   children?: unknown;
   label?: string;
@@ -182,12 +227,14 @@ function fieldsView({
   catalog,
   rulesetId,
   speciesId = "alpha",
+  abilityId,
   itemId,
   moves = [],
 }: {
   catalog: CollectionCatalog;
   rulesetId?: string | undefined;
   speciesId?: string;
+  abilityId?: string | null;
   itemId?: string | null;
   moves?: string[];
 }) {
@@ -200,6 +247,7 @@ function fieldsView({
       ...build,
       speciesId,
       moves,
+      ...(abilityId === undefined ? {} : { abilityId }),
       ...(itemId === undefined ? {} : { itemId }),
     },
     memo: "",
@@ -234,10 +282,21 @@ function fieldsView({
     if (!choice) throw new Error("持ち物 choice not rendered");
     return choice;
   };
+  const abilityChoice = () => {
+    const choice = descendants(tree).find(
+      (element) =>
+        element.type === CatalogChoice && element.props.label === "特性",
+    );
+    if (!choice) throw new Error("特性 choice not rendered");
+    return choice;
+  };
   return {
     html,
     value,
     moveEntries,
+    abilityEntries: () => abilityChoice().props.entries?.map(({ id }) => id),
+    abilityValue: () => abilityChoice().props.value,
+    abilityKeepOrder: () => abilityChoice().props.keepOrder,
     itemEntries: () => itemChoice().props.entries?.map(({ id }) => id),
     itemOptions: () => itemChoice().props.entries,
     itemValue: () => itemChoice().props.value,
@@ -730,6 +789,191 @@ it("種族の特性を先頭に並べ、特性・持ち物・技の全候補を�
     }),
   );
   expect(emptyAbilities).toContain("特性候補はありません。");
+});
+
+it("指定ルールでは対象種族の特性をカタログ順に絞り、未指定では全候補に戻す", () => {
+  for (const rulesetId of [undefined, "", "未選択"]) {
+    const view = fieldsView({
+      catalog: abilityCatalog,
+      rulesetId,
+      speciesId: "alpha",
+    });
+    expect(view.abilityEntries()).toEqual([
+      "pressure",
+      "roughskin",
+      "overgrow",
+      "sandveil",
+      "nameless",
+    ]);
+  }
+  const alpha = fieldsView({
+    catalog: abilityCatalog,
+    rulesetId: "actual",
+    speciesId: "alpha",
+  });
+  expect(alpha.abilityEntries()).toEqual(["pressure", "roughskin"]);
+  expect(alpha.abilityKeepOrder()).toBe(true);
+  expect(
+    fieldsView({
+      catalog: abilityCatalog,
+      rulesetId: "actual",
+      speciesId: "beta",
+    }).abilityEntries(),
+  ).toEqual(["sandveil", "roughskin"]);
+});
+
+it("種族・ルール切替では特性と持ち物の無効値を保持し、未指定復帰で全候補に戻す", () => {
+  const unspecified = fieldsView({
+    catalog: abilityCatalog,
+    speciesId: "alpha",
+    abilityId: "pressure",
+    itemId: "optionala",
+  });
+  const scoped = fieldsView({
+    catalog: abilityCatalog,
+    rulesetId: "actual",
+    speciesId: "alpha",
+    abilityId: unspecified.value.build.abilityId,
+    itemId: unspecified.value.build.itemId,
+  });
+  expect(scoped.abilityEntries()).toEqual(["pressure", "roughskin"]);
+  expect(scoped.itemEntries()).toEqual(["requireda"]);
+  expect(scoped.html).toContain(
+    '<option value="optionala" selected="">道具甲（選択対象外）</option>',
+  );
+
+  const switched = changeSpecies(scoped.value, "beta");
+  expect(switched.build).toMatchObject({
+    speciesId: "beta",
+    abilityId: "pressure",
+    itemId: "optionala",
+  });
+  const beta = fieldsView({
+    catalog: abilityCatalog,
+    rulesetId: "actual",
+    speciesId: switched.build.speciesId,
+    abilityId: switched.build.abilityId,
+    itemId: switched.build.itemId,
+  });
+  expect(beta.abilityEntries()).toEqual(["sandveil", "roughskin"]);
+  expect(beta.itemEntries()).toEqual(["optionala", "requireda"]);
+  expect(beta.html).toContain(
+    '<option value="pressure" selected="">試験特性（選択対象外）</option>',
+  );
+  expect(beta.html).toContain(
+    '<option value="optionala" selected="">道具甲</option>',
+  );
+
+  const excluded = fieldsView({
+    catalog: abilityCatalog,
+    rulesetId: "alpha-only",
+    speciesId: switched.build.speciesId,
+    abilityId: switched.build.abilityId,
+    itemId: switched.build.itemId,
+  });
+  expect(excluded.abilityEntries()).toEqual([]);
+  expect(excluded.itemEntries()).toEqual([]);
+  expect(excluded.html).toContain(
+    '<option value="pressure" selected="">試験特性（選択対象外）</option>',
+  );
+  expect(excluded.html).toContain(
+    '<option value="optionala" selected="">道具甲（選択対象外）</option>',
+  );
+
+  const restored = fieldsView({
+    catalog: abilityCatalog,
+    rulesetId: "",
+    speciesId: switched.build.speciesId,
+    abilityId: switched.build.abilityId,
+    itemId: switched.build.itemId,
+  });
+  expect(restored.abilityEntries()).toEqual([
+    "sandveil",
+    "roughskin",
+    "overgrow",
+    "pressure",
+    "nameless",
+  ]);
+  expect(restored.itemEntries()).toEqual(["optionala", "requireda"]);
+  expect(restored.html).toContain(
+    '<option value="pressure" selected="">試験特性</option>',
+  );
+  expect(restored.html).toContain(
+    '<option value="optionala" selected="">道具甲</option>',
+  );
+});
+
+it("指定ルールで特性候補を作れない場合は全件に戻さず理由を示し選択済みIDを保持する", () => {
+  const cases = [
+    [
+      "特性データなし",
+      "namelessabilities",
+      "all",
+      "選択した種族・フォルムには特性データがありません。特性候補は表示できません。",
+    ],
+    [
+      "種族データなし",
+      "missing",
+      "all",
+      "選択した種族・フォルムのデータがありません。特性候補は表示できません。",
+    ],
+    [
+      "不明ルール",
+      "alpha",
+      "unknown",
+      "指定ルールのデータがありません。特性候補は表示できません。",
+    ],
+    [
+      "対象外種族",
+      "beta",
+      "alpha-only",
+      "選択した種族・フォルムは指定ルールの対象外です。特性候補は表示できません。",
+    ],
+    [
+      "対象種族なし",
+      "alpha",
+      "no-species",
+      "選択した種族・フォルムは指定ルールの対象外です。特性候補は表示できません。",
+    ],
+    [
+      "候補0件",
+      "outsidecatalog",
+      "all",
+      "指定ルールで絞り込んだ特性候補がありません。特性候補は表示できません。",
+    ],
+  ] as const;
+  for (const [name, speciesId, rulesetId, reason] of cases) {
+    const view = fieldsView({
+      catalog: abilityCatalog,
+      rulesetId,
+      speciesId,
+      abilityId: "pressure",
+    });
+    expect(view.abilityEntries(), name).toEqual([]);
+    expect(view.abilityValue(), name).toBe("pressure");
+    expect(view.value.build.abilityId, name).toBe("pressure");
+    expect(view.html, name).toContain(
+      '<option value="pressure" selected="">試験特性（選択対象外）</option>',
+    );
+    expect(view.html, name).toContain(reason);
+  }
+});
+
+it("候補外の名称欠損・未知の特性は名称不明とし選択対象外を付けない", () => {
+  for (const abilityId of ["nameless", "futureability"]) {
+    const view = fieldsView({
+      catalog: abilityCatalog,
+      rulesetId: "actual",
+      speciesId: "alpha",
+      abilityId,
+    });
+    expect(view.abilityValue(), abilityId).toBe(abilityId);
+    expect(view.value.build.abilityId, abilityId).toBe(abilityId);
+    expect(view.html, abilityId).toContain(
+      `<option value="${abilityId}" selected="">名称不明</option>`,
+    );
+    expect(view.html, abilityId).not.toContain("名称不明（選択対象外）");
+  }
 });
 
 it("未指定ルールではフォーム必須持ち物を注記せず持ち物全件をカタログ順で候補にする", () => {
