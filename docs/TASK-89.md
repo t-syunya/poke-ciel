@@ -24,4 +24,4 @@ PCIEL-36 の分割 3/5 として、個体編集の特性候補を指定ルール
 
 ## 変更規模
 
-比較元は `acd0427`。実装は `apps/web/src/CollectionManager.tsx` の 144 行（追加 110、削除 34）、試験は `CollectionManager.test.tsx` の 214 行と `tests/e2e/collection-manager.spec.ts` の 44 行、文書は `docs/M04.md` と本記録である。共通スコープ判定への整理を含め、特性の正常系・失敗条件・持ち物連動・未指定復帰を単体と Chromium 試験で分担するため、見積もりを上回る試験量とした。新たな機能責務は追加していない。
+比較元は `06264c3`。実装は `apps/web/src/CollectionManager.tsx` の 144 行（追加 110、削除 34）、試験は `CollectionManager.test.tsx` の 244 行と `tests/e2e/collection-manager.spec.ts` の 44 行の計 288 行、仕様・検証記録は `docs/M04.md` と本記録の 29 行、Backlog 記録は 29 行で、合計 490 行である。共通スコープ判定への整理を含め、特性の正常系・失敗条件・持ち物連動・未指定復帰を単体と Chromium 試験で分担するため、見積もりを上回る試験量とした。新たな機能責務は追加していない。
