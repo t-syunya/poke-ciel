@@ -154,21 +154,20 @@ test("一時cacheは実IDBで所有者を隔離し再照合失敗では原本を
       route.fulfill({ contentType: "text/javascript", body }),
     );
   }
-  const history = ts.transpileModule(
-    readFileSync("packages/history/src/search.ts", "utf8").replace(
-      '"../../domain/src/battle.ts"',
-      '"/__test/domain/battle.ts"',
-    ),
-    {
+  for (const name of ["search", "import-json"]) {
+    const source = readFileSync(`packages/history/src/${name}.ts`, "utf8")
+      .replaceAll('"../../domain/src/battle.ts"', '"/__test/domain/battle.ts"')
+      .replaceAll('"../../domain/src/index.ts"', '"/__test/domain.js"');
+    const { outputText } = ts.transpileModule(source, {
       compilerOptions: {
         target: ts.ScriptTarget.ES2022,
         module: ts.ModuleKind.ESNext,
       },
-    },
-  ).outputText;
-  await page.route("**/history/src/search.ts", (route) =>
-    route.fulfill({ contentType: "text/javascript", body: history }),
-  );
+    });
+    await page.route(`**/history/src/${name}.ts`, (route) =>
+      route.fulfill({ contentType: "text/javascript", body: outputText }),
+    );
+  }
   for (const name of ["index", "session"]) {
     const body = readFileSync(`packages/sync/src/${name}.mjs`, "utf8")
       .replaceAll('"../../domain/src/battle.ts"', '"/__test/domain/battle.ts"')
