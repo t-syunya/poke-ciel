@@ -4,8 +4,9 @@
 
 CHG-001 rev.2 の battle・safety・inference・共通UIの受入条件を、統合済みの対戦画面で照合する。
 初回の統合確認対象HEADは `6d47904`（検証時のmain）、初回の文書を実装した時点の比較元は `acd0427` とする。
-前回の文書差分は `acd0427` を比較元とし、復旧後は `refs/remotes/origin/main`（`06264c3`、PR #90）を
-比較元として、tree `e690017` を確認対象とする。デザイン基準は
+前回の文書差分は `acd0427` を比較元とし、前回復旧後は `refs/remotes/origin/main`（`06264c3`、PR #90）を
+比較元として tree `e690017` を確認対象とした。これらの記録は履歴として残す。今回の文書差分は
+`refs/remotes/origin/main`（`77d4768`、PR #92、TASK-89）を比較元とし、tree `a8c9317` を確認対象とする。デザイン基準は
 `3befe9541212c3d0af871fb9193dee600966a4a4` の `MockWorkspace.tsx` と `mock.css` とする。
 
 ## 着手条件と統合対象
@@ -14,6 +15,7 @@ CHG-001 rev.2 の battle・safety・inference・共通UIの受入条件を、統
 - PlaneのPCIEL-48はDoneで、完了記録の[PR #88](https://github.com/t-syunya/poke-ciel/pull/88)は2026年12月29日08:12 JSTにmainへマージされた。マージコミット `6d479047ee333a627b84e9be107fb8fc3415988e` は検証対象HEADそのもので、mainのCIも成功した。
 - 統合対象は共通配色・ナビの TASK-44／53、3列と折返しの TASK-62／63、名前・画像・HPの TASK-66／67、状態と計算対象の TASK-58／61／70／73／75／76、推定・仮想条件の TASK-83／84である。子PRは main の first-parent 履歴にあり、すべて対象HEADの祖先である。対応は次のとおり。TASK-44 #49 `771b2d4`、TASK-53 #52 `5bb0dca`、TASK-58 #58 `5012a7d`、TASK-61 #63 `4a94f5f`、TASK-62 #56 `6b7ba00`、TASK-63 #59 `9b6e6d5`、TASK-66 #62 `a2a3fbe`、TASK-67 #69 `aff137b`、TASK-70 #74 `50e8581`、TASK-73 #71 `67a7a07`、TASK-75 #80 `3086276`、TASK-76 #81 `ebc7690`、TASK-83 #84 `f6558dc`、TASK-84 #88 `6d47904`。
 - 復旧後の main は PR #90（`06264c3`、TASK-85）を含む。PR #90は履歴JSON取込の確認操作、候補保持、未保存時の更新抑止、取込中の編集ロック、本人・世代・ready照合を `BattleHistory`、`SyncStatus`、`SyncSession`、APIと関連試験へ追加した。対戦画面と共有する `SyncStatus` / `SyncSession` の更新安全性判定と排他制御も変わるが、差分照合では3列、仮想条件分離、計算表示、推定の対戦実装と関連試験に変更はない。共有部分の変更は TASK-85 の仕様と試験の範囲として扱い、本タスクで再実装しない。
+- 現在の main は PR #92（`77d4768`、TASK-89）を含む。PR #92は `CollectionManager` の特性候補を指定ルールと種族・フォルムで絞り込み、画面実装・関連単体・E2E・仕様を変更した。変更は `apps/web/src/CollectionManager.tsx`、関連単体・E2E、`docs/M04.md`、`docs/TASK-89.md` とBacklog記録に限られ、対戦画面、計算・推定層、`packages/sync` に変更はない。差分照合では、3列、仮想条件分離、計算表示、推定の対戦実装と関連試験に変更がないことを確認した。したがって、TASK-89 の変更は本タスクの受入条件に影響しない。本タスクで再実装しない。
 - 本タスクでは子実装を再実行せず、受入条件と証跡の照合だけを行う。成果物は本ファイルとBacklog記録だけで、実装・試験・設定・依存関係を変更しない。子PRの関連コミットの変更は `apps/web`、対戦E2E、CI設定、仕様・報告に限定され、`packages`、`apps/api`、`infra`、`package.json`、lockfileは変更されていない。
 
 ## 受入条件の照合
@@ -99,6 +101,12 @@ CHG-001 rev.2 の battle・safety・inference・共通UIの受入条件を、統
   含まれず、tree `e690017` での実行とは断定できない。今回の変更は文書のみで、実装・試験は変更しない。
   対象HEADのPR CIはスキップされており、ChromiumとD1の結果は対象HEADのCI成功まで未確認である。
   マージには対象HEADのCI成功が必要である。
+- 今回（比較元 `77d4768`、確認対象 tree `a8c9317`）: PR #92の差分を照合し、変更が TASK-89 の特性候補の
+  実装・関連試験・仕様に限定され、対戦画面固有の3列、仮想条件分離、計算表示、推定の実装と関連試験に
+  変更がないことを確認した。親Runnerから共有された `make check` は成功（`status: passed`）だが、
+  共有結果には実行コミット／treeが含まれず、tree `a8c9317` での実行とは断定できない。
+  今回の差分は文書2ファイルだけで、実装・試験の変更は含まない。対象HEADのPR CIはスキップされており、
+  ChromiumとD1の結果は対象HEADのCI成功まで未確認である。マージには対象HEADのCI成功が必要である。
 
 ## 変更規模
 
@@ -109,5 +117,7 @@ CHG-001 rev.2 の battle・safety・inference・共通UIの受入条件を、統
 追加1,325行・削除43行の差分がある。内訳は TASK-85 の実装365行、試験905行、文書・証跡98行で、
 履歴JSON取込を画面と同期層へ接続する機能とその境界試験である。PR #90の変更は main 由来で、
 このタスクの変更には含めない。
-現在の比較元 `refs/remotes/origin/main`（`06264c3`）に対する本タスクの変更は2ファイル
+前回の比較元 `refs/remotes/origin/main`（`06264c3`）に対する本タスクの変更は2ファイル
 142行（`docs/TASK-88.md` 113行、Backlog記録29行）で、実装・試験・設定・依存関係の変更は含まない。
+今回の比較元 `refs/remotes/origin/main`（`77d4768`）に対する本タスクの変更は2ファイル
+152行（`docs/TASK-88.md` 123行、Backlog記録29行）で、実装・試験・設定・依存関係の変更は含まない。

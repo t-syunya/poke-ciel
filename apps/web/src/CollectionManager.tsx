@@ -143,6 +143,24 @@ export type CollectionCatalog = {
   rulesets: (NamedEntry & { species?: string[]; items?: string[] })[];
 };
 
+function ruleSpeciesScope(
+  speciesId: string,
+  catalog: CollectionCatalog | undefined,
+  rulesetId: string | undefined,
+) {
+  if (rulesetId === undefined || rulesetId === "" || rulesetId === "未選択")
+    return { kind: "unrestricted" as const };
+  if (!catalog)
+    return { kind: "missing-rule-data" as const, species: undefined };
+  const species = catalog.species.find(({ id }) => id === speciesId);
+  const rule = catalog.rulesets.find(({ id }) => id === rulesetId);
+  if (!rule) return { kind: "missing-rule-data" as const, species };
+  if (!rule.species?.includes(speciesId))
+    return { kind: "out-of-scope" as const, species };
+  if (!species) return { kind: "missing-species" as const, rule };
+  return { kind: "in-scope" as const, catalog, rule, species };
+}
+
 function abilityChoicesForSpecies(
   speciesId: string,
   catalog: Pick<CollectionCatalog, "species" | "abilities">,
@@ -157,31 +175,75 @@ function abilityChoicesForSpecies(
   ];
 }
 
+function abilityChoicesForIndividual(
+  speciesId: string,
+  catalog: CollectionCatalog | undefined,
+  rulesetId: string | undefined,
+): { entries: NamedEntry[]; reason?: string } {
+  const scope = ruleSpeciesScope(speciesId, catalog, rulesetId);
+  if (scope.kind === "unrestricted")
+    return {
+      entries: catalog ? abilityChoicesForSpecies(speciesId, catalog) : [],
+    };
+  if (scope.kind === "missing-rule-data")
+    return {
+      entries: [],
+      reason: "指定ルールのデータがありません。特性候補は表示できません。",
+    };
+  if (scope.kind === "out-of-scope")
+    return {
+      entries: [],
+      reason:
+        "選択した種族・フォルムは指定ルールの対象外です。特性候補は表示できません。",
+    };
+  if (scope.kind === "missing-species")
+    return {
+      entries: [],
+      reason:
+        "選択した種族・フォルムのデータがありません。特性候補は表示できません。",
+    };
+  if (!scope.species.abilities?.length)
+    return {
+      entries: [],
+      reason:
+        "選択した種族・フォルムには特性データがありません。特性候補は表示できません。",
+    };
+  const allowed = new Set(scope.species.abilities);
+  const entries = scope.catalog.abilities.filter(({ id }) => allowed.has(id));
+  if (!entries.length)
+    return {
+      entries: [],
+      reason:
+        "指定ルールで絞り込んだ特性候補がありません。特性候補は表示できません。",
+    };
+  return { entries };
+}
+
 function moveChoicesForIndividual(
   speciesId: string,
   catalog: CollectionCatalog | undefined,
   rulesetId: string | undefined,
 ): { entries: NamedEntry[]; reason?: string } {
-  if (rulesetId === undefined || rulesetId === "" || rulesetId === "未選択")
-    return { entries: catalog?.moves ?? [] };
-  if (!catalog)
+  const scope = ruleSpeciesScope(speciesId, catalog, rulesetId);
+  if (scope.kind === "unrestricted") return { entries: catalog?.moves ?? [] };
+  if (scope.kind === "missing-rule-data")
     return {
       entries: [],
       reason: "指定ルールのデータがありません。技候補は表示できません。",
     };
-  const rule = catalog.rulesets.find(({ id }) => id === rulesetId);
-  if (!rule)
-    return {
-      entries: [],
-      reason: "指定ルールのデータがありません。技候補は表示できません。",
-    };
-  if (!rule.species?.includes(speciesId))
+  if (scope.kind === "out-of-scope")
     return {
       entries: [],
       reason:
         "選択した種族・フォルムは指定ルールの対象外です。技候補は表示できません。",
     };
-  const learnset = catalog.species.find(({ id }) => id === speciesId)?.learnset;
+  if (scope.kind === "missing-species")
+    return {
+      entries: [],
+      reason:
+        "選択した種族・フォルムには習得技データがありません。技候補は表示できません。",
+    };
+  const learnset = scope.species.learnset;
   if (!learnset?.length)
     return {
       entries: [],
@@ -189,7 +251,7 @@ function moveChoicesForIndividual(
         "選択した種族・フォルムには習得技データがありません。技候補は表示できません。",
     };
   const learned = new Set(learnset);
-  const entries = catalog.moves.filter(({ id }) => learned.has(id));
+  const entries = scope.catalog.moves.filter(({ id }) => learned.has(id));
   if (!entries.length)
     return {
       entries: [],
@@ -204,37 +266,35 @@ function itemChoicesForIndividual(
   catalog: CollectionCatalog | undefined,
   rulesetId: string | undefined,
 ): { entries: NamedEntry[]; requiredItemIds: string[]; reason?: string } {
-  if (rulesetId === undefined || rulesetId === "" || rulesetId === "未選択")
+  const scope = ruleSpeciesScope(speciesId, catalog, rulesetId);
+  if (scope.kind === "unrestricted")
     return { entries: catalog?.items ?? [], requiredItemIds: [] };
-  if (!catalog)
-    return {
-      entries: [],
-      requiredItemIds: [],
-      reason: "指定ルールのデータがありません。持ち物候補は表示できません。",
-    };
-  const species = catalog.species.find(({ id }) => id === speciesId);
-  const requiredItemIds = [...(species?.requiredItems ?? [])];
-  const rule = catalog.rulesets.find(({ id }) => id === rulesetId);
-  if (!rule)
+  if (scope.kind === "missing-rule-data") {
+    const requiredItemIds = [...(scope.species?.requiredItems ?? [])];
     return {
       entries: [],
       requiredItemIds,
       reason: "指定ルールのデータがありません。持ち物候補は表示できません。",
     };
-  if (!rule.species?.includes(speciesId))
+  }
+  if (scope.kind === "out-of-scope") {
+    const requiredItemIds = [...(scope.species?.requiredItems ?? [])];
     return {
       entries: [],
       requiredItemIds,
       reason:
         "選択した種族・フォルムは指定ルールの対象外です。持ち物候補は表示できません。",
     };
-  if (!species)
+  }
+  if (scope.kind === "missing-species")
     return {
       entries: [],
-      requiredItemIds,
+      requiredItemIds: [],
       reason:
         "選択した種族・フォルムのデータがありません。持ち物候補は表示できません。",
     };
+  const { rule, species } = scope;
+  const requiredItemIds = [...(species.requiredItems ?? [])];
   if (!Array.isArray(rule.items))
     return {
       entries: [],
@@ -244,7 +304,7 @@ function itemChoicesForIndividual(
     };
   const required = new Set(requiredItemIds);
   const allowed = new Set(rule.items);
-  const entries = catalog.items
+  const entries = scope.catalog.items
     .filter(({ id }) => allowed.has(id) && (!required.size || required.has(id)))
     .map((entry) => {
       if (!required.has(entry.id)) return entry;
@@ -297,9 +357,9 @@ export function CollectionFields({
 }) {
   const memoId = useId();
   const abilityChoices =
-    value.kind === "individual" && catalog
-      ? abilityChoicesForSpecies(value.build.speciesId, catalog)
-      : [];
+    value.kind === "individual"
+      ? abilityChoicesForIndividual(value.build.speciesId, catalog, rulesetId)
+      : { entries: [] };
   const moveChoices =
     value.kind === "individual"
       ? moveChoicesForIndividual(value.build.speciesId, catalog, rulesetId)
@@ -311,6 +371,15 @@ export function CollectionFields({
   const unknownMoveLabel = (moveId: string) => {
     const name = catalog?.moves.find(({ id }) => id === moveId)?.nameJa?.trim();
     return name ? `${name}（選択対象外）` : "名称不明";
+  };
+  const abilityValueLabel = (abilityId: string) => {
+    const name = catalog?.abilities
+      .find(({ id }) => id === abilityId)
+      ?.nameJa?.trim();
+    if (!name) return "名称不明";
+    return abilityChoices.entries.some(({ id }) => id === abilityId)
+      ? name
+      : `${name}（選択対象外）`;
   };
   const itemValueLabel = (itemId: string) => {
     const name = catalog?.items.find(({ id }) => id === itemId)?.nameJa?.trim();
@@ -388,7 +457,7 @@ export function CollectionFields({
                   keepOrder={key === "abilityId" || key === "itemId"}
                   entries={
                     key === "abilityId"
-                      ? abilityChoices
+                      ? abilityChoices.entries
                       : key === "itemId"
                         ? itemChoices.entries
                         : catalog[
@@ -403,9 +472,11 @@ export function CollectionFields({
                   empty="未選択"
                   missingNameLabel="名称不明"
                   unknownValueLabel={
-                    key === "itemId"
-                      ? itemValueLabel(value.build.itemId ?? "")
-                      : "名称不明"
+                    key === "abilityId"
+                      ? abilityValueLabel(value.build.abilityId ?? "")
+                      : key === "itemId"
+                        ? itemValueLabel(value.build.itemId ?? "")
+                        : "名称不明"
                   }
                   onChange={(selected) => {
                     if (key === "speciesId") {
@@ -421,9 +492,14 @@ export function CollectionFields({
                     });
                   }}
                 />
-                {key === "abilityId" && abilityChoices.length === 0 && (
-                  <output>特性候補はありません。</output>
+                {key === "abilityId" && abilityChoices.reason && (
+                  <p>{abilityChoices.reason}</p>
                 )}
+                {key === "abilityId" &&
+                  !abilityChoices.reason &&
+                  abilityChoices.entries.length === 0 && (
+                    <output>特性候補はありません。</output>
+                  )}
                 {key === "itemId" && itemChoices.reason && (
                   <p>{itemChoices.reason}</p>
                 )}
