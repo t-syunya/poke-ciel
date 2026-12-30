@@ -482,6 +482,7 @@ test("新規ボックスを作成しゴミ箱状態を再読込後も保持し�
       .filter({ hasText: "ボックス名を入力してください。" }),
   ).toHaveText("ボックス名を入力してください。");
   expect(createRequests).toBe(0);
+  expect(await localCollectionStates(page, "m04-trash-ui", "box")).toEqual([]);
   await expect(name).toHaveValue("");
   await expect(view).toContainText(
     "新規登録の下書きです。保存するまで端末・クラウドに登録されません。",
