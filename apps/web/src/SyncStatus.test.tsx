@@ -33,7 +33,7 @@ import {
 import { HistoryAnalysis } from "./HistoryAnalysis";
 import { HistoryCalculation } from "./HistoryCalculation";
 import { MetaLookup } from "./MetaStatistics";
-import { SyncStatus } from "./SyncStatus";
+import { DataManagementStatus, SyncStatus } from "./SyncStatus";
 import { TemporaryInfo } from "./TemporaryInfo";
 import { WorkspaceNavigation } from "./WorkspaceNavigation";
 
@@ -129,6 +129,28 @@ function descendants(node: unknown): ReactElement[] {
     return [element, ...Object.values(element.props).flatMap(descendants)];
   }
   return [];
+}
+
+function classTokens(node: unknown) {
+  const className = (node as ReactElement<{ className?: unknown }>).props
+    .className;
+  return typeof className === "string" ? className.split(/\s+/) : [];
+}
+
+function textContent(node: unknown): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(textContent).join("");
+  if (node && typeof node === "object" && "props" in node)
+    return textContent(
+      (node as ReactElement<{ children?: unknown }>).props.children,
+    );
+  return "";
+}
+
+function elementWithClass(tree: unknown, className: string) {
+  return descendants(tree).find((element) =>
+    classTokens(element).includes(className),
+  );
 }
 function comparisonButton(
   node: unknown,
@@ -341,6 +363,368 @@ async function setupFixedCalculation({
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
+});
+
+it("データ管理の状態文を全状態で統一し、再試行の二重送信を防ぐ", () => {
+  const cases: [Parameters<typeof DataManagementStatus>[0], string, string][] =
+    [
+      [
+        {
+          state: "signed_out",
+          attempt: "syncing",
+          pending: 2,
+          conflicts: 1,
+          blocked: 1,
+        },
+        "ログインが必要です",
+        "neutral",
+      ],
+      [
+        { state: "ready", attempt: "syncing", conflicts: 1, blocked: 1 },
+        "同期中",
+        "neutral",
+      ],
+      [{ state: "offline", attempt: "idle" }, "同期失敗", "missing"],
+      [{ state: "ready", attempt: "failed" }, "同期失敗", "missing"],
+      [
+        { state: "ready", attempt: "idle", pending: 2, conflicts: 1 },
+        "要確認",
+        "warning",
+      ],
+      [{ state: "ready", attempt: "idle", blocked: 1 }, "要確認", "warning"],
+      [
+        {
+          state: "ready",
+          attempt: "idle",
+          notice: "対戦の回収が未完了です。",
+        },
+        "要確認",
+        "warning",
+      ],
+      [{ state: "ready", attempt: "idle", pending: 2 }, "同期待ち", "warning"],
+      [{ state: "ready", attempt: "idle" }, "同期済み", "success"],
+    ];
+  for (const [props, expected, tone] of cases) {
+    const tree = DataManagementStatus(props);
+    const statuses = descendants(tree).filter(
+      (element) =>
+        element.type === "p" && classTokens(element).includes("ui-status"),
+    );
+    expect(statuses).toHaveLength(1);
+    const [status] = statuses;
+    const attributes = status?.props as {
+      className?: string;
+      "data-tone"?: string;
+    };
+    expect(attributes.className?.split(/\s+/)).toContain("ui-status");
+    expect(attributes["data-tone"]).toBe(tone);
+    expect(textContent(status).trim()).toBe(expected);
+  }
+
+  const ready = DataManagementStatus({
+    state: "ready",
+    pending: 7,
+    attempt: "failed",
+    notice: "端末の編集を保持しています。",
+  });
+  const readyHtml = renderToStaticMarkup(ready);
+  expect(readyHtml).toContain('aria-label="同期状態"');
+  expect(readyHtml).toContain("未同期 7 件");
+  expect(readyHtml).toContain("端末の編集を保持しています。");
+
+  const onRetry = vi.fn();
+  const recovered = DataManagementStatus({
+    state: "ready",
+    pending: 0,
+    attempt: "idle",
+    notice: "対戦の回収が未完了です。",
+    onRetry,
+  });
+  expect(renderToStaticMarkup(recovered)).toContain("要確認");
+  expect(renderToStaticMarkup(recovered)).toContain('data-tone="warning"');
+  const recoveryButton = descendants(recovered).find(
+    (element) => element.type === "button",
+  ) as ReactElement<{ onClick?: () => void }>;
+  recoveryButton.props.onClick?.();
+  expect(onRetry).toHaveBeenCalledTimes(1);
+
+  const failed = DataManagementStatus({
+    state: "offline",
+    attempt: "idle",
+    onRetry,
+  });
+  const failedButton = descendants(failed).find(
+    (element) => element.type === "button",
+  ) as ReactElement<{
+    children?: unknown;
+    disabled?: boolean;
+    "aria-busy"?: boolean;
+    onClick?: () => void;
+  }>;
+  const click = (button: typeof failedButton) => {
+    if (!button.props.disabled) button.props.onClick?.();
+  };
+  expect(textContent(failedButton)).toBe("同期を再試行");
+  expect(failedButton.props.disabled).toBe(false);
+  expect(failedButton.props["aria-busy"]).toBe(false);
+  click(failedButton);
+  expect(onRetry).toHaveBeenCalledTimes(2);
+
+  const syncing = DataManagementStatus({
+    state: "offline",
+    attempt: "syncing",
+    onRetry,
+  });
+  const syncingButton = descendants(syncing).find(
+    (element) => element.type === "button",
+  ) as typeof failedButton;
+  expect(textContent(syncingButton)).toBe("同期中…");
+  expect(syncingButton.props.disabled).toBe(true);
+  expect(syncingButton.props["aria-busy"]).toBe(true);
+  click(syncingButton);
+  expect(onRetry).toHaveBeenCalledTimes(2);
+
+  const waiting = DataManagementStatus({
+    state: "ready",
+    pending: 2,
+    attempt: "idle",
+    onRetry,
+  });
+  const waitingButton = descendants(waiting).find(
+    (element) => element.type === "button",
+  ) as typeof failedButton;
+  expect(textContent(waitingButton)).toBe("同期を再試行");
+  expect(waitingButton.props.disabled).toBe(false);
+  click(waitingButton);
+  expect(onRetry).toHaveBeenCalledTimes(3);
+
+  expect(
+    descendants(
+      DataManagementStatus({ state: "ready", attempt: "idle", onRetry }),
+    ).find((element) => element.type === "button"),
+  ).toBeUndefined();
+});
+
+it("データ管理を共通カードで表示し、競合一覧と構築編集を配置する", async () => {
+  vi.stubGlobal("window", {
+    addEventListener() {},
+    removeEventListener() {},
+    setInterval() {},
+    clearInterval() {},
+  });
+  vi.stubGlobal("BroadcastChannel", undefined);
+  harness.slots = [];
+  harness.session.owner = "alice";
+  render();
+  const cleanup = harness.effect?.();
+  harness.notify({ status: "ready", pending: 2, conflicts: 2, blocked: 0 });
+  harness.session.conflicts.mockResolvedValue([
+    { mutationId: "first", local: { kind: "individual", id: "one" } },
+    { mutationId: "second", local: { kind: "individual", id: "two" } },
+  ]);
+  harness.session.collectionOperationConflicts.mockResolvedValue([]);
+  await comparisonButton(render())?.props.onClick();
+
+  const navigation = descendants(render()).find(
+    (element) => element.type === WorkspaceNavigation,
+  ) as ReactElement<{ data: unknown }>;
+  const management = elementWithClass(navigation.props.data, "data-management");
+  expect(management).toBeDefined();
+  const status = descendants(navigation.props.data).find(
+    (element) => element.type === DataManagementStatus,
+  ) as ReactElement<{ pending?: number; conflicts?: number }>;
+  expect(status.props).toMatchObject({ pending: 2, conflicts: 2 });
+  expect(renderToStaticMarkup(status)).toContain(
+    "ui-card data-management-status",
+  );
+  expect(
+    elementWithClass(navigation.props.data, "data-management-conflicts"),
+  ).toBeDefined();
+  expect(
+    descendants(navigation.props.data).filter((element) =>
+      classTokens(element).includes("data-management-conflict"),
+    ),
+  ).toHaveLength(2);
+  const build = elementWithClass(
+    navigation.props.data,
+    "data-management-build",
+  );
+  expect(build?.type).toBe("fieldset");
+  cleanup?.();
+});
+
+it("同期失敗後も一時情報の部品を保持し、再試行完了後に未同期件数を更新する", async () => {
+  vi.stubGlobal("window", {
+    addEventListener() {},
+    removeEventListener() {},
+    setInterval() {},
+    clearInterval() {},
+  });
+  vi.stubGlobal("BroadcastChannel", undefined);
+  harness.slots = [];
+  harness.session.owner = "alice";
+  const originalTick = harness.session.tick.getMockImplementation();
+  harness.session.tick.mockImplementation(async () => {});
+  render();
+  const cleanup = harness.effect?.();
+  const data = () => {
+    const navigation = descendants(render()).find(
+      (element) => element.type === WorkspaceNavigation,
+    ) as ReactElement<{ data: unknown }>;
+    return navigation.props.data;
+  };
+  const temporary = () =>
+    descendants(data()).find((element) => element.type === TemporaryInfo);
+  const status = () =>
+    descendants(data()).find(
+      (element) => element.type === DataManagementStatus,
+    ) as ReactElement<Parameters<typeof DataManagementStatus>[0]>;
+  await vi.waitFor(() => expect(status().props.attempt).toBe("idle"));
+  harness.notify({ status: "ready", pending: 2, conflicts: 0, blocked: 0 });
+  expect(status().props).toMatchObject({
+    state: "ready",
+    pending: 2,
+    attempt: "idle",
+  });
+  expect(temporary()?.props).toMatchObject({ available: true });
+
+  harness.notify({ status: "offline", pending: 0, conflicts: 0, blocked: 0 });
+  expect(status().props.state).toBe("offline");
+  expect(status().props.onRetry).toEqual(expect.any(Function));
+  expect(temporary()?.props).toMatchObject({ available: false });
+
+  const releaseRetry = deferred<void>();
+  harness.session.tick.mockImplementationOnce(async () => {
+    await releaseRetry.promise;
+    harness.notify({ status: "ready", pending: 0, conflicts: 0, blocked: 0 });
+  });
+  status().props.onRetry?.();
+  await Promise.resolve();
+  const syncingStatus = status();
+  expect(syncingStatus.props.attempt).toBe("syncing");
+  const syncingButton = descendants(
+    DataManagementStatus(syncingStatus.props),
+  ).find((element) => element.type === "button") as ReactElement<{
+    disabled?: boolean;
+    "aria-busy"?: boolean;
+  }>;
+  expect(syncingButton.props.disabled).toBe(true);
+  expect(syncingButton.props["aria-busy"]).toBe(true);
+
+  releaseRetry.resolve();
+  await vi.waitFor(() =>
+    expect(status().props).toMatchObject({
+      state: "ready",
+      pending: 0,
+      attempt: "idle",
+    }),
+  );
+  expect(renderToStaticMarkup(DataManagementStatus(status().props))).toContain(
+    "未同期 0 件",
+  );
+  expect(temporary()?.props).toMatchObject({ available: true });
+  harness.session.tick.mockImplementation(originalTick ?? (async () => {}));
+  cleanup?.();
+});
+
+it("対戦回収が未完了なら要確認と再試行を表示し、回収成功後だけ同期済みにする", async () => {
+  vi.stubGlobal("window", {
+    addEventListener() {},
+    removeEventListener() {},
+    setInterval() {},
+    clearInterval() {},
+  });
+  vi.stubGlobal("BroadcastChannel", undefined);
+  harness.slots = [];
+  harness.session.owner = "alice";
+  const originalTick = harness.session.tick.getMockImplementation();
+  harness.session.tick.mockImplementation(async () => {
+    harness.notify({ status: "ready", pending: 0, conflicts: 0, blocked: 0 });
+  });
+  harness.list.mockResolvedValueOnce([{ id: "battle-1" }]);
+  render();
+  const cleanup = harness.effect?.();
+  const status = () => {
+    const navigation = descendants(render()).find(
+      (element) => element.type === WorkspaceNavigation,
+    ) as ReactElement<{ data: unknown }>;
+    return descendants(navigation.props.data).find(
+      (element) => element.type === DataManagementStatus,
+    ) as ReactElement<Parameters<typeof DataManagementStatus>[0]>;
+  };
+  await vi.waitFor(() =>
+    expect(status().props).toMatchObject({
+      state: "ready",
+      pending: 0,
+      attempt: "idle",
+      notice: expect.stringContaining("送信待ち"),
+    }),
+  );
+  const pendingRetry = renderToStaticMarkup(
+    DataManagementStatus(status().props),
+  );
+  expect(pendingRetry).toContain("要確認");
+  expect(pendingRetry).toContain('data-tone="warning"');
+  expect(pendingRetry).toContain("同期を再試行");
+  expect(pendingRetry).not.toContain(">同期済み<");
+
+  status().props.onRetry?.();
+  await vi.waitFor(() =>
+    expect(status().props).toMatchObject({
+      state: "ready",
+      pending: 0,
+      attempt: "idle",
+      notice: "",
+    }),
+  );
+  const recovered = renderToStaticMarkup(DataManagementStatus(status().props));
+  expect(recovered).toContain(">同期済み<");
+  expect(recovered).toContain('data-tone="success"');
+  expect(recovered).not.toContain("同期を再試行");
+  harness.session.tick.mockImplementation(originalTick ?? (async () => {}));
+  cleanup?.();
+});
+
+it("一時情報の新規保存本文を入力すると更新保護を解除しない", async () => {
+  vi.stubGlobal("window", {
+    addEventListener() {},
+    removeEventListener() {},
+    setInterval() {},
+    clearInterval() {},
+  });
+  vi.stubGlobal("BroadcastChannel", undefined);
+  harness.slots = [];
+  harness.session.owner = "alice";
+  const safety = vi.fn();
+  const originalTick = harness.session.tick.getMockImplementation();
+  harness.session.tick.mockImplementation(async () => {
+    harness.notify({ status: "ready", pending: 0, conflicts: 0, blocked: 0 });
+  });
+  render(safety);
+  const cleanupEffect = harness.effect?.();
+  await vi.waitFor(() => expect(safety).toHaveBeenLastCalledWith(true));
+  const temporary = descendants(render(safety)).find(
+    (element) => element.type === TemporaryInfo,
+  ) as ReactElement<Parameters<typeof TemporaryInfo>[0]>;
+  expect(temporary).toBeDefined();
+  const parentSlots = harness.slots.slice();
+  harness.slots = [];
+  harness.cursor = 0;
+  const tree = TemporaryInfo(temporary.props);
+  const draft = descendants(tree).find(
+    (element) => element.type === "textarea",
+  ) as ReactElement<{
+    onChange: (event: { target: { value: string } }) => void;
+  }>;
+  safety.mockClear();
+  draft.props.onChange({ target: { value: '{"kind":"observation"}' } });
+  expect(safety).toHaveBeenCalledWith(false);
+  harness.slots = parentSlots;
+  safety.mockClear();
+  harness.notify({ status: "ready", pending: 0, conflicts: 0, blocked: 0 });
+  expect(safety).toHaveBeenLastCalledWith(false);
+  harness.session.tick.mockImplementation(originalTick ?? (async () => {}));
+  cleanupEffect?.();
 });
 
 it("絞り込み外の既知名称を表示し、真の名称欠損は名称不明にする", async () => {
