@@ -145,6 +145,13 @@ test("認証後だけ環境統計を表示し、フォルム切替と未確認�
   await expect(unpublishedCard).toContainText("掲載データなし");
   await expect(unpublishedCard).not.toContainText("0%");
   await expect(unpublishedCard).not.toContainText("0件");
+  const summary = region.locator(".meta-summary");
+  const details = summary.getByText("環境統計の詳細", { exact: true });
+  const version = summary.locator("code");
+  await expect(version).toBeHidden();
+  await details.click();
+  await expect(version).toBeVisible();
+  await expect(version).toContainText(currentVersion);
   const staleStatus = region.locator(".meta-summary .ui-status");
   await expect(staleStatus).toContainText("旧正常版");
   await expect(staleStatus).toHaveAttribute("data-tone", /.+/);
@@ -157,7 +164,10 @@ test("認証後だけ環境統計を表示し、フォルム切替と未確認�
   currentVersion = "c".repeat(64);
   currentStatus = "fresh";
   await page.clock.runFor(5000);
-  await expect(region).toContainText(currentVersion);
+  await expect(version).toContainText(currentVersion);
+  await expect(version).toBeHidden();
+  await details.click();
+  await expect(version).toBeVisible();
   await expect(region).not.toContainText("旧正常版");
   const freshStatus = region.locator(".meta-summary .ui-status");
   await expect(freshStatus).toBeVisible();

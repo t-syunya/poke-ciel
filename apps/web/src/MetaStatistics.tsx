@@ -34,9 +34,11 @@ export function MetaContent({
     <div className="meta-content">
       <div className="ui-card meta-summary">
         <p>{data.attribution}</p>
-        <p>
-          版: {result.version} / 種族・フォルム: {speciesName ?? data.speciesId}
-        </p>
+        <p>種族・フォルム: {speciesName ?? data.speciesId}</p>
+        <details key={result.version}>
+          <summary>環境統計の詳細</summary>
+          <code>版: {result.version}</code>
+        </details>
         <p>
           取得日: {new Date(data.fetchedAt).toISOString()} / 集計日:{" "}
           {data.sourceDate ?? "不明"}
