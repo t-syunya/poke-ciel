@@ -12,6 +12,7 @@ export async function prepareInference(
   retainedMeta = false,
   expandCandidates = false,
   forceCutoff = false,
+  { verifiedObservation = false }: { verifiedObservation?: boolean } = {},
 ) {
   const responseCatalog = forceCutoff ? structuredClone(catalog) : catalog;
   if (forceCutoff) {
@@ -78,7 +79,12 @@ export async function prepareInference(
         dataVersion: catalog.dataVersion,
         engineVersion: "m02-v2",
       },
-      attacker: { ...candidate, speciesId: "alpha", moves: ["tackle"] },
+      attacker: {
+        ...candidate,
+        speciesId: "alpha",
+        moves: ["tackle"],
+        abilityId: forceCutoff ? "pressure" : candidate.abilityId,
+      },
       defender: {
         ...build,
         id: battleId,
@@ -94,7 +100,7 @@ export async function prepareInference(
       defenderScreens: screens,
       critical: false,
     },
-    reliability: "unverified",
+    reliability: verifiedObservation ? "verified" : "unverified",
     enabled: true,
     expiresAt,
   };
