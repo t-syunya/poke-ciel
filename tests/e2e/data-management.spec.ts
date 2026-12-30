@@ -84,7 +84,7 @@ for (const viewport of viewports) {
     await expect(page.getByText("未同期 0 件", { exact: true })).toBeVisible();
     await expectDataManagementLayout(management, viewport.width);
 
-    const draft = page.getByLabel("新規保存する情報のJSON", { exact: true });
+    const draft = management.getByLabel("新規保存する情報のJSON");
     const retained = '{"kind":"observation","draft":"保存前の下書き"}';
     await draft.fill(retained);
     authority = "failed";
