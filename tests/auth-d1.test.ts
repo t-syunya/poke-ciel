@@ -273,18 +273,42 @@ it("product Hono verifies signed DB sessions and rechecks access on real D1", as
     const app = createApi(db, config, auth);
     const request = (value = cookie) =>
       app.request(`${config.origin}/api/me`, { headers: { cookie: value } });
-    expect((await request("")).status).toBe(401);
-    expect((await request(`${name}=invalid`)).status).toBe(401);
-    expect((await request()).status).toBe(403);
+    const expectNoStore = async (
+      pending: Response | Promise<Response>,
+      status: number,
+    ) => {
+      const response = await pending;
+      expect(response.status).toBe(status);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      if (status !== 200) {
+        const body = await response.json();
+        expect(Object.keys(body).sort()).toEqual([
+          "code",
+          "requestId",
+          "retryable",
+        ]);
+        expect(body.code).toBe(
+          status === 401
+            ? "unauthenticated"
+            : status === 403
+              ? "forbidden"
+              : "not_found",
+        );
+        expect(body.retryable).toBe(false);
+        expect(body.requestId).toMatch(/^[a-f0-9-]{36}$/);
+      }
+      return response;
+    };
+    await expectNoStore(request(""), 401);
+    await expectNoStore(request(`${name}=invalid`), 401);
+    await expectNoStore(request(), 403);
     await db
       .prepare(
         "UPDATE resource_access SET status='approved' WHERE user_id='owner'",
       )
       .run();
-    const approved = await request();
-    expect(approved.status).toBe(200);
+    const approved = await expectNoStore(request(), 200);
     expect(await approved.json()).toEqual({ id: "owner" });
-    expect(approved.headers.get("cache-control")).toBe("no-store");
     await db
       .prepare(
         "INSERT INTO user(id,name,email,emailVerified,createdAt,updatedAt) VALUES ('other','fixture','other@example.test',1,0,0)",
@@ -368,13 +392,10 @@ it("product Hono verifies signed DB sessions and rechecks access on real D1", as
     });
     expect(otherTrash.status).toBe(200);
     expect(await otherTrash.json()).toEqual({ items: [], nextCursor: null });
-    expect(
-      (
-        await resourceRequest("resources/trash", {
-          expectedOwner: "other",
-        })
-      ).status,
-    ).toBe(403);
+    await expectNoStore(
+      resourceRequest("resources/trash", { expectedOwner: "other" }),
+      403,
+    );
     expect(
       (
         await resourceRequest(`resources/${trashBox.id}/restore`, {
@@ -404,6 +425,37 @@ it("product Hono verifies signed DB sessions and rechecks access on real D1", as
       items: [],
       nextCursor: null,
     });
+    const restoredResourcePath = `resources/${trashBox.id}`;
+    await expectNoStore(resourceRequest(restoredResourcePath), 200);
+    await expectNoStore(
+      resourceRequest(restoredResourcePath, { cookie: otherCookie }),
+      404,
+    );
+    await db
+      .prepare(
+        "UPDATE resource_access SET status='pending' WHERE user_id='owner'",
+      )
+      .run();
+    await expectNoStore(request(), 403);
+    await expectNoStore(resourceRequest("resources/trash"), 403);
+    await expectNoStore(resourceRequest(restoredResourcePath), 403);
+    await expectNoStore(
+      resourceRequest(`resources/${trashBox.id}/restore`, {
+        method: "POST",
+        body: {
+          baseRevision: 1,
+          mutationId: crypto.randomUUID(),
+          leaseToken: crypto.randomUUID(),
+        },
+      }),
+      403,
+    );
+    await db
+      .prepare(
+        "UPDATE resource_access SET status='approved' WHERE user_id='owner'",
+      )
+      .run();
+    await expectNoStore(resourceRequest(restoredResourcePath), 200);
     const historyTemplate = battleResource();
     const historyBattle = (memo: string, startedAt: string) =>
       finishBattle(
@@ -850,31 +902,32 @@ it("product Hono verifies signed DB sessions and rechecks access on real D1", as
         "UPDATE resource_access SET status='suspended' WHERE user_id='owner'",
       )
       .run();
-    expect((await request()).status).toBe(403);
-    expect((await resourceRequest("resources/trash")).status).toBe(403);
-    expect(
-      (
-        await resourceRequest(`resources/${trashBox.id}/restore`, {
-          method: "POST",
-          body: {
-            baseRevision: 1,
-            mutationId: crypto.randomUUID(),
-            leaseToken: crypto.randomUUID(),
-          },
-        })
-      ).status,
-    ).toBe(403);
+    await expectNoStore(request(), 403);
+    await expectNoStore(resourceRequest("resources/trash"), 403);
+    await expectNoStore(resourceRequest(restoredResourcePath), 403);
+    await expectNoStore(
+      resourceRequest(`resources/${trashBox.id}/restore`, {
+        method: "POST",
+        body: {
+          baseRevision: 1,
+          mutationId: crypto.randomUUID(),
+          leaseToken: crypto.randomUUID(),
+        },
+      }),
+      403,
+    );
     await db
       .prepare(
         "UPDATE resource_access SET status='approved' WHERE user_id='owner'",
       )
       .run();
-    expect((await request()).status).toBe(200);
+    await expectNoStore(request(), 200);
     await db
       .prepare("DELETE FROM session WHERE token=?")
       .bind(session.token)
       .run();
-    expect((await request()).status).toBe(401);
+    await expectNoStore(request(), 401);
+    await expectNoStore(resourceRequest(restoredResourcePath), 401);
     const expired = await context.internalAdapter.createSession("owner");
     // Keep a valid signature but expire its DB row, ruling out cookie-only auth.
     await db
@@ -886,13 +939,12 @@ it("product Hono verifies signed DB sessions and rechecks access on real D1", as
       key,
       new TextEncoder().encode(expired.token),
     );
-    expect(
-      (
-        await request(
-          `${name}=${encodeURIComponent(`${expired.token}.${Buffer.from(expiredSignature).toString("base64")}`)}`,
-        )
-      ).status,
-    ).toBe(401);
+    const expiredCookie = `${name}=${encodeURIComponent(`${expired.token}.${Buffer.from(expiredSignature).toString("base64")}`)}`;
+    await expectNoStore(request(expiredCookie), 401);
+    await expectNoStore(
+      resourceRequest(restoredResourcePath, { cookie: expiredCookie }),
+      401,
+    );
   } finally {
     await mf.dispose();
   }
