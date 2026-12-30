@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import { expect, type Page } from "@playwright/test";
+import { encode } from "../../packages/master/src/catalog.mjs";
 import { normalizeSynthetic } from "../../packages/meta/src/index";
 import build from "../fixtures/domain/build-v1.json";
 import catalog from "../fixtures/m04-catalog.json";
@@ -9,7 +11,33 @@ export async function prepareInference(
   checkExpiry = false,
   retainedMeta = false,
   expandCandidates = false,
+  forceCutoff = false,
 ) {
+  const responseCatalog = forceCutoff ? structuredClone(catalog) : catalog;
+  if (forceCutoff) {
+    const alpha = responseCatalog.master.species.find(
+      ({ id }) => id === "alpha",
+    );
+    const template = responseCatalog.master.moves.find(
+      ({ id }) => id === "tackle",
+    );
+    if (!alpha || !template)
+      throw new Error("Missing inference fixture entries");
+    const extraMoves = ["doubleedge", "quickattack"].map((id) => ({
+      ...template,
+      id,
+    }));
+    const extraMoveIds = extraMoves.map(({ id }) => id);
+    alpha.learnset = [...alpha.learnset, ...extraMoveIds].sort();
+    alpha.moves = [...alpha.moves, ...extraMoveIds].sort();
+    responseCatalog.master.moves = [
+      ...responseCatalog.master.moves,
+      ...extraMoves,
+    ].sort((a, b) => a.id.localeCompare(b.id));
+    responseCatalog.sha256 = createHash("sha256")
+      .update(encode(responseCatalog.master))
+      .digest("hex");
+  }
   const now = Date.now();
   const battleId = "11111111-1111-4111-8111-111111111111";
   const ownerId = "m07-product";
@@ -89,7 +117,7 @@ export async function prepareInference(
     route.fulfill({ json: { id: ownerId } }),
   );
   await page.route("**/api/catalog**", (route) =>
-    route.fulfill({ json: catalog }),
+    route.fulfill({ json: responseCatalog }),
   );
   const metaVersion = "a".repeat(64);
   const metaRequests: string[] = [];
