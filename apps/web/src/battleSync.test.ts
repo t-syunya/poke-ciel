@@ -141,6 +141,7 @@ describe("対戦の競合操作の可否", () => {
       });
       expect(actions).toMatchObject({ canAdopt: true, canRetry: false });
       expect(actions.reason).toContain("サーバーの復元は行いません");
+      expect(actions.reason).toContain("「元に戻す」");
     }
     const finished = finishBattle(battle, {
       outcome: "unknown",

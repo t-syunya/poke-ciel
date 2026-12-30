@@ -1079,9 +1079,11 @@ export function BattleEditorView({
           </details>
         </>
       )}
-      <p>
-        対戦ID: {battle.id} / {battleStatusLabels[battle.status]}
-      </p>
+      <p>対戦状況: {battleStatusLabels[battle.status]}</p>
+      <details>
+        <summary>対戦の詳細</summary>
+        <p>対戦ID: {battle.id}</p>
+      </details>
       {error && <p role="alert">{error.message}</p>}
       {battle.status === "finished" ? (
         <BattleSummary
@@ -1096,14 +1098,14 @@ export function BattleEditorView({
             disabled={!editor.undo.length}
             onClick={() => apply((editor) => moveBattleHistory(editor, "undo"))}
           >
-            Undo
+            元に戻す
           </button>
           <button
             type="button"
             disabled={!editor.redo.length}
             onClick={() => apply((editor) => moveBattleHistory(editor, "redo"))}
           >
-            Redo
+            やり直す
           </button>
           <button
             type="button"
@@ -1261,7 +1263,7 @@ export function BattleEditorView({
               onClick={() => {
                 if (
                   !window.confirm(
-                    "結果を保存して対戦を終了しますか？終了すると、Undo/Redoと仮想状態は利用できなくなります。",
+                    "結果を保存して対戦を終了しますか？終了すると「元に戻す」「やり直す」と仮想状態は使えなくなります。",
                   )
                 )
                   return;
@@ -1815,13 +1817,21 @@ export function BattleWorkspace({
             battleConflictComparisonIsCurrentForSaved(saved, review) && (
               <>
                 <p>
-                  端末の最新編集とサーバーの内容を確認してください。再送すると端末の実際の状態を採用します。Undo/Redoと仮想状態は端末に保持します。
+                  端末の最新編集とサーバーの内容を確認してください。再送すると端末の実際の状態を採用します。操作履歴と仮想状態は端末に保持します。
                 </p>
                 <section aria-label="再送する端末の対戦">
-                  <pre>{JSON.stringify(saved.editor.battle, null, 2)}</pre>
+                  <details>
+                    <summary>再送する端末の記録</summary>
+                    <pre>{JSON.stringify(saved.editor.battle, null, 2)}</pre>
+                  </details>
                 </section>
                 <section aria-label="比較したサーバーの対戦">
-                  <pre>{JSON.stringify(review.comparison.server, null, 2)}</pre>
+                  <details>
+                    <summary>比較したサーバーの記録</summary>
+                    <pre>
+                      {JSON.stringify(review.comparison.server, null, 2)}
+                    </pre>
+                  </details>
                 </section>
                 {conflictActions?.reason && (
                   <output>{conflictActions.reason}</output>
@@ -1866,7 +1876,7 @@ export function BattleWorkspace({
                   確認したサーバー版を採用
                 </button>
                 <p>
-                  サーバー版の採用は実際の状態を置き換えます。未終了ならUndoで端末の状態へ戻せます。終了済みのサーバー版ではUndo/Redoと仮想状態を破棄します。端末も終了済みの場合は終了結果だけを採用でき、対戦を再開しません。
+                  サーバー版の採用は実際の状態を置き換えます。未終了なら「元に戻す」で端末の状態へ戻せます。終了済みのサーバー版では操作履歴と仮想状態を破棄します。端末も終了済みの場合は終了結果だけを採用でき、対戦を再開しません。
                 </p>
                 <button
                   type="button"
@@ -1890,7 +1900,7 @@ export function BattleWorkspace({
                   確認した端末の最新編集を再送
                 </button>
                 <p>
-                  別IDへの復旧では、端末の最新編集・Undo/Redo・仮想状態をコピーします。元の端末記録は読み取り専用で保持し、元IDの同期を停止します。比較したサーバー版と一時情報は変更・コピーしません。
+                  別IDへの復旧では、端末の最新の編集内容と操作履歴、仮想状態をコピーします。元の端末記録は読み取り専用で保持し、元IDの同期を停止します。比較したサーバー版と一時情報は変更・コピーしません。
                 </p>
                 <button
                   type="button"
@@ -1972,12 +1982,12 @@ export function BattleWorkspace({
             >
               <option value="">対戦を選択</option>
               {battleId && !localBattles.some((row) => row.id === battleId) && (
-                <option value={battleId}>{battleId}</option>
+                <option value={battleId}>一覧外の対戦</option>
               )}
-              {localBattles.map(({ id, editor }) => (
+              {localBattles.map(({ id, editor }, index) => (
                 <option key={id} value={id}>
-                  {editor.battle.startedAt} /{" "}
-                  {battleStatusLabels[editor.battle.status]} / {id}
+                  {index + 1}. {editor.battle.startedAt} /{" "}
+                  {battleStatusLabels[editor.battle.status]}
                 </option>
               ))}
             </select>
@@ -2015,11 +2025,11 @@ export function BattleWorkspace({
             >
               <option value="">構築を選択</option>
               {partyId && !parties.some((party) => party.id === partyId) && (
-                <option value={partyId}>{partyId}</option>
+                <option value={partyId}>一覧外の構築</option>
               )}
-              {parties.map((party) => (
+              {parties.map((party, index) => (
                 <option key={party.id} value={party.id}>
-                  {party.name} / {party.rulesetId} / {party.dataVersion}
+                  {index + 1}. {party.name}
                 </option>
               ))}
             </select>
@@ -2063,17 +2073,30 @@ export function BattleWorkspace({
             次の構築を表示
           </button>
         )}
-        <label>
-          構築ID（空欄なら保存対戦を復元）
-          <input value={partyId} onChange={(e) => setPartyId(e.target.value)} />
-        </label>
-        <label>
-          保存対戦ID
-          <input
-            value={battleId}
-            onChange={(e) => setBattleId(e.target.value)}
-          />
-        </label>
+        <details>
+          <summary>IDを確認・入力する</summary>
+          {parties
+            .filter((party) => party.id === partyId)
+            .map((party) => (
+              <p key={party.id}>
+                ルールID: {party.rulesetId} / データ版: {party.dataVersion}
+              </p>
+            ))}
+          <label>
+            構築ID（空欄なら保存対戦を復元）
+            <input
+              value={partyId}
+              onChange={(e) => setPartyId(e.target.value)}
+            />
+          </label>
+          <label>
+            保存対戦ID
+            <input
+              value={battleId}
+              onChange={(e) => setBattleId(e.target.value)}
+            />
+          </label>
+        </details>
         <button
           type="button"
           onClick={() =>
@@ -2227,9 +2250,15 @@ export function BattleWorkspace({
           {localReview && (
             <>
               <h4>未保存入力</h4>
-              <pre>{JSON.stringify(candidate, null, 2)}</pre>
+              <details>
+                <summary>記録の詳細</summary>
+                <pre>{JSON.stringify(candidate, null, 2)}</pre>
+              </details>
               <h4>最新の端末記録</h4>
-              <pre>{JSON.stringify(localReview.editor, null, 2)}</pre>
+              <details>
+                <summary>記録の詳細</summary>
+                <pre>{JSON.stringify(localReview.editor, null, 2)}</pre>
+              </details>
               <button
                 type="button"
                 disabled={!!localReview.recoveredAs}

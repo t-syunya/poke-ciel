@@ -1406,7 +1406,7 @@ test("当時エンジンm02-v1は構築支援を表示せず無条件分布を�
     }),
   ).toContainText("数値未対応: エンジン m02-v1 では無条件分布は未対応です");
   await expect(recordedView).toContainText(
-    "育成・構築支援はエンジン m02-v1 では未対応です。",
+    "この版では育成・構築支援を利用できません。",
   );
   await expect(
     recordedView.getByRole("button", { name: "配分・対面を一括比較" }),

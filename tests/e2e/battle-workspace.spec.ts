@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import {
   activateBattle,
   prepareBattle,
@@ -21,6 +21,12 @@ import raw from "../fixtures/domain/build-v1.json";
 import catalog from "../fixtures/m04-catalog.json";
 import { mockOwner } from "./helpers/workspace";
 
+async function fillBattleId(workspace: Locator, id: string) {
+  const input = workspace.getByLabel("保存対戦ID", { exact: true });
+  if (!(await input.isVisible()))
+    await workspace.getByText("IDを確認・入力する", { exact: true }).click();
+  await input.fill(id);
+}
 test("保存中も入力欄へ移動でき、Undo・終了と復元失敗時のデータ保持を確認する", async ({
   page,
 }) => {
@@ -76,7 +82,7 @@ test("保存中も入力欄へ移動でき、Undo・終了と復元失敗時の�
     name: "対戦ワークスペース",
     exact: true,
   });
-  await workspace.getByLabel("保存対戦ID", { exact: true }).fill(battle.id);
+  await fillBattleId(workspace, battle.id);
   await workspace.getByRole("button", { name: "開く", exact: true }).click();
   const closeVirtual = workspace.getByRole("button", {
     name: "仮想を閉じる",
@@ -94,7 +100,9 @@ test("保存中も入力欄へ移動でき、Undo・終了と復元失敗時の�
   await rank.click();
   await expect(rank).toBeFocused();
   await rank.fill("2");
-  await workspace.getByRole("button", { name: "Undo", exact: true }).click();
+  await workspace
+    .getByRole("button", { name: "元に戻す", exact: true })
+    .click();
   await expect(rank).toHaveValue("");
   await expect(hp).toHaveValue("75");
   await expect(max).toHaveValue("100");
@@ -111,7 +119,7 @@ test("保存中も入力欄へ移動でき、Undo・終了と復元失敗時の�
   await expect(
     workspace.getByText("端末に保存しました。", { exact: true }),
   ).toBeVisible();
-  await workspace.getByLabel("保存対戦ID", { exact: true }).fill(battle.id);
+  await fillBattleId(workspace, battle.id);
   await open.click();
   await expect(
     workspace.getByText(
@@ -128,7 +136,7 @@ test("保存中も入力欄へ移動でき、Undo・終了と復元失敗時の�
     return route.fulfill({ status: 404, json: {} });
   });
   await expect(open).toBeEnabled();
-  await workspace.getByLabel("保存対戦ID", { exact: true }).fill(failedId);
+  await fillBattleId(workspace, failedId);
   await open.click();
   await expect(
     workspace.getByText(
@@ -146,11 +154,11 @@ test("保存中も入力欄へ移動でき、Undo・終了と復元失敗時の�
   await workspace
     .getByRole("button", { name: "結果を保存して終了", exact: true })
     .click();
-  await expect(workspace).toContainText("/ 対戦中");
+  await expect(workspace).toContainText("対戦状況: 対戦中");
   await expect(reason).toHaveValue("未保存の終了理由");
   await expect(memo).toHaveValue("未保存のメモ");
   await expect(
-    workspace.getByRole("button", { name: "Undo", exact: true }),
+    workspace.getByRole("button", { name: "元に戻す", exact: true }),
   ).toBeVisible();
   page.once("dialog", (dialog) => void dialog.accept());
   await workspace
@@ -159,7 +167,7 @@ test("保存中も入力欄へ移動でき、Undo・終了と復元失敗時の�
   await expect(workspace).toContainText("終了: 不明");
   await expect(open).toBeEnabled();
   await page.reload();
-  await workspace.getByLabel("保存対戦ID", { exact: true }).fill(battle.id);
+  await fillBattleId(workspace, battle.id);
   await workspace.getByRole("button", { name: "開く", exact: true }).click();
   await expect(workspace).toContainText("終了: 不明");
   await expect(
@@ -167,7 +175,7 @@ test("保存中も入力欄へ移動でき、Undo・終了と復元失敗時の�
       "端末の保存内容を復元しました。記録された版のカタログを取得・検証できません。",
     ),
   ).toBeVisible();
-  await workspace.getByLabel("保存対戦ID", { exact: true }).fill(failedId);
+  await fillBattleId(workspace, failedId);
   await open.click();
   await expect(
     workspace.getByText(
@@ -178,7 +186,7 @@ test("保存中も入力欄へ移動でき、Undo・終了と復元失敗時の�
   await expect(workspace).toContainText("終了: 不明");
   expect(failedReads).toBe(2);
   await page.reload();
-  await workspace.getByLabel("保存対戦ID", { exact: true }).fill(battle.id);
+  await fillBattleId(workspace, battle.id);
   await workspace.getByRole("button", { name: "開く", exact: true }).click();
   await expect(workspace).toContainText("終了: 不明");
 });
@@ -227,7 +235,7 @@ test("別タブで確定したHPを古い画面の定期同期が巻き戻さな
         name: "対戦ワークスペース",
         exact: true,
       });
-      await workspace.getByLabel("保存対戦ID", { exact: true }).fill(battle.id);
+      await fillBattleId(workspace, battle.id);
       await workspace
         .getByRole("button", { name: "開く", exact: true })
         .click();
@@ -267,7 +275,7 @@ test("別タブで確定したHPを古い画面の定期同期が巻き戻さな
       name: "対戦ワークスペース",
       exact: true,
     });
-    await workspace.getByLabel("保存対戦ID", { exact: true }).fill(battle.id);
+    await fillBattleId(workspace, battle.id);
     await workspace.getByRole("button", { name: "開く", exact: true }).click();
     await expect(workspace.getByLabel("最大HP", { exact: true })).toHaveValue(
       "100",
@@ -326,7 +334,7 @@ test("応答消失後も再読込した同じmutationを再送し、HP編集を�
     exact: true,
   });
   const open = async () => {
-    await workspace.getByLabel("保存対戦ID", { exact: true }).fill(battle.id);
+    await fillBattleId(workspace, battle.id);
     await workspace.getByRole("button", { name: "開く", exact: true }).click();
     await expect(
       workspace.getByRole("region", { name: "対戦編集", exact: true }),
@@ -508,9 +516,9 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
     name: "対戦編集",
     exact: true,
   });
-  const phaseSummary = editor.locator("p").filter({ hasText: /^対戦ID:/ });
+  const phaseSummary = editor.locator("p").filter({ hasText: /^対戦状況:/ });
   await expect(editor).toHaveAttribute("data-phase", "preparing");
-  await expect(phaseSummary).toHaveText(/^対戦ID: .+ \/ 選出中$/);
+  await expect(phaseSummary).toHaveText(/^対戦状況: 選出中$/);
   await expect(workspace.locator(".battle-center")).toBeHidden();
   const preparingVirtual = workspace.locator(".battle-virtual");
   await expect(workspace.locator(".battle-mock")).toBeHidden();
@@ -665,7 +673,7 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
   await selectionSummary.locator("summary").click();
   await expect(selectionCenter).toBeHidden();
   await expect(editor).toHaveAttribute("data-phase", "preparing");
-  await expect(phaseSummary).toHaveText(/^対戦ID: .+ \/ 選出中$/);
+  await expect(phaseSummary).toHaveText(/^対戦状況: 選出中$/);
   await expect(preparation).toHaveAttribute("data-step", "selection");
   await expect(
     opponent.getByRole("combobox", { name: "相手枠1", exact: true }).first(),
@@ -679,9 +687,11 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
   await expect(editor).toHaveAttribute("data-phase", "preparing");
   await expect(ownSelection).toHaveValue("selected");
   await expect(ownOrder).toHaveValue("1");
-  const selectionBattleId = (await phaseSummary.textContent())?.match(
-    /^対戦ID: (.+) \/ 選出中$/,
-  )?.[1];
+  const battleIdText = editor.locator("p").filter({ hasText: /^対戦ID:/ });
+  await expect(battleIdText).toBeHidden();
+  const selectionBattleId = (await battleIdText.textContent())?.slice(
+    "対戦ID: ".length,
+  );
   expect(selectionBattleId).toBeTruthy();
   const openButton = workspace.getByRole("button", {
     name: "開く",
@@ -691,9 +701,7 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
   await workspace
     .getByRole("combobox", { name: "保存済み構築", exact: true })
     .selectOption("");
-  await workspace
-    .getByLabel("保存対戦ID", { exact: true })
-    .fill(selectionBattleId as string);
+  await fillBattleId(workspace, selectionBattleId as string);
   await openButton.click();
   await expect(selectionCenter).toBeHidden();
   await expect(
@@ -702,9 +710,8 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
       { exact: true },
     ),
   ).toBeVisible();
-  await expect(phaseSummary).toHaveText(
-    `対戦ID: ${selectionBattleId} / 選出中`,
-  );
+  await expect(phaseSummary).toHaveText("対戦状況: 選出中");
+  await expect(battleIdText).toHaveText(`対戦ID: ${selectionBattleId}`);
   await selectionSummary.locator("summary").click();
   await expect(selectionCenter).toBeVisible();
   await expect(ownSelectionTarget).toHaveAttribute("aria-pressed", "false");
@@ -750,7 +757,7 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
   await savedBeforeStart.selectOption(battleIdBeforeStart as string);
   await workspace.getByRole("button", { name: "開く", exact: true }).click();
   await expect(editor).toHaveAttribute("data-phase", "preparing");
-  await expect(phaseSummary).toHaveText(/^対戦ID: .+ \/ 選出中$/);
+  await expect(phaseSummary).toHaveText(/^対戦状況: 選出中$/);
   await expect(preparation).toHaveAttribute("data-step", "selection");
   await expect(preparation).toContainText("選出途中");
   await expect(
@@ -870,7 +877,9 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
     workspace.getByRole("button", { name: "開く", exact: true }),
   ).toBeEnabled();
   expect(await editorWrites()).toBe(writesBeforeStart + 1);
-  await workspace.getByRole("button", { name: "Undo", exact: true }).click();
+  await workspace
+    .getByRole("button", { name: "元に戻す", exact: true })
+    .click();
   await expect(preparation).toHaveAttribute("data-step", "selection");
   await expect(
     workspace.getByRole("heading", { name: "対戦中", exact: true }),
@@ -910,7 +919,7 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
     workspace.getByRole("heading", { name: "対戦中", exact: true }),
   ).toBeVisible();
   await expect(editor).toHaveAttribute("data-phase", "active");
-  await expect(phaseSummary).toHaveText(/^対戦ID: .+ \/ 対戦中$/);
+  await expect(phaseSummary).toHaveText(/^対戦状況: 対戦中$/);
   await expect(
     opponent.getByRole("combobox", { name: "相手枠1", exact: true }).first(),
   ).toHaveValue("beta");
@@ -933,7 +942,9 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
   const open = workspace.getByRole("button", { name: "開く", exact: true });
   await expect(open).toBeEnabled();
   const phaseText = await phaseSummary.textContent();
-  const currentBattleId = phaseText?.match(/^対戦ID: (\S+) \/ 対戦中$/)?.[1];
+  const currentBattleId = (await battleIdText.textContent())?.slice(
+    "対戦ID: ".length,
+  );
   if (!currentBattleId) throw new Error("Current battle id missing");
   await page.evaluate((keepId) => {
     const get = IDBObjectStore.prototype.get;
@@ -943,9 +954,7 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
       return get.call(this, key);
     };
   }, currentBattleId);
-  await workspace
-    .getByLabel("保存対戦ID", { exact: true })
-    .fill(crypto.randomUUID());
+  await fillBattleId(workspace, crypto.randomUUID());
   await open.click();
   await expect(
     workspace.getByText(
@@ -957,6 +966,7 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
   await expect(memo).toHaveValue("未保存のメモ");
   await expect(editor).toHaveAttribute("data-phase", "active");
   await expect(phaseSummary).toHaveText(phaseText ?? "");
+  await expect(battleIdText).toHaveText(`対戦ID: ${currentBattleId}`);
   await navigation
     .getByRole("button", { name: "自由計算", exact: true })
     .click();
@@ -1061,7 +1071,7 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
   await saved.selectOption(battleId as string);
   await workspace.getByRole("button", { name: "開く", exact: true }).click();
   await expect(editor).toHaveAttribute("data-phase", "active");
-  await expect(phaseSummary).toHaveText(/^対戦ID: .+ \/ 対戦中$/);
+  await expect(phaseSummary).toHaveText(/^対戦状況: 対戦中$/);
   await expect(
     opponent.getByRole("combobox", { name: "相手枠1", exact: true }).first(),
   ).toHaveValue("beta");
@@ -1175,7 +1185,7 @@ test("対戦開始時のルール違反を拒否し、選出・入力・Undoを�
   });
   const open = workspace.getByRole("button", { name: "開く", exact: true });
   const openBattle = async (id: string) => {
-    await workspace.getByLabel("保存対戦ID", { exact: true }).fill(id);
+    await fillBattleId(workspace, id);
     await open.click();
     await expect(editor).toBeVisible();
   };
@@ -1208,7 +1218,7 @@ test("対戦開始時のルール違反を拒否し、選出・入力・Undoを�
     name: "対戦開始",
     exact: true,
   });
-  const undo = workspace.getByRole("button", { name: "Undo", exact: true });
+  const undo = workspace.getByRole("button", { name: "元に戻す", exact: true });
   await expect(undo).toBeEnabled();
   for (let attempt = 0; attempt < 2; attempt++) {
     await start.click();
@@ -1289,7 +1299,7 @@ test("競合後の最新編集を明示再送し、端末のUndoを保持する"
     name: "対戦ワークスペース",
     exact: true,
   });
-  await workspace.getByLabel("保存対戦ID", { exact: true }).fill(battle.id);
+  await fillBattleId(workspace, battle.id);
   await workspace.getByRole("button", { name: "開く", exact: true }).click();
   const states = workspace.locator(".battle-center");
   await states.getByLabel("最大HP", { exact: true }).fill("100");
@@ -1316,7 +1326,9 @@ test("競合後の最新編集を明示再送し、端末のUndoを保持する"
     .poll(() => cloud.latest?.pokemon[0]?.state.currentHp, { timeout: 20000 })
     .toMatchObject({ kind: "exact", value: 25 });
   expect(new Set(mutations).size).toBeGreaterThan(1);
-  await workspace.getByRole("button", { name: "Undo", exact: true }).click();
+  await workspace
+    .getByRole("button", { name: "元に戻す", exact: true })
+    .click();
   await expect(states.getByLabel("正確HP", { exact: true })).toHaveValue("");
 });
 
@@ -1367,7 +1379,7 @@ test("ゴミ箱の版を明示採用して同期を止め、端末の編集をUn
     name: "対戦ワークスペース",
     exact: true,
   });
-  await workspace.getByLabel("保存対戦ID", { exact: true }).fill(battle.id);
+  await fillBattleId(workspace, battle.id);
   await workspace.getByRole("button", { name: "開く", exact: true }).click();
   await workspace.getByLabel("最大HP", { exact: true }).fill("100");
   await workspace.getByLabel("最大HP", { exact: true }).blur();
@@ -1390,14 +1402,16 @@ test("ゴミ箱の版を明示採用して同期を止め、端末の編集をUn
     "確認したゴミ箱の版を端末へ保存しました",
   );
   await expect(workspace.getByLabel("最大HP", { exact: true })).toHaveValue("");
-  await workspace.getByRole("button", { name: "Undo", exact: true }).click();
+  await workspace
+    .getByRole("button", { name: "元に戻す", exact: true })
+    .click();
   await expect(workspace.getByLabel("最大HP", { exact: true })).toHaveValue(
     "100",
   );
   await expect(workspace).toContainText("端末に保存しました。");
   const attempts = writes;
   await page.reload();
-  await workspace.getByLabel("保存対戦ID", { exact: true }).fill(battle.id);
+  await fillBattleId(workspace, battle.id);
   await workspace.getByRole("button", { name: "開く", exact: true }).click();
   await expect(workspace.getByLabel("最大HP", { exact: true })).toHaveValue(
     "100",
@@ -1459,7 +1473,7 @@ test("消失した対戦を別IDへ復旧し、再読込しても元IDを再作�
     name: "対戦ワークスペース",
     exact: true,
   });
-  await workspace.getByLabel("保存対戦ID", { exact: true }).fill(battle.id);
+  await fillBattleId(workspace, battle.id);
   await workspace.getByRole("button", { name: "開く", exact: true }).click();
   await workspace
     .getByRole("region", { name: "自分の6枠", exact: true })
@@ -1484,7 +1498,7 @@ test("消失した対戦を別IDへ復旧し、再読込しても元IDを再作�
   expect(copy?.own[0]?.selection).toMatchObject({ status: "selected" });
   const writes = originalWrites;
   await page.reload();
-  await workspace.getByLabel("保存対戦ID", { exact: true }).fill(battle.id);
+  await fillBattleId(workspace, battle.id);
   await workspace.getByRole("button", { name: "開く", exact: true }).click();
   await expect(workspace).toContainText("この端末記録は読み取り専用");
   await expect(
@@ -1646,7 +1660,7 @@ test("手持ちと対面の画像を使い分け、対象切替と画像404で�
     name: "対戦ワークスペース",
     exact: true,
   });
-  await workspace.getByLabel("保存対戦ID", { exact: true }).fill(battle.id);
+  await fillBattleId(workspace, battle.id);
   await workspace.getByRole("button", { name: "開く", exact: true }).click();
   const ownIcon = workspace
     .getByRole("region", { name: "自分の6枠", exact: true })
@@ -1890,7 +1904,7 @@ test("計算対象を切り替えると中央列の場と双方の技が追従�
     name: "対戦ワークスペース",
     exact: true,
   });
-  await workspace.getByLabel("保存対戦ID", { exact: true }).fill(battle.id);
+  await fillBattleId(workspace, battle.id);
   await workspace.getByRole("button", { name: "開く", exact: true }).click();
 
   const field = workspace.locator(".battle-field");
@@ -1905,7 +1919,7 @@ test("計算対象を切り替えると中央列の場と双方の技が追従�
     name: "実際の状態で計算",
     exact: true,
   });
-  const undo = workspace.getByRole("button", { name: "Undo", exact: true });
+  const undo = workspace.getByRole("button", { name: "元に戻す", exact: true });
   const expectRows = async (ownMove: string, opponentMove: string) => {
     await expect(actual.locator("tbody tr")).toHaveCount(4);
     await expect(actual.locator("tbody tr td:nth-child(2)")).toHaveText([
@@ -2040,7 +2054,7 @@ test("計算対象を切り替えると中央列の場と双方の技が追従�
   await expect(opponentField).toContainText("HP: 120 / 155");
   await expectRows("試験技一", "試験技二");
 
-  const redo = workspace.getByRole("button", { name: "Redo", exact: true });
+  const redo = workspace.getByRole("button", { name: "やり直す", exact: true });
   await redo.click();
   await expect(ownField).toContainText(longTargetNames.ownB);
   await expect(ownField).toContainText("HP: 80 / 155");
@@ -2105,7 +2119,7 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
     exact: true,
   });
   const open = async () => {
-    await workspace.getByLabel("保存対戦ID", { exact: true }).fill(battle.id);
+    await fillBattleId(workspace, battle.id);
     await workspace.getByRole("button", { name: "開く", exact: true }).click();
     await expect(
       workspace.getByRole("region", { name: "対戦編集", exact: true }),
@@ -2505,14 +2519,18 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
   await expect(virtualStates.getByLabel("正確HP", { exact: true })).toHaveValue(
     "0",
   );
-  await workspace.getByRole("button", { name: "Undo", exact: true }).click();
+  await workspace
+    .getByRole("button", { name: "元に戻す", exact: true })
+    .click();
   await expect(states.getByLabel("正確HP", { exact: true })).toHaveValue("");
   await expect(frame).toContainText("HP: 不明");
   await expect(field.locator(".battle-side-own")).toContainText("HP: 不明");
   await expect(virtualStates.getByLabel("正確HP", { exact: true })).toHaveValue(
     "0",
   );
-  await workspace.getByRole("button", { name: "Redo", exact: true }).click();
+  await workspace
+    .getByRole("button", { name: "やり直す", exact: true })
+    .click();
   await expect(states.getByLabel("正確HP", { exact: true })).toHaveValue("75");
   await expect(frame).toContainText("HP: 75 / 100");
   await expect(field.locator(".battle-side-own")).toContainText("HP: 75 / 100");
@@ -2538,7 +2556,7 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
   await page.reload();
   await open();
   await expect(
-    workspace.getByRole("button", { name: "Undo", exact: true }),
+    workspace.getByRole("button", { name: "元に戻す", exact: true }),
   ).toHaveCount(0);
   await expect(workspace).toContainText("終了: 勝ち");
 });
@@ -2579,7 +2597,7 @@ test("保存対戦の旧版取得失敗で最新版を要求せず、入力を�
     name: "対戦ワークスペース",
     exact: true,
   });
-  await workspace.getByLabel("保存対戦ID", { exact: true }).fill(battle.id);
+  await fillBattleId(workspace, battle.id);
   await workspace.getByRole("button", { name: "開く", exact: true }).click();
   await expect(workspace).toContainText(
     "記録された版のカタログを取得・検証できません",
@@ -2695,7 +2713,7 @@ test("オフライン編集を再送し、サーバー版を明示採用して�
     name: "対戦ワークスペース",
     exact: true,
   });
-  await workspace.getByLabel("保存対戦ID", { exact: true }).fill(battle.id);
+  await fillBattleId(workspace, battle.id);
   await workspace.getByRole("button", { name: "開く", exact: true }).click();
   await expect(workspace).toContainText(
     "記録された版のカタログを取得・検証できません",
@@ -2791,7 +2809,9 @@ test("オフライン編集を再送し、サーバー版を明示採用して�
   await page.waitForTimeout(3500);
   expect(syncBodies).toHaveLength(2);
   expect(cloud).toEqual(serverOriginal);
-  await workspace.getByRole("button", { name: "Undo", exact: true }).click();
+  await workspace
+    .getByRole("button", { name: "元に戻す", exact: true })
+    .click();
   await expect(maxHp).toHaveValue("100");
   await expect(reason).toHaveValue("オフラインの終了理由");
   await expect(memo).toHaveValue("オフラインのメモ");
@@ -2923,9 +2943,7 @@ async function setupInferenceBattle(
     right: workspace.locator(".battle-mock"),
     temporaryRequests,
     open: async () => {
-      await workspace
-        .getByLabel("保存対戦ID", { exact: true })
-        .fill(f.battle.id);
+      await fillBattleId(workspace, f.battle.id);
       await workspace
         .getByRole("button", { name: "開く", exact: true })
         .click();
