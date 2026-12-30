@@ -1653,6 +1653,62 @@ test("個体・パーティの一覧取得失敗はalertで通知し、ボック
   }
 });
 
+test("名称欠損のボックス一覧応答は内部IDを表示せず日本語診断で拒否する", async ({
+  page,
+}) => {
+  const item = savedIndividualDraft();
+  const malformedBox = {
+    kind: "box",
+    schemaVersion: 1,
+    revision: 0,
+    id: firstBox,
+  };
+  let boxRequests = 0;
+  await mockOwner(page, "m04-box-name-required");
+  await page.route("**/api/catalog**", (route) =>
+    route.fulfill({ json: abilityCatalog() }),
+  );
+  await page.route("**/api/resources?*", (route) => {
+    const kind = new URL(route.request().url()).searchParams.get("kind");
+    if (kind === "box") {
+      boxRequests++;
+      return route.fulfill({
+        json: {
+          items: [
+            { resourceId: malformedBox.id, revision: 0, payload: malformedBox },
+          ],
+          nextCursor: null,
+        },
+      });
+    }
+    if (kind === "individual")
+      return route.fulfill({ json: { items: [item], nextCursor: null } });
+    return route.fulfill({ status: 400, json: {} });
+  });
+  const view = await openCollectionManager(page);
+  const kind = view.getByRole("combobox", { name: "種類", exact: true });
+  await kind.selectOption("box");
+  await view.getByRole("button", { name: "一覧を取得", exact: true }).click();
+  await expect(
+    view.locator("output").filter({ hasText: "操作できませんでした。" }),
+  ).toBeVisible();
+  await expect(view).not.toContainText(firstBox);
+  await expect(view).not.toContainText("名称不明");
+  await expect(
+    view.getByRole("button", { name: "編集", exact: true }),
+  ).toHaveCount(0);
+
+  await kind.selectOption("individual");
+  await view.getByRole("button", { name: "一覧を取得", exact: true }).click();
+  await expect(view.getByText("試験甲", { exact: true })).toBeVisible();
+  await view.getByRole("button", { name: "ボックスを選ぶ" }).click();
+  await expect(view.getByRole("alert")).toContainText("操作できませんでした。");
+  await expect(view).not.toContainText(firstBox);
+  await expect(view).not.toContainText("名称不明");
+  await expect(view.getByRole("button", { name: /へ移動$/ })).toHaveCount(0);
+  expect(boxRequests).toBe(2);
+});
+
 for (const [label, width, height] of [
   ["広幅", 1440, 1000],
   ["狭幅", 390, 844],
@@ -3684,6 +3740,214 @@ test("ボックスの次ページがカーソル失効後に空なら保存済�
     view.getByRole("button", { name: "編集", exact: true }),
   ).toHaveCount(0);
   expect(requests).toEqual([null, "v1.rejected", null]);
+});
+
+for (const restarted of [false, true]) {
+  test(`一覧の${restarted ? "カーソル失効後に再取得したページ" : "先頭ページ"}が空でも次ページのボックスを表示する`, async ({
+    page,
+  }) => {
+    const initialBox = {
+      kind: "box",
+      schemaVersion: 1,
+      revision: 0,
+      id: firstBox,
+      name: "先頭のボックス",
+    };
+    const nextBox = {
+      kind: "box",
+      schemaVersion: 1,
+      revision: 0,
+      id: secondBox,
+      name: "後続のボックス",
+    };
+    const initialItem = {
+      resourceId: initialBox.id,
+      revision: 0,
+      payload: initialBox,
+    };
+    const nextItem = {
+      resourceId: nextBox.id,
+      revision: 0,
+      payload: nextBox,
+    };
+    const requests: (string | null)[] = [];
+    let initialRequests = 0;
+    await mockOwner(page, `m04-empty-box-page-${restarted}`);
+    await page.route("**/api/resources?*", (route) => {
+      const query = new URL(route.request().url()).searchParams;
+      expect(query.get("kind")).toBe("box");
+      const cursor = query.get("cursor");
+      requests.push(cursor);
+      if (cursor === "v1.expired")
+        return route.fulfill({ status: 400, json: {} });
+      if (cursor === null) {
+        initialRequests++;
+        return route.fulfill({
+          json:
+            restarted && initialRequests === 1
+              ? { items: [initialItem], nextCursor: "v1.expired" }
+              : { items: [], nextCursor: "v1.empty-page" },
+        });
+      }
+      if (cursor === "v1.empty-page")
+        return route.fulfill({
+          json: { items: [nextItem], nextCursor: null },
+        });
+      return route.fulfill({ status: 400, json: {} });
+    });
+    const view = await openCollectionManager(page);
+    await view
+      .getByRole("combobox", { name: "種類", exact: true })
+      .selectOption("box");
+    await view.getByRole("button", { name: "一覧を取得" }).click();
+    if (restarted) {
+      await expect(
+        view.getByText("先頭のボックス", { exact: true }),
+      ).toBeVisible();
+      await view.getByRole("button", { name: "次のページ" }).click();
+    }
+    await expect(
+      view
+        .locator("output")
+        .filter({ hasText: "このページにボックスはありません。" }),
+    ).toHaveText("このページにボックスはありません。");
+    await expect(
+      view
+        .locator("output")
+        .filter({ hasText: "保存済みのボックスはありません。" }),
+    ).toHaveCount(0);
+    const next = view.getByRole("button", { name: "次のページ" });
+    await expect(next).toBeVisible();
+    await next.click();
+    await expect(
+      view.getByText("後続のボックス", { exact: true }),
+    ).toBeVisible();
+    await expect(next).toHaveCount(0);
+    expect(requests).toEqual(
+      restarted
+        ? [null, "v1.expired", null, "v1.empty-page"]
+        : [null, "v1.empty-page"],
+    );
+  });
+}
+
+test("移動先は空ページと後続ページを区別し、先頭の再取得が空なら全体が空と表示する", async ({
+  page,
+}) => {
+  const item = savedIndividualDraft();
+  const firstMoveBox = {
+    kind: "box",
+    schemaVersion: 1,
+    revision: 0,
+    id: firstBox,
+    name: "先頭の移動先",
+  };
+  const nextMoveBox = {
+    kind: "box",
+    schemaVersion: 1,
+    revision: 0,
+    id: secondBox,
+    name: "後続の移動先",
+  };
+  const boxItem = (payload: typeof firstMoveBox) => ({
+    resourceId: payload.id,
+    revision: payload.revision,
+    payload,
+  });
+  let phase: "initial-empty" | "subsequent-empty" | "restart-empty" =
+    "initial-empty";
+  let restartInitialRequests = 0;
+  const boxRequests: (string | null)[] = [];
+  await mockOwner(page, "m04-move-box-page-boundaries");
+  await page.route("**/api/catalog**", (route) =>
+    route.fulfill({ json: abilityCatalog() }),
+  );
+  await page.route("**/api/resources?*", (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    if (query.get("kind") === "individual")
+      return route.fulfill({
+        json: { items: [item], nextCursor: null },
+      });
+    expect(query.get("kind")).toBe("box");
+    const cursor = query.get("cursor");
+    boxRequests.push(cursor);
+    if (phase === "initial-empty") {
+      if (cursor === null)
+        return route.fulfill({
+          json: { items: [], nextCursor: "v1.empty-page" },
+        });
+      if (cursor === "v1.empty-page")
+        return route.fulfill({
+          json: { items: [boxItem(nextMoveBox)], nextCursor: null },
+        });
+    }
+    if (phase === "subsequent-empty") {
+      if (cursor === null)
+        return route.fulfill({
+          json: { items: [boxItem(firstMoveBox)], nextCursor: "v1.deleted" },
+        });
+      if (cursor === "v1.deleted")
+        return route.fulfill({
+          json: { items: [], nextCursor: null },
+        });
+    }
+    if (phase === "restart-empty") {
+      if (cursor === "v1.expired")
+        return route.fulfill({ status: 400, json: {} });
+      restartInitialRequests++;
+      return route.fulfill({
+        json:
+          restartInitialRequests === 1
+            ? { items: [boxItem(firstMoveBox)], nextCursor: "v1.expired" }
+            : { items: [], nextCursor: null },
+      });
+    }
+    return route.fulfill({ status: 400, json: {} });
+  });
+  const view = await openCollectionManager(page);
+  await view.getByRole("button", { name: "一覧を取得" }).click();
+  const choose = view.getByRole("button", { name: "ボックスを選ぶ" });
+  await choose.click();
+  await expect(
+    view.getByText("このページに移動できるボックスはありません。", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  await view.getByRole("button", { name: "次のボックスを表示" }).click();
+  await expect(
+    view.getByRole("button", { name: "後続の移動先へ移動", exact: true }),
+  ).toBeVisible();
+
+  phase = "subsequent-empty";
+  await choose.click();
+  await expect(
+    view.getByRole("button", { name: "先頭の移動先へ移動", exact: true }),
+  ).toBeVisible();
+  await view.getByRole("button", { name: "次のボックスを表示" }).click();
+  await expect(
+    view.getByText("このページに移動できるボックスはありません。", {
+      exact: true,
+    }),
+  ).toBeVisible();
+
+  phase = "restart-empty";
+  await choose.click();
+  await expect(
+    view.getByRole("button", { name: "先頭の移動先へ移動", exact: true }),
+  ).toBeVisible();
+  await view.getByRole("button", { name: "次のボックスを表示" }).click();
+  await expect(
+    view.getByText("移動できるボックスがありません。", { exact: true }),
+  ).toBeVisible();
+  expect(boxRequests).toEqual([
+    null,
+    "v1.empty-page",
+    null,
+    "v1.deleted",
+    null,
+    "v1.expired",
+    null,
+  ]);
 });
 
 test("個体・パーティの次ページが空でもページ空メッセージを表示しない", async ({

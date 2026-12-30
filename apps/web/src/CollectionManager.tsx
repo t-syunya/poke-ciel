@@ -1174,6 +1174,7 @@ export function CollectionManager({
     item: CollectionDraft;
     boxes: CollectionDraft[];
     nextCursor: string | null;
+    firstPage: boolean;
   } | null>(null);
   const individualBuild = value?.kind === "individual" ? value.build : null;
   const currentIndividualLegality =
@@ -1200,6 +1201,7 @@ export function CollectionManager({
           item,
           boxes: page.items,
           nextCursor: page.nextCursor,
+          firstPage: cursor === undefined || page.restarted === true,
         });
     });
   }
@@ -1443,7 +1445,9 @@ export function CollectionManager({
               setItems(page.items);
               setCursor(page.nextCursor);
               if (!page.items.length)
-                setMessage(collectionEmptyMessage(targetKind, true));
+                setMessage(
+                  collectionEmptyMessage(targetKind, page.nextCursor === null),
+                );
             })
           }
         >
@@ -1579,7 +1583,12 @@ export function CollectionManager({
                       )}
                     </p>
                     {destinations.boxes.length === 0 && (
-                      <p>移動できるボックスがありません。</p>
+                      <p>
+                        {destinations.firstPage &&
+                        destinations.nextCursor === null
+                          ? "移動できるボックスがありません。"
+                          : "このページに移動できるボックスはありません。"}
+                      </p>
                     )}
                     {destinations.boxes.map(
                       ({ payload }, boxIndex) =>
@@ -1684,7 +1693,10 @@ export function CollectionManager({
                 setCursor(page.nextCursor);
                 if (kind === "box" && !page.items.length)
                   setMessage(
-                    collectionEmptyMessage(kind, page.restarted === true),
+                    collectionEmptyMessage(
+                      kind,
+                      page.restarted === true && page.nextCursor === null,
+                    ),
                   );
               })
             }
