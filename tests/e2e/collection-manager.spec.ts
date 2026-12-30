@@ -278,6 +278,13 @@ async function expectFits(page: Page, view: Locator, width: number) {
   ).toBeLessThanOrEqual(0);
 }
 
+async function expectFieldFits(locator: Locator, width: number) {
+  const box = await locator.boundingBox();
+  if (!box) throw new Error("field bounding box unavailable");
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(width);
+}
+
 async function installLocalWriteFailure(page: Page) {
   await page.evaluate(() => {
     const originalTransaction = IDBDatabase.prototype.transaction;
@@ -1654,7 +1661,7 @@ test("個体・パーティの一覧取得失敗はalertで通知し、ボック
   }
 });
 
-test("名称欠損のボックス一覧応答は内部IDを表示せず日本語診断で拒否する", async ({
+test("名称欠損のボックス・パーティ一覧応答は内部IDを表示せず日本語診断で拒否する", async ({
   page,
 }) => {
   const item = savedIndividualDraft();
@@ -1664,7 +1671,22 @@ test("名称欠損のボックス一覧応答は内部IDを表示せず日本語
     revision: 0,
     id: firstBox,
   };
+  const partyId = "10000000-0000-4000-8000-000000000087";
+  const malformedParty = {
+    kind: "party",
+    schemaVersion: 1,
+    revision: 0,
+    id: partyId,
+    name: "   ",
+    rulesetId: "synthetic",
+    dataVersion: catalog.dataVersion,
+    engineVersion: "m02-v2",
+    slots: [null, null, null, null, null, null],
+  };
+  const party = { ...malformedParty, name: "正常なパーティ" };
   let boxRequests = 0;
+  let partyRequests = 0;
+  let partyReady = false;
   await mockOwner(page, "m04-box-name-required");
   await page.route("**/api/catalog**", (route) =>
     route.fulfill({ json: abilityCatalog() }),
@@ -1684,6 +1706,21 @@ test("名称欠損のボックス一覧応答は内部IDを表示せず日本語
     }
     if (kind === "individual")
       return route.fulfill({ json: { items: [item], nextCursor: null } });
+    if (kind === "party") {
+      partyRequests++;
+      return route.fulfill({
+        json: {
+          items: [
+            {
+              resourceId: partyId,
+              revision: 0,
+              payload: partyReady ? party : malformedParty,
+            },
+          ],
+          nextCursor: null,
+        },
+      });
+    }
     return route.fulfill({ status: 400, json: {} });
   });
   const view = await openCollectionManager(page);
@@ -1708,6 +1745,24 @@ test("名称欠損のボックス一覧応答は内部IDを表示せず日本語
   await expect(view).not.toContainText("名称不明");
   await expect(view.getByRole("button", { name: /へ移動$/ })).toHaveCount(0);
   expect(boxRequests).toBe(2);
+
+  await kind.selectOption("party");
+  await view.getByRole("button", { name: "一覧を取得", exact: true }).click();
+  await expect(view.getByRole("alert")).toContainText(
+    "操作できませんでした。編集中の内容は保持しています。",
+  );
+  await expect(view).not.toContainText(partyId);
+  await expect(view).not.toContainText("名称不明");
+  await expect(
+    view.getByRole("button", { name: "編集", exact: true }),
+  ).toHaveCount(0);
+
+  partyReady = true;
+  await view.getByRole("button", { name: "一覧を取得", exact: true }).click();
+  await expect(view.getByRole("alert")).toHaveCount(0);
+  await expect(view.getByText(party.name, { exact: true })).toBeVisible();
+  await expect(view).not.toContainText(partyId);
+  expect(partyRequests).toBe(2);
 });
 
 for (const [label, width, height] of [
@@ -1800,7 +1855,10 @@ for (const [label, width, height] of [
     await choose(page, "ルール", "synthetic", "名称不明");
     const rule = view.getByRole("combobox", { name: "ルール", exact: true });
     await expect(rule).toHaveValue("synthetic");
-    await enabledField(page, "名前").fill(newName);
+    const newNameField = enabledField(view, "名前");
+    await newNameField.fill(newName);
+    await expect(newNameField).toHaveValue(newName);
+    await expectFieldFits(newNameField, width);
     await enabledField(page, "枠1 個体ID（空欄で空枠）").fill(newMemberId);
     await enabledField(page, "枠2 個体ID（空欄で空枠）").fill(secondMemberId);
     await enabledField(page, "枠1 個体ID（空欄で空枠）").fill("not-a-uuid");
@@ -1901,7 +1959,10 @@ for (const [label, width, height] of [
     await expect(
       view.locator("p").filter({ hasText: "ルール:" }),
     ).toContainText("ルール: 名称不明 / データ版:");
-    await enabledField(page, "名前").fill(editedName);
+    const editedNameField = enabledField(view, "名前");
+    await editedNameField.fill(editedName);
+    await expect(editedNameField).toHaveValue(editedName);
+    await expectFieldFits(editedNameField, width);
     await enabledField(page, "枠1 個体ID（空欄で空枠）").fill(editedMemberId);
     await enabledField(page, "枠2 個体ID（空欄で空枠）").fill(secondMemberId);
     await expectFits(page, view, width);
@@ -2184,12 +2245,22 @@ test("パーティのカタログ取得失敗では入力を保持し、再試�
     .getByLabel("枠1 個体ID（空欄で空枠）", { exact: true })
     .fill(individual.id);
   await page.route(`**/api/resources/${individual.id}`, (route) =>
-    route.fulfill({ status: 404, json: {} }),
+    route.fulfill({ status: 404, json: { error: "Engine unavailable" } }),
   );
   await verify.click();
-  await expect(review).toContainText("検査できません");
+  await expect(review.getByRole("alert")).toHaveText(
+    "検査できません。版・ルール・参照個体・接続を確認してください。開始時コピーは作成していません。",
+  );
+  await expect(review).not.toContainText("resource unavailable");
+  await expect(review).not.toContainText("Engine unavailable");
+  await expect(review).not.toContainText(individual.id);
+  await expect(review).not.toContainText(party.id);
   await expect(review.locator("pre")).toHaveCount(0);
-  await expect(view.getByLabel("名前", { exact: true })).toHaveValue("構築");
+  await expectInputValues(page, {
+    名前: "構築",
+    ルール: "synthetic",
+    "枠1 個体ID（空欄で空枠）": individual.id,
+  });
   await page.route(`**/api/resources/${individual.id}`, (route) =>
     route.fulfill({
       json: { resourceId: individual.id, revision: 0, payload: individual },
@@ -2197,6 +2268,8 @@ test("パーティのカタログ取得失敗では入力を保持し、再試�
   );
   await verify.click();
   await expect(review.locator("pre")).toContainText(catalog.dataVersion);
+  await expect(review.locator("pre")).toContainText(party.id);
+  await expect(review.getByRole("alert")).toHaveCount(0);
   await expect(view).toContainText("合法性は別途検査してください。");
   await view
     .getByRole("combobox", { name: "ルール", exact: true })
@@ -3951,57 +4024,147 @@ test("移動先は空ページと後続ページを区別し、先頭の再取�
   ]);
 });
 
-test("個体・パーティの次ページが空でもページ空メッセージを表示しない", async ({
+test("個体一覧の次ページが空でもページ空メッセージを表示しない", async ({
   page,
 }) => {
   const individual = savedIndividualDraft();
-  const party = {
-    schemaVersion: 1,
-    revision: 0,
-    kind: "party",
-    id: "10000000-0000-4000-8000-000000000003",
-    name: "試験パーティ",
-    dataVersion: catalog.dataVersion,
-    rulesetId: "synthetic",
-    engineVersion: "m02-v2",
-    slots: [individual.resourceId, null, null, null, null, null],
-  };
-  const resources = {
-    individual: { ...individual, payload: individual.payload },
-    party: {
-      resourceId: party.id,
-      revision: 0,
-      payload: party,
-    },
-  };
-  await mockOwner(page, "m04-non-box-next-page");
+  await mockOwner(page, "m04-individual-empty-next-page");
   await page.route("**/api/catalog**", (route) =>
     route.fulfill({ json: catalog }),
   );
   await page.route("**/api/resources?*", (route) => {
     const query = new URL(route.request().url()).searchParams;
-    const kind = query.get("kind");
-    if (kind !== "individual" && kind !== "party")
-      return route.fulfill({ status: 400, json: {} });
+    expect(query.get("kind")).toBe("individual");
     return route.fulfill({
       json: query.has("cursor")
         ? { items: [], nextCursor: null }
-        : { items: [resources[kind]], nextCursor: "v1.next" },
+        : { items: [individual], nextCursor: "v1.next" },
     });
   });
   const view = await openCollectionManager(page);
-  const kind = view.getByRole("combobox", { name: "種類", exact: true });
-  for (const selected of ["individual", "party"] as const) {
-    await kind.selectOption(selected);
-    await view.getByRole("button", { name: "一覧を取得" }).click();
-    await view.getByRole("button", { name: "次のページ" }).click();
-    await expect(view.getByRole("button", { name: "次のページ" })).toHaveCount(
-      0,
-    );
-    await expect(
-      view
-        .locator("output")
-        .filter({ hasText: "このページに保存済みデータはありません。" }),
-    ).toHaveCount(0);
-  }
+  await view.getByRole("button", { name: "一覧を取得" }).click();
+  await view.getByRole("button", { name: "次のページ" }).click();
+  await expect(view.getByRole("button", { name: "次のページ" })).toHaveCount(0);
+  await expect(
+    view
+      .locator("output")
+      .filter({ hasText: "このページに保存済みデータはありません。" }),
+  ).toHaveCount(0);
+});
+
+test("パーティ一覧は先頭空・空ページ・後続空・カーソル失効時の再取得空・端末保存空を区別して表示する", async ({
+  page,
+}) => {
+  const party = {
+    schemaVersion: 1,
+    revision: 0,
+    kind: "party",
+    id: "10000000-0000-4000-8000-000000000004",
+    name: "空ページ確認用パーティ",
+    dataVersion: catalog.dataVersion,
+    rulesetId: "synthetic",
+    engineVersion: "m02-v2",
+    slots: [null, null, null, null, null, null],
+  };
+  const item = { resourceId: party.id, revision: 0, payload: party };
+  let phase: "initial" | "empty-first" | "subsequent" | "restarted" = "initial";
+  let restartedInitialRequests = 0;
+  const requests: (string | null)[] = [];
+  await mockOwner(page, "m04-party-empty-pages");
+  await page.route("**/api/catalog**", (route) =>
+    route.fulfill({ json: catalog }),
+  );
+  await page.route("**/api/resources?*", (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    expect(query.get("kind")).toBe("party");
+    const cursor = query.get("cursor");
+    requests.push(cursor);
+    if (phase === "initial")
+      return route.fulfill({ json: { items: [], nextCursor: null } });
+    if (phase === "empty-first") {
+      if (cursor === null)
+        return route.fulfill({
+          json: { items: [], nextCursor: "v1.empty-page" },
+        });
+      if (cursor === "v1.empty-page")
+        return route.fulfill({ json: { items: [item], nextCursor: null } });
+    }
+    if (phase === "subsequent") {
+      if (cursor === null)
+        return route.fulfill({
+          json: { items: [item], nextCursor: "v1.empty" },
+        });
+      if (cursor === "v1.empty")
+        return route.fulfill({ json: { items: [], nextCursor: null } });
+    }
+    if (phase === "restarted") {
+      if (cursor === "v1.expired")
+        return route.fulfill({ status: 400, json: {} });
+      if (cursor === null) {
+        restartedInitialRequests++;
+        return route.fulfill({
+          json:
+            restartedInitialRequests === 1
+              ? { items: [item], nextCursor: "v1.expired" }
+              : { items: [], nextCursor: null },
+        });
+      }
+    }
+    return route.fulfill({ status: 400, json: {} });
+  });
+  const view = await openCollectionManager(page);
+  await view
+    .getByRole("combobox", { name: "種類", exact: true })
+    .selectOption("party");
+  const list = view.getByRole("button", { name: "一覧を取得" });
+  const output = view.locator("output");
+  const savedEmpty = output.filter({
+    hasText: "保存済みのパーティはありません。",
+  });
+  const pageEmpty = output.filter({
+    hasText: "このページにパーティはありません。",
+  });
+
+  await list.click();
+  await expect(savedEmpty).toHaveText("保存済みのパーティはありません。");
+  await expect(pageEmpty).toHaveCount(0);
+
+  phase = "empty-first";
+  await list.click();
+  await expect(pageEmpty).toHaveText("このページにパーティはありません。");
+  await expect(savedEmpty).toHaveCount(0);
+  await view.getByRole("button", { name: "次のページ" }).click();
+  await expect(view.getByText(party.name, { exact: true })).toBeVisible();
+
+  phase = "subsequent";
+  await list.click();
+  await expect(view.getByText(party.name, { exact: true })).toBeVisible();
+  await view.getByRole("button", { name: "次のページ" }).click();
+  await expect(pageEmpty).toHaveText("このページにパーティはありません。");
+  await expect(savedEmpty).toHaveCount(0);
+  await expect(view.getByRole("button", { name: "次のページ" })).toHaveCount(0);
+
+  phase = "restarted";
+  await list.click();
+  await expect(view.getByText(party.name, { exact: true })).toBeVisible();
+  await view.getByRole("button", { name: "次のページ" }).click();
+  await expect(savedEmpty).toHaveText("保存済みのパーティはありません。");
+  await expect(pageEmpty).toHaveCount(0);
+
+  await view
+    .getByRole("button", { name: "端末の保存内容を表示（オフライン可）" })
+    .click();
+  await expect(
+    output.filter({ hasText: "この端末に保存したパーティはありません。" }),
+  ).toHaveText("この端末に保存したパーティはありません。");
+  expect(requests).toEqual([
+    null,
+    null,
+    "v1.empty-page",
+    null,
+    "v1.empty",
+    null,
+    "v1.expired",
+    null,
+  ]);
 });

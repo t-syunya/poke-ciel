@@ -133,10 +133,15 @@ function collectionEmptyMessage(
   kind: CollectionResource["kind"],
   wholeList: boolean,
 ) {
-  if (kind !== "box") return "このページに保存済みデータはありません。";
-  return wholeList
-    ? "保存済みのボックスはありません。"
-    : "このページにボックスはありません。";
+  if (kind === "box")
+    return wholeList
+      ? "保存済みのボックスはありません。"
+      : "このページにボックスはありません。";
+  if (kind === "party")
+    return wholeList
+      ? "保存済みのパーティはありません。"
+      : "このページにパーティはありません。";
+  return "このページに保存済みデータはありません。";
 }
 
 type InputReviewCatalogCache = {
@@ -1469,7 +1474,9 @@ export function CollectionManager({
                   ? "この端末で保存した内容です。クラウドの最新状態は未確認です。"
                   : targetKind === "box"
                     ? "この端末に保存したボックスはありません。"
-                    : "この端末に保存したデータはありません。",
+                    : targetKind === "party"
+                      ? "この端末に保存したパーティはありません。"
+                      : "この端末に保存したデータはありません。",
               );
             })
           }
@@ -1691,7 +1698,7 @@ export function CollectionManager({
                 if (!active()) return;
                 setItems(page.items);
                 setCursor(page.nextCursor);
-                if (kind === "box" && !page.items.length)
+                if ((kind === "box" || kind === "party") && !page.items.length)
                   setMessage(
                     collectionEmptyMessage(
                       kind,
