@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { copyFile, mkdir } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import {
   activateBattle,
@@ -360,7 +362,7 @@ test("応答消失後も再読込した同じmutationを再送し、HP編集を�
   expect(cloud.own).toEqual(battle.own);
 });
 
-test("構築から準備し、日本語検索・未知選出・実Worker比較・端末一覧復元を操作する", async ({
+test("構築から準備し、幅別の選出・開始と日本語検索・実Worker比較・端末一覧復元を操作する", async ({
   page,
 }) => {
   const individual = individualSchema.parse({
@@ -572,6 +574,18 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
     const center = workspace.locator(".battle-center");
     const virtualCard = workspace.locator(".battle-virtual");
     const selection = workspace.locator(".selection-calculations");
+    const expectNoOverflow = async (...targets: Locator[]) => {
+      for (const target of targets) {
+        await expect
+          .poll(() =>
+            target.evaluate((node) => node.scrollWidth <= node.clientWidth + 1),
+          )
+          .toBe(true);
+      }
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+    };
     const boxes = async () => {
       const [own, known] = await Promise.all([
         workspace.locator(".battle-own").boundingBox(),
@@ -596,6 +610,15 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
     await expect(virtualCard).toBeHidden();
     const closed = await boxes();
     verifyPartyColumns(closed.own, closed.known);
+    await expectNoOverflow(
+      workspace.locator(".battle-columns"),
+      workspace.locator(".battle-own"),
+      workspace.locator(".battle-known"),
+    );
+    await page.screenshot({
+      path: test.info().outputPath(`task-113-${width}.png`),
+      fullPage: true,
+    });
 
     await selection.locator("summary").click();
     await expect(center).toBeVisible();
@@ -606,6 +629,14 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
     if (!centerBox || !virtualBox)
       throw new Error(`選出中の計算欄が見つかりません: ${width}px`);
     verifyPartyColumns(open.own, open.known);
+    await expectNoOverflow(
+      workspace.locator(".battle-columns"),
+      workspace.locator(".battle-own"),
+      workspace.locator(".battle-known"),
+      center,
+      virtualCard,
+      selection,
+    );
     noOverlap(open.own, centerBox);
     noOverlap(open.known, centerBox);
     noOverlap(open.own, virtualBox);
@@ -641,8 +672,51 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
     await expect(center).toBeHidden();
     await expect(virtualCard).toBeHidden();
   };
-  for (const width of [1440, 1050, 650, 390])
+  const widths = [1440, 1050, 650, 390] as const;
+  const start = workspace.getByRole("button", {
+    name: "対戦開始",
+    exact: true,
+  });
+  const undo = workspace.getByRole("button", {
+    name: "元に戻す",
+    exact: true,
+  });
+  for (const width of widths) {
     await verifySelectionLayout(width);
+    await ownSelection.selectOption("selected");
+    await ownOrder.selectOption("1");
+    await expect(preparation).toHaveAttribute("data-step", "selection");
+    await expect(start).toBeEnabled();
+    await start.click();
+    await expect(
+      workspace.getByRole("heading", { name: "対戦中", exact: true }),
+    ).toBeVisible();
+    await expect(editor).toHaveAttribute("data-phase", "active");
+    await expect(
+      opponent.getByRole("combobox", { name: "相手枠1", exact: true }).first(),
+    ).toHaveValue("beta");
+    await expect(ownSelection).toHaveValue("selected");
+    await expect(ownOrder).toHaveValue("1");
+    await expect(
+      workspace.getByText("先発: 試験甲 / 選出順: 1. 試験甲", {
+        exact: true,
+      }),
+    ).toBeVisible();
+    await undo.click();
+    await expect(
+      workspace.getByRole("heading", { name: "対戦中", exact: true }),
+    ).toHaveCount(0);
+    await expect(editor).toHaveAttribute("data-phase", "preparing");
+    await expect(phaseSummary).toHaveText(/^対戦状況: 選出中$/);
+    await expect(preparation).toHaveAttribute("data-step", "selection");
+    await expect(
+      opponent.getByRole("combobox", { name: "相手枠1", exact: true }).first(),
+    ).toHaveValue("beta");
+    await expect(ownSelection).toHaveValue("selected");
+    await expect(ownOrder).toHaveValue("1");
+    await ownSelection.selectOption("unknown");
+    await expect(ownSelection).toHaveValue("unknown");
+  }
   await page.setViewportSize({ width: 1440, height: 1000 });
   await ownSelection.selectOption("selected");
   await ownOrder.selectOption("1");
@@ -847,10 +921,6 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
   await expect(undoActualWeather).toHaveValue(undoActualWeatherBefore);
   await expect.poll(editorWrites).toBe(2);
   const writesBeforeStart = await editorWrites();
-  const start = workspace.getByRole("button", {
-    name: "対戦開始",
-    exact: true,
-  });
   await expect(start).toBeEnabled();
   await trackSaveNotifications();
   await start.focus();
@@ -877,9 +947,7 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
     workspace.getByRole("button", { name: "開く", exact: true }),
   ).toBeEnabled();
   expect(await editorWrites()).toBe(writesBeforeStart + 1);
-  await workspace
-    .getByRole("button", { name: "元に戻す", exact: true })
-    .click();
+  await undo.click();
   await expect(preparation).toHaveAttribute("data-step", "selection");
   await expect(
     workspace.getByRole("heading", { name: "対戦中", exact: true }),
@@ -1112,6 +1180,13 @@ test("構築から準備し、日本語検索・未知選出・実Worker比較�
   await expect(
     workspace.getByRole("button", { name: "対戦開始", exact: true }),
   ).toBeDisabled();
+  const screenshotDir = resolve("test-results/task-113-screenshots");
+  await mkdir(screenshotDir, { recursive: true });
+  for (const width of widths)
+    await copyFile(
+      test.info().outputPath(`task-113-${width}.png`),
+      join(screenshotDir, `task-113-${width}.png`),
+    );
 });
 
 test("対戦開始時のルール違反を拒否し、選出・入力・Undoを保持して再読込と保存済み対戦の復元を確認する", async ({
