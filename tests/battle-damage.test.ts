@@ -2578,13 +2578,13 @@ it("preserves immunity and rejects changed parameters for two-hit moves", () => 
   });
 });
 
-it("mixes ordinary variable hit counts after per-strike rounding", () => {
-  for (const [id, type, power, effectiveness] of [
-    ["bulletseed", "grass", 25, 1],
-    ["iciclespear", "ice", 25, 2],
-    ["rockblast", "rock", 25, 0.5],
-    ["armthrust", "fighting", 15, 2],
-  ] as const) {
+for (const [id, type, power, effectiveness] of [
+  ["bulletseed", "grass", 25, 1],
+  ["iciclespear", "ice", 25, 2],
+  ["rockblast", "rock", 25, 0.5],
+  ["armthrust", "fighting", 15, 2],
+] as const) {
+  it(`連続技 ${id} は各打撃の丸め後にヒット数別の確率を合成する`, () => {
     const data = structuredClone(master);
     data.moves.push({
       id,
@@ -2675,8 +2675,8 @@ it("mixes ordinary variable hit counts after per-strike rounding", () => {
       if (bulk.status === "partial")
         expect(bulk.oneHitKO.probability).toBeCloseTo(chance, 12);
     }
-  }
-});
+  });
+}
 
 it.each([
   "conditional",
