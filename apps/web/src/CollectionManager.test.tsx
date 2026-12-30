@@ -438,7 +438,7 @@ it("パーティの選択枠だけを独立した個体へ差し替え、端末�
   expect(source).toEqual(sourceBefore);
 });
 
-it("一覧表示は同種個体・同名ボックス・名称欠損を内部IDなしで区別する", () => {
+it("一覧表示は同種個体・同名ボックス・同名パーティ・名称欠損を内部IDなしで区別する", () => {
   const individual = collectionResourceSchema.parse({
     schemaVersion: 1,
     revision: 0,
@@ -512,6 +512,38 @@ it("一覧表示は同種個体・同名ボックス・名称欠損を内部ID�
   ]);
   for (const id of boxes.map(({ id }) => id))
     for (const label of boxLabels) expect(label).not.toContain(id);
+
+  const parties = ["同名構築", "同名構築"].map((name) =>
+    collectionResourceSchema.parse({
+      schemaVersion: 1,
+      revision: 0,
+      id: crypto.randomUUID(),
+      kind: "party",
+      name,
+      rulesetId: "synthetic",
+      dataVersion: "v1",
+      engineVersion: "m02-v2",
+      slots: [null, null, null, null, null, null],
+    }),
+  );
+  const unnamedParty: CollectionResource = {
+    schemaVersion: 1,
+    revision: 0,
+    id: crypto.randomUUID() as CollectionResource["id"],
+    kind: "party",
+    name: "   ",
+    rulesetId: "synthetic",
+    dataVersion: "v1",
+    engineVersion: "m02-v2",
+    slots: [null, null, null, null, null, null],
+  };
+  const allParties = [...parties, unnamedParty];
+  const partyLabels = collectionDisplayLabels(
+    allParties.map((payload) => ({ payload })),
+  );
+  expect(partyLabels).toEqual(["同名構築（1）", "同名構築（2）", "名称不明"]);
+  for (const id of allParties.map(({ id }) => id))
+    for (const label of partyLabels) expect(label).not.toContain(id);
 });
 
 it("同種個体は同じメモでも異なる日本語の構成品目で区別する", () => {
@@ -1999,8 +2031,8 @@ it("CollectionReview は合法性の表示だけを日本語化し、内部レ�
   try {
     const { CollectionReview } = await import("./CollectionReview");
     const session = {} as Parameters<typeof CollectionReview>[0]["session"];
-    const renderReview = (report: unknown) => {
-      hooks.values = [{ value: party }, report, "", false];
+    const renderReview = (report: unknown, error = "") => {
+      hooks.values = [{ value: party }, report, error, false];
       hooks.cursor = 0;
       return renderToStaticMarkup(
         CollectionReview({ session, value: party }) as ReactElement,
@@ -2017,6 +2049,11 @@ it("CollectionReview は合法性の表示だけを日本語化し、内部レ�
     expect(readyHtml).toContain("開始時コピー（対戦は作成していません）");
     expect(readyHtml).toContain(party.id);
     expect(ready).toEqual(readyOriginal);
+
+    const failureMessage =
+      "検査できません。版・ルール・参照個体・接続を確認してください。開始時コピーは作成していません。";
+    const failureHtml = renderReview(null, failureMessage);
+    expect(failureHtml).toContain(failureMessage);
 
     const cases = [
       [
