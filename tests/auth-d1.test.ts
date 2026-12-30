@@ -6,6 +6,7 @@ import { Miniflare } from "miniflare";
 import { expect, it } from "vitest";
 import { createApi } from "../apps/api/src/app.mjs";
 import { createAuth } from "../apps/api/src/auth.mjs";
+import { reconcileBattleRetirement } from "../packages/database/src/battle-retirement.mjs";
 import { Resources } from "../packages/database/src/resources.mjs";
 import { TemporaryBattles } from "../packages/database/src/temporary.mjs";
 import { syncTemporary } from "../packages/database/src/temporary-sync.mjs";
@@ -19,10 +20,20 @@ import {
 } from "../packages/domain/src/battle";
 import {
   individualSchema,
+  inferenceResultSchema,
+  observationSchema,
   partySchema,
   showdownIdSchema,
 } from "../packages/domain/src/index";
 import { exportHistoryJson } from "../packages/history/src/export-json";
+import {
+  DurableMetaStorage,
+  type MetaBucket,
+  type MetaDatabase,
+  metaDigest,
+} from "../packages/meta/src/durable";
+import { DurableBattleMeta } from "../packages/meta/src/durable-battle";
+import { normalizeSynthetic } from "../packages/meta/src/index";
 import {
   sweepTemporary,
   TEMPORARY_MS,
@@ -1204,6 +1215,437 @@ it.each([
       }),
     ).rejects.toThrow();
     expect((await resources.read("owner", payload.id)).revision).toBe(1);
+  } finally {
+    await mf.dispose();
+  }
+}, 30000);
+
+it("D1 and R2 erase observation and environment references at the exact seven-day finish boundary", async () => {
+  await requireLoopback();
+  const mf = new Miniflare({
+    modules: true,
+    script: "export default { fetch() { return new Response('local only') } }",
+    compatibilityDate: "2026-07-30",
+    d1Databases: ["TEMPORARY_DB", "META_DB"],
+    r2Buckets: ["DATA"],
+    persist: false,
+  });
+  try {
+    const temporaryDb = await mf.getD1Database("TEMPORARY_DB");
+    const metaDb = await mf.getD1Database("META_DB");
+    const bucket = (await mf.getR2Bucket("DATA")) as unknown as MetaBucket;
+    const first = (
+      db: typeof temporaryDb,
+      query: string,
+      ...values: (string | number | null)[]
+    ) =>
+      db
+        .prepare(query)
+        .bind(...values)
+        .first();
+    const migrate = async (
+      db: Awaited<ReturnType<Miniflare["getD1Database"]>>,
+      directory: string,
+      names: readonly string[],
+    ) => {
+      for (const name of names) {
+        const ddl = readFileSync(
+          new URL(`${directory}/${name}`, import.meta.url),
+          "utf8",
+        ).replace(/^\s*--[^\n]*/gm, "");
+        const [statements, ...triggers] = ddl.split("CREATE TRIGGER");
+        if (statements === undefined)
+          throw new Error("invalid migration split");
+        for (const statement of statements.split(";"))
+          if (statement.trim()) await db.prepare(statement).run();
+        for (const trigger of triggers)
+          await db.prepare(`CREATE TRIGGER${trigger}`).run();
+      }
+    };
+    await migrate(temporaryDb, "../packages/database/temporary-migrations", [
+      "0000_temporary.sql",
+      "0001_mutations.sql",
+      "0002_inference_capacity.sql",
+    ]);
+    await migrate(metaDb, "../packages/meta/migrations", [
+      "0000_meta.sql",
+      "0001_meta_write_attempts.sql",
+      "0002_meta_publication_reservations.sql",
+      "0003_meta_retry_at.sql",
+    ]);
+
+    let now = 0;
+    const battles = new TemporaryBattles(temporaryDb, () => now);
+    const store = new DurableMetaStorage(
+      metaDb as unknown as MetaDatabase,
+      bucket,
+      "fixture",
+      () => now,
+    );
+    const refs = new DurableBattleMeta(metaDb, store, battles);
+    const build = JSON.parse(
+      readFileSync(
+        new URL("./fixtures/domain/build-v1.json", import.meta.url),
+        "utf8",
+      ),
+    );
+    build.speciesId = "example";
+    const versions = {
+      rulesetId: "fixture",
+      dataVersion: "fixture",
+      engineVersion: "fixture",
+    };
+    const state = {
+      currentHp: null,
+      ranks: {
+        atk: 0,
+        def: 0,
+        spa: 0,
+        spd: 0,
+        spe: 0,
+        accuracy: 0,
+        evasion: 0,
+      },
+      status: "healthy",
+      abilityId: null,
+      itemId: null,
+    };
+    const screens = { reflect: false, lightScreen: false, auroraVeil: false };
+    const expiredId = crypto.randomUUID();
+    const observation = observationSchema.parse({
+      schemaVersion: 1,
+      revision: 0,
+      id: crypto.randomUUID(),
+      battleId: expiredId,
+      targetPokemonId: build.id,
+      eventId: crypto.randomUUID(),
+      type: "damage",
+      payload: {
+        before: { kind: "exact", value: 100, full: true, fainted: false },
+        after: { kind: "exact", value: 50, full: false, fainted: false },
+      },
+      context: {
+        versions,
+        attacker: { ...build, id: crypto.randomUUID() },
+        defender: build,
+        attackerState: state,
+        defenderState: state,
+        moveId: "tackle",
+        weather: null,
+        terrain: null,
+        attackerScreens: screens,
+        defenderScreens: screens,
+        critical: false,
+      },
+      reliability: "unverified",
+      enabled: true,
+      expiresAt: new Date(14 * 86_400_000).toISOString(),
+    });
+    const inference = inferenceResultSchema.parse({
+      schemaVersion: 1,
+      revision: 0,
+      targetPokemonId: build.id,
+      candidates: [],
+      weightMeaning: "approximate",
+      contradictions: [],
+      observationIds: [observation.id],
+      observationHash: "synthetic",
+      search: { explored: 0, unexplored: 0, cutoffReason: null },
+      versions: {
+        ...versions,
+        inferenceVersion: "m07-v1",
+        metaVersion: null,
+      },
+      calculatedAt: new Date(0).toISOString(),
+      expiresAt: observation.expiresAt,
+    });
+    const revealedInfo = {
+      schemaVersion: 1 as const,
+      revision: 0,
+      pokemonId: build.id,
+      moves: [],
+      abilityId: null,
+      itemId: { kind: "unknown" as const },
+    };
+    const observationWithInference = observationSchema.parse({
+      ...observation,
+      savedInference: {
+        source: JSON.stringify(observation),
+        revealedInfo,
+        result: inference,
+      },
+    });
+    await battles.writeEnvelope("owner", expiredId, observationWithInference);
+    expect(
+      (await battles.readEnvelope("owner", expiredId))?.payload,
+    ).toHaveProperty("savedInference");
+
+    const inferenceId = crypto.randomUUID();
+    await battles.writeEnvelope("owner", inferenceId, inference);
+    const retiredId = crypto.randomUUID();
+    const retiredObservation = observationSchema.parse({
+      ...observation,
+      id: crypto.randomUUID(),
+      battleId: retiredId,
+    });
+    const retiredWithInference = observationSchema.parse({
+      ...retiredObservation,
+      savedInference: {
+        source: JSON.stringify(retiredObservation),
+        revealedInfo,
+        result: {
+          ...inference,
+          observationIds: [retiredObservation.id],
+        },
+      },
+    });
+    await battles.writeEnvelope("owner", retiredId, retiredWithInference);
+
+    const liveId = crypto.randomUUID();
+    const livePayload = {
+      schemaVersion: 1,
+      revision: 0,
+      pokemonId: crypto.randomUUID(),
+      moves: [],
+      abilityId: null,
+      itemId: null,
+    };
+    await syncTemporary(
+      temporaryDb,
+      "owner",
+      liveId,
+      {
+        schemaVersion: 1,
+        mutationId: crypto.randomUUID(),
+        baseRevision: 0,
+        operation: "create",
+        payload: livePayload,
+      },
+      () => now,
+    );
+
+    const createEnvironment = async (species: string) => {
+      const bytes = JSON.stringify([
+        normalizeSynthetic(
+          {
+            showdownId: species,
+            format: "Singles",
+            season: "Current",
+            date: null,
+            rows: [],
+          },
+          species,
+          {
+            species: { [species]: species },
+            move: {},
+            held_item: {},
+            ability: {},
+            stat_alignment: {},
+            teammate: {},
+          },
+          0,
+        ),
+      ]);
+      const version = await metaDigest(bytes);
+      await store.create(version, bytes);
+      return version;
+    };
+    const expiredSnapshot = await createEnvironment("example");
+    const liveSnapshot = await createEnvironment("other");
+    await metaDb
+      .prepare(
+        "INSERT INTO meta_heads(dataset,generation,current_hash,previous_hash,attempted_at,succeeded_at,retry_at) VALUES ('fixture',1,?,?,0,0,NULL)",
+      )
+      .bind(liveSnapshot, null)
+      .run();
+    expect(
+      await refs.retain("owner", expiredId, 0, expiredSnapshot, "example"),
+    ).not.toBeNull();
+    expect(
+      await refs.retain("owner", liveId, 0, liveSnapshot, "other"),
+    ).not.toBeNull();
+
+    const finishedAt = 1000;
+    const sevenDays = 7 * 86_400_000;
+    const finishedExpiresAt = finishedAt + sevenDays;
+    now = finishedAt;
+    const finishRecord = {
+      prepare: () => ({
+        bind: () => ({ first: async () => ({ finished_at: finishedAt }) }),
+      }),
+    };
+    await expect(
+      reconcileBattleRetirement(
+        finishRecord,
+        {
+          prepare() {
+            throw new Error("temporary database unavailable");
+          },
+        },
+        "owner",
+        retiredId,
+      ),
+    ).rejects.toThrow("temporary database unavailable");
+    expect(
+      (await battles.readEnvelope("owner", retiredId))?.payload,
+    ).toHaveProperty("savedInference");
+    expect(
+      await reconcileBattleRetirement(
+        finishRecord,
+        temporaryDb,
+        "owner",
+        retiredId,
+      ),
+    ).toBe(true);
+    await syncTemporary(
+      temporaryDb,
+      "owner",
+      expiredId,
+      {
+        schemaVersion: 1,
+        mutationId: crypto.randomUUID(),
+        baseRevision: 0,
+        operation: "finish",
+      },
+      () => now,
+    );
+    await syncTemporary(
+      temporaryDb,
+      "owner",
+      inferenceId,
+      {
+        schemaVersion: 1,
+        mutationId: crypto.randomUUID(),
+        baseRevision: 0,
+        operation: "finish",
+      },
+      () => now,
+    );
+    const finished = await battles.readEnvelope("owner", expiredId);
+    expect(finished?.payload).not.toHaveProperty("savedInference");
+    expect(finished?.payload).toMatchObject({
+      expiresAt: new Date(finishedExpiresAt).toISOString(),
+    });
+    const retired = await battles.readEnvelope("owner", retiredId);
+    expect(retired?.payload).not.toHaveProperty("savedInference");
+    expect(retired?.payload).toMatchObject({
+      expiresAt: new Date(finishedExpiresAt).toISOString(),
+    });
+    expect(
+      (await battles.readEnvelope("owner", inferenceId))?.payload,
+    ).toMatchObject({
+      expiresAt: new Date(finishedExpiresAt).toISOString(),
+    });
+    expect(
+      await refs.reconcile("owner", expiredId, 1, 0, {
+        lastManualEditAt: 0,
+        finishedAt: null,
+      }),
+    ).toBe(true);
+
+    const objectFor = async (battleId: string) => {
+      const ref = await metaDb
+        .prepare(
+          "SELECT object_hash FROM battle_meta_refs WHERE battle_id=? AND species_id=?",
+        )
+        .bind(battleId, battleId === expiredId ? "example" : "other")
+        .first<{ object_hash: string }>();
+      if (!ref) throw new Error("missing battle meta reference");
+      const object = await metaDb
+        .prepare("SELECT object_key FROM meta_objects WHERE hash=?")
+        .bind(ref.object_hash)
+        .first<{ object_key: string }>();
+      if (!object) throw new Error("missing meta object");
+      return { hash: ref.object_hash, key: object.object_key };
+    };
+    const expiredObject = await objectFor(expiredId);
+    const liveObject = await objectFor(liveId);
+
+    now = finishedExpiresAt - 1;
+    expect(await sweepTemporary(battles, now)).toEqual({ expired: 0 });
+    await store.cleanup(now);
+    const beforeExpiry = await battles.readEnvelope("owner", expiredId);
+    expect(beforeExpiry?.payload).toMatchObject({
+      battleId: expiredId,
+      type: "damage",
+    });
+    expect(beforeExpiry?.payload).not.toHaveProperty("savedInference");
+    expect(
+      (await battles.readEnvelope("owner", retiredId))?.payload,
+    ).toMatchObject({ battleId: retiredId, type: "damage" });
+    expect(
+      (await battles.readEnvelope("owner", inferenceId))?.payload,
+    ).toMatchObject({
+      targetPokemonId: build.id,
+      weightMeaning: "approximate",
+    });
+    expect(await refs.restore("owner", expiredId, 1, "example")).not.toBeNull();
+    expect(await bucket.get(expiredObject.key)).not.toBeNull();
+
+    now = finishedExpiresAt;
+    expect(await battles.readEnvelope("owner", expiredId)).toBeNull();
+    expect(await battles.readEnvelope("owner", retiredId)).toBeNull();
+    expect(await battles.readEnvelope("owner", inferenceId)).toBeNull();
+    expect(await refs.restore("owner", expiredId, 1, "example")).toBeNull();
+    expect(
+      await first(
+        temporaryDb,
+        "SELECT payload,deleted_at FROM temporary_battles WHERE id=?",
+        expiredId,
+      ),
+    ).toMatchObject({ deleted_at: null });
+    expect(
+      await first(
+        temporaryDb,
+        "SELECT COUNT(*) AS count FROM temporary_mutations WHERE battle_id=?",
+        expiredId,
+      ),
+    ).toEqual({ count: 1 });
+    expect(await bucket.get(expiredObject.key)).not.toBeNull();
+
+    await store.cleanup(now);
+    expect(await sweepTemporary(battles, now)).toEqual({ expired: 3 });
+    expect(
+      await first(
+        temporaryDb,
+        "SELECT payload,deleted_at FROM temporary_battles WHERE id=?",
+        expiredId,
+      ),
+    ).toEqual({ payload: null, deleted_at: finishedExpiresAt });
+    expect(
+      await first(
+        temporaryDb,
+        "SELECT COUNT(*) AS count FROM temporary_mutations WHERE battle_id=?",
+        expiredId,
+      ),
+    ).toEqual({ count: 0 });
+    for (const id of [retiredId, inferenceId])
+      expect(
+        await first(
+          temporaryDb,
+          "SELECT payload,deleted_at FROM temporary_battles WHERE id=?",
+          id,
+        ),
+      ).toEqual({ payload: null, deleted_at: finishedExpiresAt });
+    expect(
+      await first(
+        metaDb,
+        "SELECT COUNT(*) AS count FROM battle_meta_refs WHERE battle_id=?",
+        expiredId,
+      ),
+    ).toEqual({ count: 0 });
+    expect(
+      await first(
+        metaDb,
+        "SELECT COUNT(*) AS count FROM meta_objects WHERE hash=?",
+        expiredObject.hash,
+      ),
+    ).toEqual({ count: 0 });
+    expect(await bucket.get(expiredObject.key)).toBeNull();
+
+    expect(await battles.readEnvelope("owner", liveId)).not.toBeNull();
+    expect(await bucket.get(liveObject.key)).not.toBeNull();
+    expect(await refs.restore("owner", liveId, 0, "other")).not.toBeNull();
   } finally {
     await mf.dispose();
   }
