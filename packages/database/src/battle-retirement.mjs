@@ -30,8 +30,8 @@ export async function reconcileBattleRetirement(db, temporary, owner, id) {
       `UPDATE temporary_battles SET revision=revision+1,
       finished_at=MIN(COALESCE(finished_at,last_accepted_edit_at+?),last_accepted_edit_at+?,?),
       last_accepted_edit_at=MIN(last_accepted_edit_at,?),
-      payload=CASE WHEN julianday(json_extract(payload,'$.expiresAt'))>julianday(?)
-        THEN json_set(payload,'$.expiresAt',?) ELSE payload END
+      payload=json_remove(CASE WHEN julianday(json_extract(payload,'$.expiresAt'))>julianday(?)
+        THEN json_set(payload,'$.expiresAt',?) ELSE payload END,'$.savedInference')
       WHERE owner_id=? AND id=? AND deleted_at IS NULL
       AND (finished_at IS NULL OR finished_at>?) RETURNING id`,
     )

@@ -2060,10 +2060,16 @@ test("accepted battle finish survives failed propagation and clamps concurrent e
   try {
     const id = "00000000-0000-4000-8000-000000000001";
     temporary.insert(id, null);
+    const originalPayload = {
+      expiresAt: new Date(14 * 86_400_000).toISOString(),
+      savedInference: { source: "synthetic" },
+    };
     // Simulate an edit accepted while the two databases were being updated.
     temporary.sql
-      .prepare("UPDATE temporary_battles SET last_accepted_edit_at=3000")
-      .run();
+      .prepare(
+        "UPDATE temporary_battles SET last_accepted_edit_at=3000,payload=?",
+      )
+      .run(JSON.stringify(originalPayload));
     permanent.sql
       .prepare(
         "INSERT INTO resource_mutations(owner_id,resource_id,request,created_at) VALUES (?,?,?,?)",
@@ -2087,11 +2093,24 @@ test("accepted battle finish survives failed propagation and clamps concurrent e
       ),
       /offline/,
     );
+    assert.deepEqual(
+      JSON.parse(
+        temporary.sql.prepare("SELECT payload FROM temporary_battles").get()
+          .payload,
+      ),
+      originalPayload,
+    );
     await reconcileBattleRetirements(permanent.db, temporary.db);
     const row = temporary.sql.prepare("SELECT * FROM temporary_battles").get();
     assert.equal(row.finished_at, 2000);
     assert.equal(row.revision, 1);
     assert.equal(row.last_accepted_edit_at, 2000);
+    const retiredPayload = JSON.parse(row.payload);
+    assert.equal(
+      retiredPayload.expiresAt,
+      new Date(2000 + TEMPORARY_MS).toISOString(),
+    );
+    assert.equal("savedInference" in retiredPayload, false);
     await reconcileBattleRetirement(permanent.db, temporary.db, "owner", id);
     await reconcileBattleRetirements(permanent.db, temporary.db);
     assert.deepEqual(

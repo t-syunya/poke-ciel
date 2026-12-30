@@ -97,3 +97,46 @@ M06-04/05を完了扱いにしない。
 日次取得の再試行期限を保持するため、独立した合成DBには
 `0003_meta_retry_at.sql` も適用する。429/503のRetry-Afterが待機予算を
 超えた場合はheadのretry_atへ保存し、24時間経過後も指定期限までは取得しない。
+
+## D1・R2の7日削除と再試行（2026-12-30、最新）
+
+D1の一時保存は独立した `TEMPORARY_DB` の `temporary_battles` に置く。
+終了時は `finishTemporarySet` が終了時刻を記録し、payload内の `expiresAt` を終了+7日を
+上限として短縮する。既存の期限が終了+7日より早ければ延長しない。保存済み推定
+（`savedInference`）はpayloadから直ちに除く。長期対戦の終了記録から
+`reconcileBattleRetirement` を適用する経路も同じく `savedInference` を除き、既存の
+payload期限を終了+7日以下に短縮する。観測は同じpayloadに残り、`temporaryLifetime` の
+終了+7日ちょうどから読取不可かつ清掃対象となり、編集・終了・復元も拒否する。
+独立した `inferenceResultSchema` のpayloadは終了時に推定として除去せず、payload内の
+`expiresAt`（終了+7日を上限とし、既存が早ければその期限）まで生存して、期限到達時に
+読取不可かつ清掃対象となる。
+`TemporaryBattles.expire` は所有者・revision・元日時をCASしてpayloadをNULLにし、
+payloadを持たない墓標を残す。冪等記録は墓標更新のtriggerで同じtransaction内に消す。
+清掃対象の列挙・SQL実行の例外や不正な応答は清掃失敗として例外にし、未清掃の行を
+次回の清掃で再試行する。列挙後の並行編集などでCASの条件が一致しない場合は `false` を
+返し、`sweepTemporary` が未削除として集計する正常な競合回避として扱う。
+
+終了後の参照更新が成功した場合、R2側の環境参照はSQLの `battle_meta_refs.expires_at` を
+終了+7日として無効にする。終了APIの参照更新は失敗しても終了処理を巻き戻さず、定期修復も
+対戦権威を参照できない間は更新できないため、終了+7日のSQL期限は参照更新成功時の値である。
+更新に失敗した場合は終了前の長い期限が残り得るが、権威照合付きの読取はその間も参照を
+拒否し、定期修復または退役照合で終了+7日へ更新する。
+`DurableMetaStorage.cleanup` は期限切れ参照を削除し、参照もheadも持たない
+`meta_objects` を `deleting` にしてからR2 objectを削除し、最後にSQL在庫を削除する。
+R2削除やSQL削除に失敗した行は `deleting` のまま `cleanup` が例外を返し、
+再公開・再作成を禁じて次回の清掃で再試行する。オブジェクト削除に失敗した対象以外の清掃は続ける。
+対戦権威が障害中でも期限切れ参照は削除するが、R2削除失敗を成功扱いしない。
+
+`scripts/storage/retention.test.mjs` と `tests/meta-durable.test.ts` は注入した
+storage/portの失敗による例外・再試行・削除順を確認する。`scripts/database/temporary.test.mjs`
+はD1向けadapterの期限policyとCASを、`tests/auth-d1.test.ts` は隔離Miniflare D1の
+期限ちょうどと墓標を確認する。追加した隔離Miniflare試験
+「D1 and R2 erase observation and environment references at the exact seven-day finish boundary」
+は、独立D1/R2で直接終了と長期対戦の失敗後再試行による推定除去、7日直前の観測・独立推定・
+環境参照の生存、7日到達時の読取拒否と清掃後のD1/R2削除、生存レコードの保持を確認する。
+7日直前の生存確認は、元の期限が終了+7日より遅い合成データに対する結果である。終了反映の
+失敗後に修復する経路と削除済み参照の復活拒否は、`tests/meta-durable.test.ts` の
+「repairs durable finish propagation including recovery after expiry」を含む既存試験で
+確認する。socketを開けない検証環境では追加試験を実行できず、socket許可環境の
+`node --run test:d1` に委ねる。本番D1/R2の実媒体保持・物理消去は未確認で、実環境には
+接続していない。
