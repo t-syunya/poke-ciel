@@ -2065,36 +2065,38 @@ test("計算対象を切り替えると中央列の場と双方の技が追従�
     path: test.info().outputPath("task-73-target-after.png"),
   });
 
-  await page.setViewportSize({ width: 390, height: 844 });
   const center = workspace.locator(".battle-center");
-  const centerBox = await center.boundingBox();
-  if (!centerBox) throw new Error("Missing center column at 390px");
-  expect(centerBox.x).toBeGreaterThanOrEqual(0);
-  expect(centerBox.x + centerBox.width).toBeLessThanOrEqual(390);
-  expect(
-    await page.evaluate(() => document.documentElement.scrollWidth),
-  ).toBeLessThanOrEqual(390);
-  await expect
-    .poll(() =>
-      center.evaluate((element) => ({
-        columnFits: element.scrollWidth <= element.clientWidth + 1,
-        contentFits: Array.from(
-          element.querySelectorAll(
-            ".battle-field, .battle-side, .battle-comparisons > section, table",
-          ),
-        ).every((child) => child.scrollWidth <= child.clientWidth + 1),
-      })),
-    )
-    .toEqual({ columnFits: true, contentFits: true });
-  await expect(ownTarget).toBeVisible();
-  await expect(opponentTarget).toBeVisible();
-  await expect(ownField).toContainText(longTargetNames.ownB);
-  await expect(ownField).toContainText(`実際の場: ${longTargetNames.ownA}`);
-  await expect(opponentField).toContainText(longTargetNames.oppB);
-  await expect(opponentField).toContainText(
-    `実際の場: ${longTargetNames.oppA}`,
-  );
-  await expectRows("試験技二", "試験技一");
+  for (const width of [1440, 1050, 650, 390]) {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
+    const centerBox = await center.boundingBox();
+    if (!centerBox) throw new Error(`Missing center column at ${width}px`);
+    expect(centerBox.x).toBeGreaterThanOrEqual(0);
+    expect(centerBox.x + centerBox.width).toBeLessThanOrEqual(width);
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(width);
+    await expect
+      .poll(() =>
+        center.evaluate((element) => ({
+          columnFits: element.scrollWidth <= element.clientWidth + 1,
+          contentFits: Array.from(
+            element.querySelectorAll(
+              ".battle-field, .battle-side, .battle-comparisons > section, table",
+            ),
+          ).every((child) => child.scrollWidth <= child.clientWidth + 1),
+        })),
+      )
+      .toEqual({ columnFits: true, contentFits: true });
+    await expect(ownTarget).toBeVisible();
+    await expect(opponentTarget).toBeVisible();
+    await expect(ownField).toContainText(longTargetNames.ownB);
+    await expect(ownField).toContainText(`実際の場: ${longTargetNames.ownA}`);
+    await expect(opponentField).toContainText(longTargetNames.oppB);
+    await expect(opponentField).toContainText(
+      `実際の場: ${longTargetNames.oppA}`,
+    );
+    await expectRows("試験技二", "試験技一");
+  }
 
   const ownSendOut = workspace.getByRole("button", {
     name: `${longTargetNames.ownB}を場に出す`,
@@ -2459,16 +2461,53 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
       return box ? Math.abs(box.width - beforeResize.own.width) : Infinity;
     })
     .toBeLessThanOrEqual(1);
-  await verifyNavigation();
+  const states = workspace.locator(".battle-center");
+  const virtualStates = workspace.locator(".battle-virtual");
+  const retainedHp = states.getByLabel("最大HP", { exact: true });
+  for (const width of [1440, 1050, 650, 390]) {
+    await page.setViewportSize({
+      width,
+      height: width === 390 ? 844 : 1000,
+    });
+    for (const hpFrame of [
+      frame,
+      field.locator(".battle-side-own .pokemon-frame"),
+    ]) {
+      await expect(hpFrame.locator(".battle-hp")).toHaveText("HP: 不明");
+      await expect(hpFrame).toContainText("HPゲージ未確認");
+    }
+    await verifyColumnsFit(width, await measureColumns());
+  }
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await retainedHp.fill("123");
+  await expect(retainedHp).toBeFocused();
+  await expect(retainedHp).toHaveValue("123");
+  const createVirtual = workspace.getByRole("button", {
+    name: "実際から仮想を作成",
+    exact: true,
+  });
+  const finishBattle = workspace.getByRole("button", {
+    name: "結果を保存して終了",
+    exact: true,
+  });
+  const verifyWidth = async (width: number) => {
+    await expect(retainedHp).toBeFocused();
+    await expect(retainedHp).toHaveValue("123");
+    await createVirtual.click({ trial: true });
+    await finishBattle.click({ trial: true });
+    await verifyNavigation();
+    await retainedHp.focus();
+    await expect(retainedHp).toBeFocused();
+    await page.screenshot({
+      path: test.info().outputPath(`task-114-${width}.png`),
+      fullPage: true,
+    });
+  };
+  await verifyWidth(1440);
   await page.screenshot({
     path: test.info().outputPath("task-63-1440.png"),
     fullPage: true,
   });
-  const states = workspace.locator(".battle-center");
-  const virtualStates = workspace.locator(".battle-virtual");
-  const retainedHp = states.getByLabel("最大HP", { exact: true });
-  await retainedHp.fill("123");
-  await expect(retainedHp).toBeFocused();
 
   await page.setViewportSize({ width: 1051, height: 1000 });
   const aboveMedium = await measureColumns();
@@ -2481,23 +2520,18 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
   await page.setViewportSize({ width: 1050, height: 1000 });
   const medium = await measureColumns();
   verifyTwoColumns(medium);
-  await verifyNavigationOrder();
   await verifyColumnsFit(1050, medium);
-  await expect(retainedHp).toBeFocused();
-  await expect(retainedHp).toHaveValue("123");
+  await verifyWidth(1050);
 
   await page.setViewportSize({ width: 650, height: 1000 });
   const compact = await measureColumns();
   verifySingleColumn(compact);
-  await verifyNavigationOrder();
   await verifyColumnsFit(650, compact);
-  await expect(retainedHp).toBeFocused();
-  await expect(retainedHp).toHaveValue("123");
+  await verifyWidth(650);
 
   await page.setViewportSize({ width: 390, height: 844 });
   const narrow = await measureColumns();
   verifySingleColumn(narrow);
-  await verifyNavigationOrder();
   await verifyColumnsFit(390, narrow);
   await expect(retainedHp).toBeFocused();
   await expect(retainedHp).toHaveValue("123");
@@ -2514,11 +2548,11 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
     "仮想条件",
   );
   await verifyColumnsFit(390, await measureColumns());
-  await verifyNavigation();
   await page.screenshot({
     path: test.info().outputPath("task-63-390.png"),
     fullPage: true,
   });
+  await verifyWidth(390);
   await states.getByLabel("最大HP", { exact: true }).fill("100");
   await states.getByLabel("最大HP", { exact: true }).blur();
   await expect(workspace).toContainText("端末に保存しました");
@@ -2594,6 +2628,24 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
   await expect(virtualStates.getByLabel("正確HP", { exact: true })).toHaveValue(
     "0",
   );
+  for (const width of [1440, 1050, 650, 390]) {
+    await page.setViewportSize({
+      width,
+      height: width === 390 ? 844 : 1000,
+    });
+    await expect(virtualHp).toHaveValue("0");
+    await expect(frame.locator(".battle-hp")).toHaveText("HP: 75 / 100");
+    await expect(
+      field.locator(".battle-side-own .pokemon-frame .battle-hp"),
+    ).toHaveText("HP: 75 / 100");
+    expect(
+      await virtualStates.evaluate(
+        (element) => element.scrollWidth <= element.clientWidth + 1,
+      ),
+    ).toBe(true);
+    await verifyColumnsFit(width, await measureColumns());
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
   await workspace
     .getByRole("button", { name: "元に戻す", exact: true })
     .click();
@@ -2634,6 +2686,13 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
     workspace.getByRole("button", { name: "元に戻す", exact: true }),
   ).toHaveCount(0);
   await expect(workspace).toContainText("終了: 勝ち");
+  const screenshotDir = resolve("test-results/task-114-screenshots");
+  await mkdir(screenshotDir, { recursive: true });
+  for (const width of [1440, 1050, 650, 390])
+    await copyFile(
+      test.info().outputPath(`task-114-${width}.png`),
+      join(screenshotDir, `task-114-${width}.png`),
+    );
 });
 
 test("保存対戦の旧版取得失敗で最新版を要求せず、入力を保持して同じ版を再試行する", async ({
