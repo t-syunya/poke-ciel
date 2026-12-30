@@ -115,7 +115,8 @@ Git で取り込み済みと照合した。これで PCIEL-52〜55 の全子 PR 
 - Chromium実行: 関連試験を実行すると、プレビューサーバーが
   `listen EPERM: operation not permitted 127.0.0.1` で起動できず、試験本体は未実行だった。
   PR CI の `make check-browser` に委託し、実ブラウザでの操作と画面確認は未確認とする。
-  D1 の統合試験は隔離したデータベースを使うため、PR CI の D1 integration（`node --run test:d1`）に委ねる。ローカルでは未実行。
+  D1 の統合試験は Miniflare が `127.0.0.1` への TCP 待受けを必要とし、Chromium 試験で確認した
+  同環境の待受け制限により、PR CI の D1 integration（`node --run test:d1`）に委ねる。ローカルでは未実行。
 - PCIEL-37 の PR #120（`0fb196ac`）で記録された版表示の不一致は、PCIEL-202 の
   PR #121（`9684ca38`）で解消した。取り込み後の `MetaContent` では版識別子は閉じた詳細欄にある。
   `tests/e2e/meta-statistics.spec.ts` で旧版・正常時の開閉と版更新時の折り畳みを検証し、
