@@ -190,39 +190,52 @@ function detailDialog(view: Locator) {
   });
 }
 
-async function localIndividualStates(page: Page, owner: string) {
-  return page.evaluate(async (owner) => {
-    const name = `poke-ciel-v1:${owner}`;
-    if (
-      !(await indexedDB.databases()).some((database) => database.name === name)
-    )
-      return [];
-    const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const request = indexedDB.open(name);
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
-    });
-    try {
-      return await new Promise<
-        Array<{
-          resourceId: string;
-          status: string;
-          payload: { id: string; kind: string; memo?: string };
-        }>
-      >((resolve, reject) => {
-        const transaction = db.transaction("state", "readonly");
-        const request = transaction.objectStore("state").getAll();
-        transaction.oncomplete = () =>
-          resolve(
-            request.result.filter((row) => row?.payload?.kind === "individual"),
-          );
-        transaction.onerror = transaction.onabort = () =>
-          reject(transaction.error);
+async function localCollectionStates(
+  page: Page,
+  owner: string,
+  kind: "individual" | "box",
+) {
+  return page.evaluate(
+    async ({ owner, kind }) => {
+      const name = `poke-ciel-v1:${owner}`;
+      if (
+        !(await indexedDB.databases()).some(
+          (database) => database.name === name,
+        )
+      )
+        return [];
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const request = indexedDB.open(name);
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
       });
-    } finally {
-      db.close();
-    }
-  }, owner);
+      try {
+        return await new Promise<
+          Array<{
+            resourceId: string;
+            status: string;
+            payload: { id: string; kind: string; memo?: string; name?: string };
+          }>
+        >((resolve, reject) => {
+          const transaction = db.transaction("state", "readonly");
+          const request = transaction.objectStore("state").getAll();
+          transaction.oncomplete = () =>
+            resolve(
+              request.result.filter((row) => row?.payload?.kind === kind),
+            );
+          transaction.onerror = transaction.onabort = () =>
+            reject(transaction.error);
+        });
+      } finally {
+        db.close();
+      }
+    },
+    { owner, kind },
+  );
+}
+
+function localIndividualStates(page: Page, owner: string) {
+  return localCollectionStates(page, owner, "individual");
 }
 
 function enabledField(scope: UiScope, label: string) {
@@ -385,6 +398,7 @@ test("新規ボックスを作成しゴミ箱状態を再読込後も保持し�
   let saved: Record<string, unknown> | null = null;
   let revision = 0;
   let deleted = false;
+  let createRequests = 0;
   let connected = true;
   const lease = "10000000-0000-4000-8000-000000000002";
   await page.route("**/api/me", (route) =>
@@ -408,6 +422,7 @@ test("新規ボックスを作成しゴミ箱状態を再読込後も保持し�
     }),
   );
   await page.route("**/api/resources", (route) => {
+    createRequests++;
     saved = route.request().postDataJSON();
     return route.fulfill({
       status: 201,
@@ -440,9 +455,40 @@ test("新規ボックスを作成しゴミ箱状態を再読込後も保持し�
   await view
     .getByRole("combobox", { name: "種類", exact: true })
     .selectOption("box");
+  await view.getByRole("button", { name: "一覧を取得" }).click();
+  await expect(
+    view
+      .locator("output")
+      .filter({ hasText: "保存済みのボックスはありません。" }),
+  ).toHaveText("保存済みのボックスはありません。");
+  await expect(
+    view.getByRole("button", { name: "編集", exact: true }),
+  ).toHaveCount(0);
+  await view
+    .getByRole("button", { name: "端末の保存内容を表示（オフライン可）" })
+    .click();
+  await expect(
+    view
+      .locator("output")
+      .filter({ hasText: "この端末に保存したボックスはありません。" }),
+  ).toHaveText("この端末に保存したボックスはありません。");
   await view.getByRole("button", { name: "新規作成", exact: true }).click();
-  await view.getByLabel("名前", { exact: true }).fill("新しい箱");
+  const name = view.getByLabel("名前", { exact: true });
+  await name.fill("");
   await view.getByRole("button", { name: "端末に保存して同期" }).click();
+  await expect(
+    view
+      .locator("output")
+      .filter({ hasText: "ボックス名を入力してください。" }),
+  ).toHaveText("ボックス名を入力してください。");
+  expect(createRequests).toBe(0);
+  await expect(name).toHaveValue("");
+  await expect(view).toContainText(
+    "新規登録の下書きです。保存するまで端末・クラウドに登録されません。",
+  );
+  await name.fill("新しい箱");
+  await view.getByRole("button", { name: "端末に保存して同期" }).click();
+  await expect.poll(() => createRequests).toBe(1);
   await expect(view).toContainText("端末に保存しました");
   await view.getByRole("button", { name: "一覧を取得" }).click();
   await view.getByRole("button", { name: "編集", exact: true }).click();
@@ -550,7 +596,7 @@ test("新規登録をオフラインで端末保存し、再読込・応答消�
   await view
     .getByRole("button", { name: "端末の保存内容を表示（オフライン可）" })
     .click();
-  const pending = (await localIndividualStates(page, owner))[0];
+  const pending = (await localCollectionStates(page, owner, "individual"))[0];
   if (!pending) throw new Error("pending local individual missing");
   const pendingSummary = view.locator("details summary");
   await expect(pendingSummary).toContainText("試験甲");
@@ -1274,6 +1320,47 @@ for (const [label, from, to] of [
       });
   });
 }
+
+test("移動先のボックスが空なら移動できるボックスがない旨を表示する", async ({
+  page,
+}) => {
+  const resource = {
+    kind: "individual",
+    schemaVersion: 1,
+    revision: 0,
+    id: build.id,
+    build: {
+      ...build,
+      speciesId: "alpha",
+      statPoints: { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
+    },
+    memo: "原本",
+    boxId: null,
+  };
+  const box = {
+    kind: "box",
+    schemaVersion: 1,
+    revision: 0,
+    id: secondBox,
+    name: "移動先B",
+  };
+  const item = { resourceId: resource.id, revision: 0, payload: resource };
+  const view = await openMoveList(page, {
+    owner: "m04-move-empty-boxes",
+    resource,
+    box,
+    boxes: [],
+    listItems: () => [item],
+    detailItem: () => item,
+    onSync: () => {},
+  });
+  await view.getByRole("button", { name: "一覧を取得" }).click();
+  await view.getByRole("button", { name: "ボックスを選ぶ" }).click();
+  await expect(
+    view.getByText("移動できるボックスがありません。", { exact: true }),
+  ).toBeVisible();
+  await expect(view.getByRole("button", { name: /へ移動$/ })).toHaveCount(0);
+});
 
 test("配分不明の個体は一覧から所属を変更せず端末保存もしない", async ({
   page,
@@ -2121,6 +2208,11 @@ test("保存済みボックスの編集を端末保存し、リース競合の�
   await view.getByRole("button", { name: "一覧を取得" }).click();
   await expect(view).toContainText("試験ボックス");
   await view.getByRole("button", { name: "次のページ" }).click();
+  await expect(
+    view
+      .locator("output")
+      .filter({ hasText: "このページにボックスはありません。" }),
+  ).toHaveText("このページにボックスはありません。");
   await expect(view.getByRole("button", { name: "次のページ" })).toHaveCount(0);
   await view.getByRole("button", { name: "一覧を取得" }).click();
   await view.getByRole("button", { name: "編集", exact: true }).click();
@@ -2169,15 +2261,14 @@ test("保存済みボックスの編集を端末保存し、リース競合の�
 test("同期済みボックスをオフライン編集して再読込し、保存したトークンと同じ要求で再送する", async ({
   page,
 }) => {
+  const owner = "m04-offline-edit-ui";
   let saved: Record<string, unknown> | null = null;
   let acknowledge = false;
   let connected = true;
   const sends: string[] = [];
   const token = "10000000-0000-4000-8000-000000000002";
   await page.route("**/api/me", (route) =>
-    connected
-      ? route.fulfill({ json: { id: "m04-offline-edit-ui" } })
-      : route.abort(),
+    connected ? route.fulfill({ json: { id: owner } }) : route.abort(),
   );
   await page.route("**/api/resources", (route) => {
     saved = route.request().postDataJSON();
@@ -2215,12 +2306,27 @@ test("同期済みボックスをオフライン編集して再読込し、保�
   await view
     .getByRole("button", { name: "端末の保存版を編集（オフライン可）" })
     .click();
-  await view
+  const editedName = view
     .getByRole("textbox", { name: "名前", exact: true })
-    .and(view.locator("input:enabled"))
-    .fill("オフラインで変更");
+    .and(view.locator("input:enabled"));
+  await editedName.fill("   ");
+  await view.getByRole("button", { name: "端末に保存して同期" }).click();
+  await expect(
+    view
+      .locator("output")
+      .filter({ hasText: "ボックス名を入力してください。" }),
+  ).toHaveText("ボックス名を入力してください。");
+  await expect(editedName).toHaveValue("   ");
+  expect(sends).toHaveLength(0);
+  expect(
+    (await localCollectionStates(page, owner, "box"))[0]?.payload.name,
+  ).toBe("新しいボックス");
+  await editedName.fill("オフラインで変更");
   await view.getByRole("button", { name: "端末に保存して同期" }).click();
   await expect(view).toContainText("端末に保存しました");
+  expect(
+    (await localCollectionStates(page, owner, "box"))[0]?.payload.name,
+  ).toBe("オフラインで変更");
   expect(sends).toHaveLength(0);
   connected = true;
   await page.context().setOffline(false);
@@ -3537,3 +3643,100 @@ for (const boxes of [false, true]) {
     await expect(next).toHaveCount(0);
   });
 }
+
+test("ボックスの次ページがカーソル失効後に空なら保存済みボックスがないと表示する", async ({
+  page,
+}) => {
+  const box = {
+    kind: "box",
+    schemaVersion: 1,
+    revision: 0,
+    id: firstBox,
+    name: "試験ボックス",
+  };
+  const item = { resourceId: box.id, revision: 0, payload: box };
+  const requests: (string | null)[] = [];
+  await mockOwner(page, "m04-restart-empty-boxes");
+  await page.route("**/api/resources?*", (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    expect(query.get("kind")).toBe("box");
+    requests.push(query.get("cursor"));
+    if (query.has("cursor")) return route.fulfill({ status: 400, json: {} });
+    return route.fulfill({
+      json:
+        requests.length === 1
+          ? { items: [item], nextCursor: "v1.rejected" }
+          : { items: [], nextCursor: null },
+    });
+  });
+  const view = await openCollectionManager(page);
+  await view
+    .getByRole("combobox", { name: "種類", exact: true })
+    .selectOption("box");
+  await view.getByRole("button", { name: "一覧を取得" }).click();
+  await view.getByRole("button", { name: "次のページ" }).click();
+  await expect(
+    view
+      .locator("output")
+      .filter({ hasText: "保存済みのボックスはありません。" }),
+  ).toHaveText("保存済みのボックスはありません。");
+  await expect(
+    view.getByRole("button", { name: "編集", exact: true }),
+  ).toHaveCount(0);
+  expect(requests).toEqual([null, "v1.rejected", null]);
+});
+
+test("個体・パーティの次ページが空でもページ空メッセージを表示しない", async ({
+  page,
+}) => {
+  const individual = savedIndividualDraft();
+  const party = {
+    schemaVersion: 1,
+    revision: 0,
+    kind: "party",
+    id: "10000000-0000-4000-8000-000000000003",
+    name: "試験パーティ",
+    dataVersion: catalog.dataVersion,
+    rulesetId: "synthetic",
+    engineVersion: "m02-v2",
+    slots: [individual.resourceId, null, null, null, null, null],
+  };
+  const resources = {
+    individual: { ...individual, payload: individual.payload },
+    party: {
+      resourceId: party.id,
+      revision: 0,
+      payload: party,
+    },
+  };
+  await mockOwner(page, "m04-non-box-next-page");
+  await page.route("**/api/catalog**", (route) =>
+    route.fulfill({ json: catalog }),
+  );
+  await page.route("**/api/resources?*", (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    const kind = query.get("kind");
+    if (kind !== "individual" && kind !== "party")
+      return route.fulfill({ status: 400, json: {} });
+    return route.fulfill({
+      json: query.has("cursor")
+        ? { items: [], nextCursor: null }
+        : { items: [resources[kind]], nextCursor: "v1.next" },
+    });
+  });
+  const view = await openCollectionManager(page);
+  const kind = view.getByRole("combobox", { name: "種類", exact: true });
+  for (const selected of ["individual", "party"] as const) {
+    await kind.selectOption(selected);
+    await view.getByRole("button", { name: "一覧を取得" }).click();
+    await view.getByRole("button", { name: "次のページ" }).click();
+    await expect(view.getByRole("button", { name: "次のページ" })).toHaveCount(
+      0,
+    );
+    await expect(
+      view
+        .locator("output")
+        .filter({ hasText: "このページに保存済みデータはありません。" }),
+    ).toHaveCount(0);
+  }
+});
