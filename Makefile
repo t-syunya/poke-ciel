@@ -7,7 +7,7 @@ check:
 	git diff --check
 	git diff --cached --check
 	@if git rev-parse --verify -q HEAD >/dev/null; then git show --format= --check HEAD; fi
-	node --run check
+	$(MAKE) -j3 check-suite
 
 .PHONY: check-suite check-unit check-static check-contracts
 check-suite: check-unit check-static check-contracts
