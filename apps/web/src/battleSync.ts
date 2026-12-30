@@ -80,7 +80,7 @@ export function battleConflictActions(
         comparison.operation === undefined &&
         server.status !== "finished",
       reason: comparison.deleted
-        ? "サーバー版はゴミ箱にあります。採用すると競合した要求を取り下げ、同期をゴミ箱状態で停止します。サーバーの復元は行いません。未終了の端末状態はUndoに保持します。"
+        ? "サーバー版はゴミ箱にあります。採用すると競合した要求を取り下げ、同期をゴミ箱状態で停止します。サーバーの復元は行いません。対戦が終了していなければ「元に戻す」で端末の状態に戻せます。"
         : server.status === "finished"
           ? "サーバーの対戦は終了済みです。終了結果を採用できます。端末の編集の再送はできません。"
           : "",

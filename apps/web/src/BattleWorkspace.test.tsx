@@ -975,8 +975,8 @@ it("選出中の計算を開閉しても入力を保ち、明示開始1回で相
   }
   expect(render().props["data-phase"]).toBe("preparing");
   const initialMarkup = markup();
-  expect(initialMarkup).toContain("/ 選出中");
-  expect(initialMarkup).not.toContain("/ preparing");
+  expect(initialMarkup).toContain("対戦状況: 選出中");
+  expect(initialMarkup).not.toContain("対戦状況: preparing");
   expect(initialMarkup).toContain("先発: 試験甲");
   expect(initialMarkup.match(/選出順: 1\. 試験甲/g)).toHaveLength(2);
   expect(initialMarkup).toContain(
@@ -1013,12 +1013,12 @@ it("選出中の計算を開閉しても入力を保ち、明示開始1回で相
   expect(editor.battle).toEqual(activateBattle(before.battle));
   expect(render().props["data-phase"]).toBe("active");
   expect(virtual()?.props.hidden).toBe(false);
-  expect(markup()).toContain("/ 対戦中");
-  expect(markup()).not.toContain("/ active");
+  expect(markup()).toContain("対戦状況: 対戦中");
+  expect(markup()).not.toContain("対戦状況: active");
   expect(center()?.props.hidden).toBe(false);
-  button(render(), "Undo").props.onClick?.();
+  button(render(), "元に戻す").props.onClick?.();
   expect(render().props["data-phase"]).toBe("preparing");
-  expect(markup()).toContain("/ 選出中");
+  expect(markup()).toContain("対戦状況: 選出中");
   expect(editor.battle.own[0]?.selection).toEqual({
     status: "selected",
     order: 1,
@@ -1155,7 +1155,7 @@ it("保存した対戦中editorを開き直すと保存状態を表示し、Undo
   expect(preparationGuide(reopened)).toBeUndefined();
   const activeView = renderedEditor(reopened);
   expect(activeView.props["data-phase"]).toBe("active");
-  expect(text(activeView)).toContain(`対戦ID: ${active.battle.id} / 対戦中`);
+  expect(text(activeView)).toContain(`対戦状況: 対戦中`);
   expect(slotLabels(activeView)).toEqual([
     "枠1",
     "枠2",
@@ -1178,7 +1178,7 @@ it("保存した対戦中editorを開き直すと保存状態を表示し、Undo
   ).toEqual([1, 2]);
   expect(save).not.toHaveBeenCalled();
 
-  button(activeView, "Undo").props.onClick?.();
+  button(activeView, "元に戻す").props.onClick?.();
   await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
   expect(save.mock.calls[0]?.slice(0, 2)).toEqual([active.battle.id, 3]);
   expect(save.mock.calls[0]?.[2]).toMatchObject({
@@ -1193,7 +1193,7 @@ it("保存した対戦中editorを開き直すと保存状態を表示し、Undo
   );
   const preparingView = renderedEditor(afterUndo);
   expect(preparingView.props["data-phase"]).toBe("preparing");
-  expect(text(preparingView)).toContain(`対戦ID: ${active.battle.id} / 選出中`);
+  expect(text(preparingView)).toContain(`対戦状況: 選出中`);
   expect(slotLabels(preparingView)).toEqual(slotLabels(activeView));
   expect(
     fieldsByLabelAll(preparingView, "選出").map((field) => field.props.value),
@@ -1564,9 +1564,9 @@ it("手持ちと対面の名前・HP・画像は選択切替、訂正、Undoに�
   exact?.props.onChange?.({ target: { value: "90" } });
   expectSame("garchomp", "試験乙", "HP: 90 / 180");
 
-  button(render(), "Undo").props.onClick?.();
+  button(render(), "元に戻す").props.onClick?.();
   expectSame("garchomp", "試験乙", "HP: 180 / 180");
-  button(render(), "Redo").props.onClick?.();
+  button(render(), "やり直す").props.onClick?.();
   expectSame("garchomp", "試験乙", "HP: 90 / 180");
 });
 
@@ -1937,7 +1937,7 @@ it("activeで表示中の対戦だけ現在IDの保存済み推定を読み、�
 it.each([
   "変更",
   "削除",
-  "Undo",
+  "元に戻す",
 ] as const)("推定表示は相手の%s後に保存済み対戦ではなく表示中のeditorへ照合する", async (operation) => {
   hooks.values = [];
   hooks.effects = [];
@@ -1947,7 +1947,7 @@ it.each([
     "v",
     operation === "変更" ? 140 : operation === "削除" ? 141 : 142,
   );
-  if (operation === "Undo") {
+  if (operation === "元に戻す") {
     const changed = createBattleEditor(
       setOpponent(saved.editor.battle, 0, "garchomp", id(24)),
     );
@@ -1992,7 +1992,7 @@ it.each([
     expect(inferenceState(render())?.result?.candidates[0]?.weight).toBe(0.5),
   );
 
-  if (operation === "Undo") {
+  if (operation === "元に戻す") {
     const view = elements(render()).find(
       (element) => element.type === BattleEditorView,
     );
@@ -2687,10 +2687,11 @@ it("端末の対戦一覧から構築IDなしで復元し、保存済み履歴�
   const optionHtml = options
     .map((option) => renderToStaticMarkup(option))
     .join("");
-  expect(optionHtml).toContain("/ 選出中 /");
-  expect(optionHtml).toContain("/ 対戦中 /");
-  expect(optionHtml).not.toContain("/ preparing /");
-  expect(optionHtml).not.toContain("/ active /");
+  expect(optionHtml).not.toContain(` / ${saved.id}`);
+  expect(optionHtml).toContain("/ 選出中");
+  expect(optionHtml).toContain("/ 対戦中");
+  expect(optionHtml).not.toContain("/ preparing");
+  expect(optionHtml).not.toContain("/ active");
   field(render(), "端末の保存対戦").props.onChange?.({
     target: { value: saved.id },
   });
@@ -2730,8 +2731,8 @@ it("終了済みの対戦状態も日本語で表示する", () => {
   const html = renderToStaticMarkup(
     <BattleEditorView editor={editor} change={() => {}} species={[]} />,
   );
-  expect(html).toContain("/ 終了済み");
-  expect(html).not.toContain("/ finished");
+  expect(html).toContain("対戦状況: 終了済み");
+  expect(html).not.toContain("対戦状況: finished");
   expect(html).toContain("終了: 勝ち");
   expect(html).not.toContain("終了: win");
 });
@@ -3697,7 +3698,7 @@ it("計算対象を切り替えると場と双方の技行を連動させ、対�
     own: ["bodyslam"],
     opponent: ["bodyslam"],
   });
-  expect(button(tree, "Undo").props.disabled).toBe(true);
+  expect(button(tree, "元に戻す").props.disabled).toBe(true);
   expect(editor).toEqual(before);
 
   const actualState = elements(tree).find(
@@ -3718,7 +3719,7 @@ it("計算対象を切り替えると場と双方の技行を連動させ、対�
     "自分乙",
     "相手乙",
   ]);
-  button(tree, "Undo").props.onClick?.();
+  button(tree, "元に戻す").props.onClick?.();
   tree = render();
   expect(targetUi(tree).calculation.targets).toEqual({
     own: id(40),
@@ -3785,7 +3786,7 @@ it("を場に出すとその側の計算対象と場の表示を更新する", (
   expect(editor.undo).toHaveLength(2);
 
   clickTarget(tree, "2: 自分乙");
-  button(tree, "Undo").props.onClick?.();
+  button(tree, "元に戻す").props.onClick?.();
   tree = render();
   expect(editor.battle.latest?.activeSlots.opponent).toEqual([id(41)]);
   expect(targetUi(tree).calculation.targets).toEqual({
@@ -3801,7 +3802,7 @@ it("を場に出すとその側の計算対象と場の表示を更新する", (
     { kind: "exact", value: 103, full: false, fainted: false },
   ]);
 
-  button(tree, "Undo").props.onClick?.();
+  button(tree, "元に戻す").props.onClick?.();
   tree = render();
   expect(editor.battle.latest?.activeSlots.own).toEqual([id(22)]);
   expect(targetUi(tree).calculation.targets).toEqual({
@@ -3817,7 +3818,7 @@ it("を場に出すとその側の計算対象と場の表示を更新する", (
     { kind: "exact", value: 103, full: false, fainted: false },
   ]);
 
-  button(tree, "Redo").props.onClick?.();
+  button(tree, "やり直す").props.onClick?.();
   tree = render();
   expect(targetUi(tree).calculation.targets).toEqual({
     own: id(40),
@@ -3832,7 +3833,7 @@ it("を場に出すとその側の計算対象と場の表示を更新する", (
     { kind: "exact", value: 103, full: false, fainted: false },
   ]);
 
-  button(tree, "Redo").props.onClick?.();
+  button(tree, "やり直す").props.onClick?.();
   tree = render();
   expect(targetUi(tree).calculation.targets).toEqual({
     own: id(40),
@@ -3883,11 +3884,11 @@ it("カタログ未取得時も手動の場変更とUndo/Redoに表示対象を�
   tree = render();
   expect(names(tree)).toEqual(["自分乙", "相手甲"]);
 
-  button(tree, "Undo").props.onClick?.();
+  button(tree, "元に戻す").props.onClick?.();
   tree = render();
   expect(names(tree)).toEqual(["自分甲", "相手甲"]);
 
-  button(tree, "Redo").props.onClick?.();
+  button(tree, "やり直す").props.onClick?.();
   tree = render();
   expect(names(tree)).toEqual(["自分乙", "相手甲"]);
 });
@@ -4497,9 +4498,9 @@ it("現在の特性・持ち物を実際と仮想で独立編集し、判明情�
   expect(editor.battle).toEqual(actual);
   button(states(), "現在の持ち物をなしにする").props.onClick?.();
   expect(editor.battle.latest?.pokemon[0]?.state.itemId).toBeNull();
-  button(render(), "Undo").props.onClick?.();
+  button(render(), "元に戻す").props.onClick?.();
   expect(editor.battle.latest?.pokemon[0]?.state.itemId).toBe("leftovers");
-  button(render(), "Redo").props.onClick?.();
+  button(render(), "やり直す").props.onClick?.();
   expect(editor.battle.latest?.pokemon[0]?.state.itemId).toBeNull();
   pick("現在の持ち物", "");
   expect(editor.battle.latest?.pokemon[0]?.state.itemId).toEqual({
@@ -4678,11 +4679,11 @@ it("仮想の天候・壁・HP・候補は実観測と判明情報を変えず�
   expect(editor.battle.latest?.weather).toBe("rain");
   expect(editor.virtual).toEqual(virtualBefore);
   expect(editor.undo).toHaveLength(1);
-  button(render(), "Undo").props.onClick?.();
+  button(render(), "元に戻す").props.onClick?.();
   expect(editor.battle).toEqual(actualBefore);
   expect(editor.virtual).toEqual(virtualBefore);
   expect(editor.redo).toHaveLength(1);
-  button(render(), "Redo").props.onClick?.();
+  button(render(), "やり直す").props.onClick?.();
   expect(editor.battle.latest?.weather).toBe("rain");
   expect(editor.virtual).toEqual(virtualBefore);
   button(render(), "仮想を閉じる").props.onClick?.();
@@ -4785,11 +4786,11 @@ it("終了確認を取り消すと入力とUndo/Redoを保ち、確定時だけ�
     expect(field(tree, "理由").props.value).toBe("取消後にも残す理由");
     expect(field(tree, "タグ（カンマ区切り）").props.value).toBe("取消,継続");
     expect(field(tree, "メモ").props.value).toBe("取消後にも残すメモ");
-    button(tree, "Undo").props.onClick?.();
+    button(tree, "元に戻す").props.onClick?.();
     tree = render();
     expect(editor.battle.latest?.pokemon[0]?.maxHp).toBe(155);
     expect(field(tree, "理由").props.value).toBe("取消後にも残す理由");
-    button(tree, "Redo").props.onClick?.();
+    button(tree, "やり直す").props.onClick?.();
     tree = render();
     expect(editor.battle.latest?.pokemon[0]?.maxHp).toBe(156);
 

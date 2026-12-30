@@ -205,11 +205,15 @@ export function PlanningResults({
       <p role="alert">
         すべて実機未検証の仮想比較です。未対応の数値は表示せず、推定候補の除外や登録個体の変更には使いません。
       </p>
-      <p>
-        版: {report.versions.dataVersion} /{" "}
-        {rulesetName(report.versions.rulesetId)} /{" "}
-        {report.versions.engineVersion}
-      </p>
+      <p>ルール: {rulesetName(report.versions.rulesetId)}</p>
+      <details>
+        <summary>比較に使う版の詳細</summary>
+        <p>
+          版: {report.versions.dataVersion} /{" "}
+          {rulesetName(report.versions.rulesetId)} /{" "}
+          {report.versions.engineVersion}
+        </p>
+      </details>
       <p>
         分布:{" "}
         {input.distribution === "conditional"

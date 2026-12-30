@@ -751,11 +751,14 @@ function Calculator({
     <>
       <div className="free-calculation-toolbar">
         <div className="free-calculation-status">
-          <p>
-            データ版 {master.dataVersion} / エンジン{" "}
-            {draft.versions.engineVersion}
-            {stale ? "（端末の保存版・オフライン）" : ""}
-          </p>
+          {stale && <p>端末の保存版・オフライン</p>}
+          <details>
+            <summary>計算に使う版の詳細</summary>
+            <p>
+              データ版 {master.dataVersion} / エンジン{" "}
+              {draft.versions.engineVersion}
+            </p>
+          </details>
           <p>仮想計算の変更は登録個体へ保存されません。</p>
           {!persist &&
             !unsaved &&
@@ -1003,10 +1006,7 @@ function Calculator({
           {draft.versions.engineVersion === "m02-v2" ? (
             <PlanningSupport master={master} draft={draft} />
           ) : (
-            <p>
-              育成・構築支援はエンジン {draft.versions.engineVersion}{" "}
-              では未対応です。
-            </p>
+            <p>この版では育成・構築支援を利用できません。</p>
           )}
         </div>
       </div>
@@ -1139,13 +1139,23 @@ export function FreeCalculation({
               }
             >
               <option value="">最新版を自動取得</option>
-              {draftVersions.map((version) => (
+              {draftVersions.map((version, index) => (
                 <option key={version} value={version}>
-                  下書き: {version}
+                  下書き {index + 1}
                 </option>
               ))}
             </select>
           </label>
+          {draftVersions.length > 0 && (
+            <details>
+              <summary>下書きの版を確認する</summary>
+              <ol>
+                {draftVersions.map((version) => (
+                  <li key={version}>{version}</li>
+                ))}
+              </ol>
+            </details>
+          )}
           {draftError && <p role="alert">{draftError}</p>}
         </>
       )}

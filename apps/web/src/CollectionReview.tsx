@@ -73,7 +73,7 @@ export function CollectionReview({
         <>
           {report.stale && <p>端末の保存版を使用しています。</p>}
           {report.status === "ready" ? (
-            <details open>
+            <details>
               <summary>開始時コピー（対戦は作成していません）</summary>
               <pre>{JSON.stringify(report.snapshot, null, 2)}</pre>
             </details>
