@@ -58,6 +58,13 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: inference-latency
+          path: test-results/**/inference-latency.json
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
         if: failure()
         with:
           name: playwright-results

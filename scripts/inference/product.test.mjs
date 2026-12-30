@@ -1813,6 +1813,41 @@ test("unsupported, partial, unverified and unverified rounding never exclude", a
   assert.equal(rounded.evidence[0].reason, "unverified-rounding");
 });
 
+test("complete search with a verified exact observation retains the known truth", async () => {
+  const observed = observation();
+  observed.reliability = "verified";
+  const truth = id(2);
+  const report = await run(
+    [observed],
+    { ...options, maxVisits: pool.length },
+    (context) => ({
+      ...calculate(context),
+      distribution: {
+        condition: "on-hit",
+        outcomes: [
+          {
+            damage: context.defender.id === truth ? 20 : 30,
+            probability: 1,
+          },
+        ],
+      },
+    }),
+  );
+  assert.equal(report.result.search.explored, pool.length);
+  assert.equal(report.result.search.unexplored, 0);
+  assert.equal(report.result.search.cutoffReason, null);
+  assert.deepEqual(
+    report.result.candidates.map((candidate) => candidate.build.id),
+    [truth],
+  );
+  const applied = report.evidence.filter(
+    (row) => row.candidateId === truth && row.applied,
+  );
+  assert.equal(applied.length, 1);
+  assert.equal(applied[0].reason, "damage-distribution");
+  assert.equal(applied[0].likelihood, 1);
+});
+
 test("contradictions require completed search; limits and cancellation retain unexplored count", async () => {
   const impossible = observation();
   impossible.payload.after = hp(100);

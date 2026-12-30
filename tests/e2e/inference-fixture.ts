@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import { expect, type Page } from "@playwright/test";
+import { encode } from "../../packages/master/src/catalog.mjs";
 import { normalizeSynthetic } from "../../packages/meta/src/index";
 import build from "../fixtures/domain/build-v1.json";
 import catalog from "../fixtures/m04-catalog.json";
@@ -9,7 +11,34 @@ export async function prepareInference(
   checkExpiry = false,
   retainedMeta = false,
   expandCandidates = false,
+  forceCutoff = false,
+  { verifiedObservation = false }: { verifiedObservation?: boolean } = {},
 ) {
+  const responseCatalog = forceCutoff ? structuredClone(catalog) : catalog;
+  if (forceCutoff) {
+    const alpha = responseCatalog.master.species.find(
+      ({ id }) => id === "alpha",
+    );
+    const template = responseCatalog.master.moves.find(
+      ({ id }) => id === "tackle",
+    );
+    if (!alpha || !template)
+      throw new Error("Missing inference fixture entries");
+    const extraMoves = ["doubleedge", "quickattack"].map((id) => ({
+      ...template,
+      id,
+    }));
+    const extraMoveIds = extraMoves.map(({ id }) => id);
+    alpha.learnset = [...alpha.learnset, ...extraMoveIds].sort();
+    alpha.moves = [...alpha.moves, ...extraMoveIds].sort();
+    responseCatalog.master.moves = [
+      ...responseCatalog.master.moves,
+      ...extraMoves,
+    ].sort((a, b) => a.id.localeCompare(b.id));
+    responseCatalog.sha256 = createHash("sha256")
+      .update(encode(responseCatalog.master))
+      .digest("hex");
+  }
   const now = Date.now();
   const battleId = "11111111-1111-4111-8111-111111111111";
   const ownerId = "m07-product";
@@ -20,7 +49,7 @@ export async function prepareInference(
     currentHp: null,
     ranks: { atk: 0, def: 0, spa: 0, spd: 0, spe: 0, accuracy: 0, evasion: 0 },
     status: "healthy",
-    abilityId: null,
+    abilityId: "pressure",
     itemId: null,
   };
   const screens = { reflect: false, lightScreen: false, auroraVeil: false };
@@ -50,23 +79,29 @@ export async function prepareInference(
         dataVersion: catalog.dataVersion,
         engineVersion: "m02-v2",
       },
-      attacker: { ...candidate, speciesId: "alpha", moves: ["tackle"] },
+      attacker: {
+        ...candidate,
+        speciesId: "alpha",
+        moves: ["tackle"],
+        abilityId: forceCutoff ? "pressure" : candidate.abilityId,
+      },
       defender: {
-        ...build,
+        ...candidate,
         id: battleId,
         speciesId: "beta",
+        abilityId: "pressure",
         moves: ["tackle"],
       },
       attackerState: state,
       defenderState: state,
       moveId: "tackle",
-      weather: null,
-      terrain: null,
+      weather: "none",
+      terrain: "none",
       attackerScreens: screens,
       defenderScreens: screens,
       critical: false,
     },
-    reliability: "unverified",
+    reliability: verifiedObservation ? "verified" : "unverified",
     enabled: true,
     expiresAt,
   };
@@ -89,7 +124,7 @@ export async function prepareInference(
     route.fulfill({ json: { id: ownerId } }),
   );
   await page.route("**/api/catalog**", (route) =>
-    route.fulfill({ json: catalog }),
+    route.fulfill({ json: responseCatalog }),
   );
   const metaVersion = "a".repeat(64);
   const metaRequests: string[] = [];
