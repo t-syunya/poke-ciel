@@ -422,8 +422,83 @@ textarea:disabled {
   background: var(--ui-surface);
   color: #4d5266;
 }
+.data-management {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.data-management > * {
+  min-width: 0;
+  max-width: 100%;
+}
+.data-management-status,
+.data-management-conflict {
+  display: grid;
+  gap: 0.5rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.data-management-status > *,
+.data-management-conflict > * {
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+}
+.data-management-status h3 {
+  margin: 0;
+}
+.data-management-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+.data-management-actions > * {
+  min-width: 0;
+  margin: 0;
+}
+.data-management-actions button {
+  flex: 0 1 auto;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.data-management-conflicts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  align-items: start;
+  min-width: 0;
+}
+.data-management-conflict {
+  border: 1px solid var(--ui-line);
+  border-radius: 10px;
+  background: var(--ui-surface);
+  padding: 10px 12px;
+}
+.data-management > section:not(.data-management-status),
+.data-management > fieldset {
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--ui-line);
+  border-radius: 13px;
+  background: var(--ui-card);
+  box-shadow: var(--ui-shadow);
+  padding: 15px;
+  overflow-wrap: anywhere;
+}
+.data-management > section > *,
+.data-management > fieldset > * {
+  min-width: 0;
+  max-width: 100%;
+}
 @media (max-width: 800px) {
   .meta-categories {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .data-management-conflicts {
     grid-template-columns: minmax(0, 1fr);
   }
 }

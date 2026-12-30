@@ -197,4 +197,65 @@ describe("共通CSS", () => {
       /:focus\b|:disabled\b|\[disabled\]|cursor:/,
     );
   });
+
+  it("データ管理のカード・2列と1列・折り返しを定義し、共通操作規則を上書きしない", () => {
+    for (const className of [
+      "data-management",
+      "data-management-status",
+      "data-management-actions",
+      "data-management-conflicts",
+      "data-management-conflict",
+    ])
+      expect(stylesheet).toMatch(new RegExp(`\\.${className}(?=[\\s,{])`));
+    expect(hasDeclaration(stylesheet, "data-management", /min-width: 0;/)).toBe(
+      true,
+    );
+    expect(
+      hasDeclaration(stylesheet, "data-management", /overflow-wrap: anywhere;/),
+    ).toBe(true);
+    for (const className of [
+      "data-management-status",
+      "data-management-conflict",
+    ]) {
+      expect(hasDeclaration(stylesheet, className, /min-width: 0;/)).toBe(true);
+      expect(
+        hasDeclaration(stylesheet, className, /overflow-wrap: anywhere;/),
+      ).toBe(true);
+    }
+    expect(
+      hasDeclaration(
+        stylesheet,
+        "data-management-conflicts",
+        /grid-template-columns: (?:repeat\(2, minmax\(0, 1fr\)\)|minmax\(0, 1fr\) minmax\(0, 1fr\));/,
+      ),
+    ).toBe(true);
+    const mobile = stylesheet.slice(
+      stylesheet.indexOf("@media (max-width: 800px)"),
+    );
+    expect(
+      hasDeclaration(
+        mobile,
+        "data-management-conflicts",
+        /grid-template-columns: (?:minmax\(0, 1fr\)|1fr);/,
+      ),
+    ).toBe(true);
+
+    const cardRule = Array.from(
+      stylesheet.matchAll(/([^{}]+)\{([^{}]*)\}/g),
+    ).find(
+      (match) =>
+        /\.data-management > (?:section|fieldset)/.test(match[1] ?? "") &&
+        /border: 1px solid var\(--ui-line\);/.test(match[2] ?? "") &&
+        /background: var\(--ui-card\);/.test(match[2] ?? ""),
+    );
+    expect(cardRule).toBeDefined();
+    const rules = [...stylesheet.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(
+      (match) => /\.data-management/.test(match[1] ?? ""),
+    );
+    expect(rules).not.toHaveLength(0);
+    const declarations = rules.map((match) => match[2] ?? "").join(" ");
+    expect(declarations).not.toMatch(
+      /:focus\b|:disabled\b|\[disabled\]|cursor:/,
+    );
+  });
 });
