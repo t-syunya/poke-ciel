@@ -588,7 +588,7 @@ test("product generation and M06 weighting share the pinned request with explici
   assert.ok(snapshot.pool.some((c) => c.build.itemId === "item"));
   assert.ok(snapshot.pool.some((c) => c.usage === 0.4));
   assert.ok(snapshot.pool.some((c) => c.usage === 0.6));
-  const messages = [];
+  const { messages, post, finished } = workerMessages();
   const handler = createInferenceHandler(
     snapshot.pool,
     calculate,
@@ -598,10 +598,10 @@ test("product generation and M06 weighting share the pinned request with explici
       expiresAt: snapshot.expiresAt,
       poolComplete: snapshot.poolComplete,
     }),
-    (message) => messages.push(message),
+    post,
   );
   handler(submitted);
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  await finished;
   const result = messages.find((message) => message.kind === "result").payload;
   assert.equal(result.candidates.length, snapshot.pool.length);
   assert.equal(result.search.cutoffReason, null);
@@ -665,17 +665,17 @@ test("product generation and M06 weighting share the pinned request with explici
 });
 
 test("worker preserves incomplete candidate supply rather than asserting contradiction", async () => {
-  const messages = [];
+  const { messages, post, finished } = workerMessages();
   const handler = createInferenceHandler(
     pool,
     calculate,
     () => ({ ...options, poolComplete: false }),
-    (message) => messages.push(message),
+    post,
   );
   const input = request();
   input.payload.revealedInfo.moves = ["missing"];
   handler(input);
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  await finished;
   const result = messages.find((message) => message.kind === "result").payload;
   assert.deepEqual(result.candidates, []);
   assert.deepEqual(result.contradictions, []);
@@ -793,6 +793,20 @@ const request = (observations = []) => ({
     observations,
   },
 });
+// 進捗やキャンセルの通知では、後続の推論が完了したとは判断できない。
+function workerMessages() {
+  const messages = [];
+  const { promise, resolve } = Promise.withResolvers();
+  return {
+    messages,
+    finished: promise,
+    post(message) {
+      messages.push(message);
+      if (message.kind === "result" || message.kind === "error") resolve();
+    },
+  };
+}
+
 const pool = [1, 2, 3].map((n) => ({
   build: build(n),
   usage: n === 3 ? null : 0.5,
@@ -914,27 +928,23 @@ test("default and maximum generated inference round-trip through migrated SQLite
       versions: { ...versions, ...source.context.versions },
       payload: { ...request([source]).payload, speciesId: "base" },
     };
-    const messages = [];
-    await new Promise((resolve) => {
-      createInferenceHandler(
-        async () => ({
-          pool: generated.pool,
+    const { messages, post, finished } = workerMessages();
+    createInferenceHandler(
+      async () => ({
+        pool: generated.pool,
+        complete: false,
+        scope: {
+          kind: "finite-profiles",
+          visited: maxVisits,
+          candidates: generated.pool.length,
           complete: false,
-          scope: {
-            kind: "finite-profiles",
-            visited: maxVisits,
-            candidates: generated.pool.length,
-            complete: false,
-          },
-        }),
-        calculate,
-        () => ({ ...options, now, expiresAt: Date.parse(source.expiresAt) }),
-        (message) => {
-          messages.push(message);
-          if (message.kind === "result" || message.kind === "error") resolve();
         },
-      )(req);
-    });
+      }),
+      calculate,
+      () => ({ ...options, now, expiresAt: Date.parse(source.expiresAt) }),
+      post,
+    )(req);
+    await finished;
     const response = messages.at(-1);
     assert.equal(response.kind, "result");
     const result = response.payload;
@@ -1151,15 +1161,15 @@ test("equivalence groups survive Worker and JSON transport without pruning candi
     },
   ];
   for (const verified of [true, false]) {
-    const messages = [];
+    const { messages, post, finished } = workerMessages();
     const handler = createInferenceHandler(
       candidates,
       (context) => ({ ...calculate(context), verified }),
       () => options,
-      (message) => messages.push(message),
+      post,
     );
     handler(request([observation()]));
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await finished;
     const result = workerResponseSchema.parse(
       JSON.parse(
         JSON.stringify(messages.find((message) => message.kind === "result")),
@@ -1646,15 +1656,15 @@ test("evidence survives Worker transport; legacy and invalid diagnostics stay di
     ...calculate(context),
     verified: false,
   }));
-  const messages = [];
+  const { messages, post, finished } = workerMessages();
   const handler = createInferenceHandler(
     pool,
     (context) => ({ ...calculate(context), verified: false }),
     () => options,
-    (message) => messages.push(message),
+    post,
   );
   handler(request([observation()]));
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  await finished;
   const message = workerResponseSchema.parse(
     JSON.parse(JSON.stringify(messages.find((m) => m.kind === "result"))),
   );
@@ -1929,17 +1939,17 @@ test("expired/disabled observations ignored; invalid authority and mixed input r
 });
 
 test("worker cancels at a chunk boundary and suppresses replaced revisions", async () => {
-  const messages = [];
-  const waiting = [];
+  const { messages, post, finished } = workerMessages();
+  const gate = Promise.withResolvers();
   const handler = createInferenceHandler(
     pool,
     calculate,
     () => ({
       ...options,
       chunkSize: 1,
-      yieldTask: () => new Promise((resolve) => waiting.push(resolve)),
+      yieldTask: () => gate.promise,
     }),
-    (m) => messages.push(m),
+    post,
   );
   assert.equal(handler({}), false);
   handler(request());
@@ -1949,8 +1959,8 @@ test("worker cancels at a chunk boundary and suppresses replaced revisions", asy
     kind: "cancel",
     payload: { targetRequestId: id(90) },
   });
-  waiting.shift()();
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  gate.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
   assert.equal(
     messages.some((m) => m.kind === "result"),
     false,
@@ -1958,12 +1968,7 @@ test("worker cancels at a chunk boundary and suppresses replaced revisions", asy
   assert.equal(messages.at(-1).kind, "cancelled");
   handler(request());
   handler({ ...request(), requestId: id(91), revision: 1 });
-  for (let n = 0; n < 5; n++) {
-    waiting.splice(0).forEach((resolve) => {
-      resolve();
-    });
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
+  await finished;
   assert.deepEqual(
     messages.filter((m) => m.kind === "result").map((m) => m.revision),
     [1],
@@ -1972,7 +1977,7 @@ test("worker cancels at a chunk boundary and suppresses replaced revisions", asy
 });
 
 test("worker never publishes a result after authority expires during a yield", async () => {
-  const messages = [];
+  const { messages, post, finished } = workerMessages();
   let now = 0;
   const handler = createInferenceHandler(
     pool,
@@ -1985,10 +1990,10 @@ test("worker never publishes a result after authority expires during a yield", a
         now = 1000;
       },
     }),
-    (m) => messages.push(m),
+    post,
   );
   handler(request());
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await finished;
   assert.equal(
     messages.some((m) => m.kind === "result"),
     false,
@@ -2195,16 +2200,11 @@ test("host rejects expired data before transmission even when disabled", () => {
 });
 
 test("worker rejects replayed request IDs without replacing an active job", async () => {
-  const messages = [];
-  const handler = createInferenceHandler(
-    pool,
-    calculate,
-    () => options,
-    (m) => messages.push(m),
-  );
+  const { messages, post, finished } = workerMessages();
+  const handler = createInferenceHandler(pool, calculate, () => options, post);
   assert.equal(handler(request()), true);
   assert.equal(handler({ ...request(), revision: 1 }), false);
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  await finished;
   assert.deepEqual(
     messages.filter((m) => m.kind === "result").map((m) => m.revision),
     [0],
@@ -3139,7 +3139,7 @@ test("chunked generation matches synchronous output and stops on cancellation or
 });
 
 test("worker generation shares cancellation, replacement, progress and expiry guards", async () => {
-  const messages = [];
+  const { messages, post, finished } = workerMessages();
   let release;
   let controls;
   const handler = createInferenceHandler(
@@ -3155,7 +3155,7 @@ test("worker generation shares cancellation, replacement, progress and expiry gu
     },
     calculate,
     () => options,
-    (message) => messages.push(message),
+    post,
   );
   const first = request();
   handler(first);
@@ -3187,7 +3187,7 @@ test("worker generation shares cancellation, replacement, progress and expiry gu
   assert.equal(oldControls.signal.aborted, true);
   oldRelease();
   release();
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  await finished;
   const results = messages.filter((m) => m.kind === "result");
   assert.equal(results.length, 1);
   assert.equal(results[0].requestId, third.requestId);
@@ -3197,7 +3197,7 @@ test("worker generation shares cancellation, replacement, progress and expiry gu
   );
 
   let now = options.now;
-  const expired = [];
+  const expiry = workerMessages();
   const expiryHandler = createInferenceHandler(
     async (input) => {
       now = options.expiresAt;
@@ -3206,12 +3206,12 @@ test("worker generation shares cancellation, replacement, progress and expiry gu
     },
     calculate,
     () => ({ ...options, now }),
-    (message) => expired.push(message),
+    expiry.post,
   );
   expiryHandler(request());
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.equal(expired.length, 1);
-  assert.equal(expired[0].kind, "error");
+  await expiry.finished;
+  assert.equal(expiry.messages.length, 1);
+  assert.equal(expiry.messages[0].kind, "error");
 });
 
 test("product generation cancellation stops real enumeration before inference or fallback publication", async () => {
