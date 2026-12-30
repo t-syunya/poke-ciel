@@ -129,6 +129,16 @@ function savedMessage(
   return `端末に保存しました。クラウドへの反映は同期状態を確認してください。${notices.length ? ` ${notices.join(" ")}` : ""}`;
 }
 
+function collectionEmptyMessage(
+  kind: CollectionResource["kind"],
+  wholeList: boolean,
+) {
+  if (kind !== "box") return "このページに保存済みデータはありません。";
+  return wholeList
+    ? "保存済みのボックスはありません。"
+    : "このページにボックスはありません。";
+}
+
 type InputReviewCatalogCache = {
   session: SyncSession;
   generation: number;
@@ -1164,6 +1174,7 @@ export function CollectionManager({
     item: CollectionDraft;
     boxes: CollectionDraft[];
     nextCursor: string | null;
+    firstPage: boolean;
   } | null>(null);
   const individualBuild = value?.kind === "individual" ? value.build : null;
   const currentIndividualLegality =
@@ -1190,6 +1201,7 @@ export function CollectionManager({
           item,
           boxes: page.items,
           nextCursor: page.nextCursor,
+          firstPage: cursor === undefined || page.restarted === true,
         });
     });
   }
@@ -1433,7 +1445,9 @@ export function CollectionManager({
               setItems(page.items);
               setCursor(page.nextCursor);
               if (!page.items.length)
-                setMessage("このページに保存済みデータはありません。");
+                setMessage(
+                  collectionEmptyMessage(targetKind, page.nextCursor === null),
+                );
             })
           }
         >
@@ -1453,7 +1467,9 @@ export function CollectionManager({
               setMessage(
                 saved.length
                   ? "この端末で保存した内容です。クラウドの最新状態は未確認です。"
-                  : "この端末に保存したデータはありません。",
+                  : targetKind === "box"
+                    ? "この端末に保存したボックスはありません。"
+                    : "この端末に保存したデータはありません。",
               );
             })
           }
@@ -1567,7 +1583,12 @@ export function CollectionManager({
                       )}
                     </p>
                     {destinations.boxes.length === 0 && (
-                      <p>移動先がありません。</p>
+                      <p>
+                        {destinations.firstPage &&
+                        destinations.nextCursor === null
+                          ? "移動できるボックスがありません。"
+                          : "このページに移動できるボックスはありません。"}
+                      </p>
                     )}
                     {destinations.boxes.map(
                       ({ payload }, boxIndex) =>
@@ -1670,6 +1691,13 @@ export function CollectionManager({
                 if (!active()) return;
                 setItems(page.items);
                 setCursor(page.nextCursor);
+                if (kind === "box" && !page.items.length)
+                  setMessage(
+                    collectionEmptyMessage(
+                      kind,
+                      page.restarted === true && page.nextCursor === null,
+                    ),
+                  );
               })
             }
           >
@@ -1837,6 +1865,8 @@ export function CollectionManager({
                   type="button"
                   onClick={() =>
                     void perform(async (active) => {
+                      if (value.kind === "box" && !value.name.trim())
+                        throw new RangeError("ボックス名を入力してください。");
                       assertOwnStatPoints(value);
                       const review = await individualSaveReview(
                         session,

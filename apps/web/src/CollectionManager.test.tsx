@@ -483,7 +483,7 @@ it("一覧表示は同種個体・同名ボックス・名称欠損を内部ID�
   );
   expect(unknown).toEqual(["名称不明（1）", "名称不明（2）"]);
 
-  const boxes = ["移動先B", "移動先B", "移動先B（1）"].map((name) =>
+  const namedBoxes = ["移動先B", "移動先B", "移動先B（1）"].map((name) =>
     collectionResourceSchema.parse({
       schemaVersion: 1,
       revision: 0,
@@ -492,11 +492,24 @@ it("一覧表示は同種個体・同名ボックス・名称欠損を内部ID�
       name,
     }),
   );
+  const blankNamedBox: CollectionResource = {
+    schemaVersion: 1,
+    revision: 0,
+    id: crypto.randomUUID() as CollectionResource["id"],
+    kind: "box",
+    name: "   ",
+  };
+  const boxes: CollectionResource[] = [...namedBoxes, blankNamedBox];
   const boxLabels = collectionDisplayLabels(
     boxes.map((payload) => ({ payload })),
     undefined,
   );
-  expect(boxLabels).toEqual(["移動先B（2）", "移動先B（3）", "移動先B（1）"]);
+  expect(boxLabels).toEqual([
+    "移動先B（2）",
+    "移動先B（3）",
+    "移動先B（1）",
+    "名称不明",
+  ]);
   for (const id of boxes.map(({ id }) => id))
     for (const label of boxLabels) expect(label).not.toContain(id);
 });
