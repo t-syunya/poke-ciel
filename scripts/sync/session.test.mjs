@@ -2449,6 +2449,15 @@ test("collection discovery validates pagination without granting edit capabiliti
     name: "Box",
   };
   const item = { resourceId: resource.id, revision: 0, payload: resource };
+  const missingNameItem = {
+    ...item,
+    payload: {
+      schemaVersion: resource.schemaVersion,
+      revision: resource.revision,
+      id: resource.id,
+      kind: resource.kind,
+    },
+  };
   let page = { items: [item], nextCursor: "v1.a+/=" };
   let requested;
   f.session.request = async (url, options) => {
@@ -2476,6 +2485,7 @@ test("collection discovery validates pagination without granting edit capabiliti
     { items: [item, item], nextCursor: null },
     { items: [{ ...item, revision: 1 }], nextCursor: null },
     { items: [{ ...item, resourceId: crypto.randomUUID() }], nextCursor: null },
+    { items: [missingNameItem], nextCursor: null },
     { items: Array(51).fill(item), nextCursor: null },
     { items: null, nextCursor: null },
     { items: [], nextCursor: 1 },
