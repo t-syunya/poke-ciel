@@ -15,6 +15,7 @@ import { runDatabaseBackup } from "../../packages/database/src/backup-job.mjs";
 import { cutoverRestoredDatabase } from "../../packages/database/src/cutover.mjs";
 import { Resources } from "../../packages/database/src/resources.mjs";
 import { finishBattle } from "../../packages/domain/src/battle.ts";
+import { TEMPORARY_MS } from "../../packages/storage/src/retention.mjs";
 import { battleResource } from "../../tests/fixtures/battle-resource.mjs";
 
 function fixture(t) {
@@ -2139,6 +2140,109 @@ test("expiry boundary, corrupt hash, unknown tables and broken references never 
     backupDatabase(source.db, store, "g2", 20, 20),
     /expiry/,
   );
+});
+
+test("expired scheduled backups never restore or resurrect deleted resources at the seven-day boundary", async (t) => {
+  const source = fixture(t);
+  const restored = fixture(t);
+  const expired = fixture(t);
+  seed(source.sql);
+  source.sql.exec(`INSERT INTO account VALUES
+      ('account','account','discord','u',NULL,NULL,NULL,NULL,NULL,NULL,NULL,1,1);
+    INSERT INTO verification VALUES ('verification','identifier','value',999,1,1);
+    INSERT INTO invitations VALUES ('invited@example.test',999);
+    INSERT INTO resource_leases VALUES ('${activeId}','lease',999);`);
+  const store = bucket();
+  const scheduledTime = 10;
+  const expiresAt = scheduledTime + TEMPORARY_MS;
+  const env = {
+    DB: source.db,
+    BACKUP: store,
+    BACKUP_RETENTION_MS: String(TEMPORARY_MS),
+  };
+  const saved = await runDatabaseBackup(env, { scheduledTime }, scheduledTime);
+  assert.equal(saved.expiresAt, expiresAt);
+  const path = `database/${saved.id}.json`;
+  const archive = store.data.get(path);
+  const longTermTables = [
+    "user",
+    "resource_access",
+    "resources",
+    "resource_mutations",
+  ];
+  const excludedTables = [
+    "session",
+    "account",
+    "verification",
+    "invitations",
+    "resource_leases",
+  ];
+  const snapshot = (sql, tables) =>
+    Object.fromEntries(
+      tables.map((table) => [
+        table,
+        sql.prepare(`SELECT * FROM "${table}" ORDER BY 1,2`).all(),
+      ]),
+    );
+  for (const table of excludedTables)
+    assert.equal(
+      source.sql.prepare(`SELECT count(*) AS n FROM "${table}"`).get().n,
+      1,
+    );
+  assert.deepEqual(
+    Object.keys(JSON.parse(JSON.parse(archive).body).data).sort(),
+    [...longTermTables].sort(),
+  );
+  await restoreDatabase(store, saved.id, restored.db, expiresAt - 1);
+  assert.deepEqual(
+    snapshot(restored.sql, longTermTables),
+    snapshot(source.sql, longTermTables),
+  );
+  for (const table of excludedTables)
+    assert.equal(
+      restored.sql.prepare(`SELECT count(*) AS n FROM "${table}"`).get().n,
+      0,
+    );
+  source.sql.exec(`UPDATE resources
+    SET revision=revision+1,deleted_at=12,
+      payload=json_set(payload,'$.revision',revision+1)
+    WHERE id='${activeId}'`);
+  assert.equal(
+    source.sql
+      .prepare(`SELECT deleted_at FROM resources WHERE id='${activeId}'`)
+      .get().deleted_at,
+    12,
+  );
+  const sourceBefore = snapshot(source.sql, [
+    ...longTermTables,
+    ...excludedTables,
+  ]);
+  for (const now of [expiresAt, expiresAt + 1]) {
+    await assert.rejects(
+      restoreDatabase(store, saved.id, expired.db, now),
+      /backup_version_or_expiry/,
+    );
+    await assert.rejects(
+      restoreDatabaseAgainstAuthority(
+        store,
+        saved.id,
+        expired.db,
+        now,
+        source.db,
+      ),
+      /backup_version_or_expiry/,
+    );
+  }
+  assert.deepEqual(
+    snapshot(source.sql, [...longTermTables, ...excludedTables]),
+    sourceBefore,
+  );
+  for (const table of [...longTermTables, ...excludedTables])
+    assert.equal(
+      expired.sql.prepare(`SELECT count(*) AS n FROM "${table}"`).get().n,
+      0,
+    );
+  assert.equal(store.data.get(path), archive);
 });
 
 test("failed archive write can retry and auth-only targets remain untouched", async (t) => {
