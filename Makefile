@@ -9,6 +9,29 @@ check:
 	@if git rev-parse --verify -q HEAD >/dev/null; then git show --format= --check HEAD; fi
 	node --run check
 
+.PHONY: check-suite check-unit check-static check-contracts
+check-suite: check-unit check-static check-contracts
+
+check-unit:
+	node --run test
+
+check-static:
+	node --run lint
+	node --run typecheck
+	node --run build
+
+check-contracts:
+	node --run check:inference
+	node --run check:storage
+	node --run check:sync
+	node --run check:domain
+	node --run check:master
+	node --run check:hp
+	node --run check:planning
+	node --run check:infra
+	node --run check:capacity
+	node --run check:automation
+
 check-browser: check
 	node --run test:e2e
 
