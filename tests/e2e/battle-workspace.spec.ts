@@ -2066,6 +2066,12 @@ test("計算対象を切り替えると中央列の場と双方の技が追従�
   });
 
   const center = workspace.locator(".battle-center");
+  const ownFieldName = ownField.locator(
+    ".pokemon-frame > span:not(.pokemon-placeholder)",
+  );
+  const opponentFieldName = opponentField.locator(
+    ".pokemon-frame > span:not(.pokemon-placeholder)",
+  );
   for (const width of [1440, 1050, 650, 390]) {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
     const centerBox = await center.boundingBox();
@@ -2089,9 +2095,11 @@ test("計算対象を切り替えると中央列の場と双方の技が追従�
       .toEqual({ columnFits: true, contentFits: true });
     await expect(ownTarget).toBeVisible();
     await expect(opponentTarget).toBeVisible();
-    await expect(ownField).toContainText(longTargetNames.ownB);
+    await expect(ownFieldName).toBeVisible();
+    await expect(ownFieldName).toContainText(longTargetNames.ownB);
     await expect(ownField).toContainText(`実際の場: ${longTargetNames.ownA}`);
-    await expect(opponentField).toContainText(longTargetNames.oppB);
+    await expect(opponentFieldName).toBeVisible();
+    await expect(opponentFieldName).toContainText(longTargetNames.oppB);
     await expect(opponentField).toContainText(
       `実際の場: ${longTargetNames.oppA}`,
     );
@@ -2232,9 +2240,6 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
   };
   const frame = workspace.locator(".battle-own .pokemon-frame").first();
   await frame.scrollIntoViewIfNeeded();
-  await expect(frame).toContainText("画像を表示できません");
-  await expect(frame).toContainText("名称不明");
-  await expect(frame.locator(".pokemon-placeholder")).toBeVisible();
   type ColumnBoxes = Awaited<ReturnType<typeof measureColumns>>;
   const verifyNameControlSeparation = async () => {
     const overlaps = await workspace
@@ -2314,6 +2319,13 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
     );
     await expect(fieldName).toBeVisible();
     await expect(fieldName).toContainText("名称不明");
+    const frameName = frame.locator(":scope > span:not(.pokemon-placeholder)");
+    await expect(frameName).toBeVisible();
+    await expect(frameName).toContainText("名称不明");
+    await expect(frame.locator(".pokemon-placeholder")).toBeVisible();
+    await expect(
+      frame.locator("small", { hasText: "画像を表示できません" }),
+    ).toBeVisible();
     await verifyNameControlSeparation();
   };
   const verifySingleColumn = (layout: ColumnBoxes) => {
@@ -2473,8 +2485,12 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
       frame,
       field.locator(".battle-side-own .pokemon-frame"),
     ]) {
-      await expect(hpFrame.locator(".battle-hp")).toHaveText("HP: 不明");
-      await expect(hpFrame).toContainText("HPゲージ未確認");
+      const hp = hpFrame.locator(".battle-hp");
+      await expect(hp).toBeVisible();
+      await expect(hp).toHaveText("HP: 不明");
+      await expect(
+        hpFrame.getByText("HPゲージ未確認", { exact: true }),
+      ).toBeVisible();
     }
     await verifyColumnsFit(width, await measureColumns());
   }
@@ -2633,11 +2649,14 @@ test("対戦を復元し、HPと仮想を独立保存して再読込・Undo・�
       width,
       height: width === 390 ? 844 : 1000,
     });
+    await expect(virtualHp).toBeVisible();
     await expect(virtualHp).toHaveValue("0");
-    await expect(frame.locator(".battle-hp")).toHaveText("HP: 75 / 100");
-    await expect(
-      field.locator(".battle-side-own .pokemon-frame .battle-hp"),
-    ).toHaveText("HP: 75 / 100");
+    const actualHp = frame.locator(".battle-hp");
+    const fieldHp = field.locator(".battle-side-own .pokemon-frame .battle-hp");
+    await expect(actualHp).toBeVisible();
+    await expect(actualHp).toHaveText("HP: 75 / 100");
+    await expect(fieldHp).toBeVisible();
+    await expect(fieldHp).toHaveText("HP: 75 / 100");
     expect(
       await virtualStates.evaluate(
         (element) => element.scrollWidth <= element.clientWidth + 1,
