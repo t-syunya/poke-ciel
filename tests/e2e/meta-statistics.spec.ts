@@ -1,7 +1,34 @@
 import { expect, type Locator, test } from "@playwright/test";
 import { normalizeSynthetic } from "../../packages/meta/src/index";
 
+async function expectMetaLabels(region: Locator) {
+  const moveCard = region.locator('.meta-category[aria-label="技"]');
+  const missingCard = region.locator('.meta-category[aria-label="持ち物"]');
+  const unpublishedCard = region.locator('.meta-category[aria-label="特性"]');
+  await expect(moveCard).toHaveAttribute("data-state", "fresh");
+  await expect(moveCard.getByText("合成技: 0%")).toBeVisible();
+  await expect(missingCard).toHaveAttribute("data-state", "missing");
+  const missingStatus = missingCard.getByText("欠損あり", { exact: true });
+  await expect(missingStatus).toHaveAttribute("data-tone", "missing");
+  await expect(missingStatus).toBeVisible();
+  await expect(missingCard.getByText("割合不明")).toBeVisible();
+  await expect(
+    missingCard.getByText(
+      "欠損を含む長い日本語の名前が環境統計カードから横に溢れないことを確かめる持ち物",
+    ),
+  ).toBeVisible();
+  await expect(unpublishedCard).toHaveAttribute("data-state", "unpublished");
+  const unpublishedStatus = unpublishedCard.getByText("掲載データなし", {
+    exact: true,
+  });
+  await expect(unpublishedStatus).toHaveAttribute("data-tone", "neutral");
+  await expect(unpublishedStatus).toBeVisible();
+  await expect(unpublishedCard).not.toContainText("0%");
+  await expect(unpublishedCard).not.toContainText("0件");
+}
+
 async function expectMetaLayout(region: Locator, width: number) {
+  await expectMetaLabels(region);
   const columns = await region
     .locator(".meta-categories")
     .evaluate(
@@ -12,17 +39,28 @@ async function expectMetaLayout(region: Locator, width: number) {
   expect(columns).toBe(width > 800 ? 2 : 1);
   const cards = region.locator(".meta-category");
   await expect(cards).toHaveCount(6);
-  const [first, second] = await Promise.all([
-    cards.nth(0).boundingBox(),
-    cards.nth(1).boundingBox(),
-  ]);
-  if (!first || !second) throw new Error("Missing category card");
+  const boxes = [];
+  for (let index = 0; index < 6; index++) {
+    const box = await cards.nth(index).boundingBox();
+    if (!box) throw new Error("Missing category card");
+    boxes.push(box);
+  }
   if (width > 800) {
-    expect(Math.abs(first.y - second.y)).toBeLessThanOrEqual(2);
-    expect(first.x + first.width).toBeLessThanOrEqual(second.x + 1);
+    for (let index = 0; index < boxes.length; index += 2) {
+      const left = boxes[index];
+      const right = boxes[index + 1];
+      if (!left || !right) throw new Error("Missing category card");
+      expect(Math.abs(left.y - right.y)).toBeLessThanOrEqual(2);
+      expect(left.x + left.width).toBeLessThanOrEqual(right.x + 1);
+    }
   } else {
-    expect(Math.abs(first.x - second.x)).toBeLessThanOrEqual(2);
-    expect(first.y + first.height).toBeLessThanOrEqual(second.y + 1);
+    for (let index = 1; index < boxes.length; index++) {
+      const previous = boxes[index - 1];
+      const current = boxes[index];
+      if (!previous || !current) throw new Error("Missing category card");
+      expect(Math.abs(previous.x - current.x)).toBeLessThanOrEqual(2);
+      expect(previous.y + previous.height).toBeLessThanOrEqual(current.y + 1);
+    }
   }
   const fit = await region.locator(".meta-content").evaluate((content) => {
     const elements = [
@@ -43,7 +81,7 @@ async function expectMetaLayout(region: Locator, width: number) {
   expect(fit.overflows).toEqual([]);
 }
 
-test("認証後だけ環境統計を表示し、フォルム切替と未確認ソースを安全に扱う", async ({
+test("TASK-116 認証後だけ環境統計を表示し、フォルム切替と未確認ソースを安全に扱う", async ({
   page,
 }) => {
   const now = Date.now();
@@ -130,21 +168,6 @@ test("認証後だけ環境統計を表示し、フォルム切替と未確認�
   await expect(region).toContainText("合成技: 0%");
   await expect(region).toContainText("実統計ではありません");
   await expect(region).toContainText("旧正常版");
-  const moveCard = region.locator('.meta-category[aria-label="技"]');
-  const missingCard = region.locator('.meta-category[aria-label="持ち物"]');
-  const unpublishedCard = region.locator('.meta-category[aria-label="特性"]');
-  await expect(moveCard).toHaveAttribute("data-state", "fresh");
-  await expect(moveCard).toContainText("合成技: 0%");
-  await expect(missingCard).toHaveAttribute("data-state", "missing");
-  await expect(missingCard).toContainText("欠損あり");
-  await expect(missingCard).toContainText(
-    "欠損を含む長い日本語の名前が環境統計カードから横に溢れないことを確かめる持ち物",
-  );
-  await expect(missingCard).toContainText("割合不明");
-  await expect(unpublishedCard).toHaveAttribute("data-state", "unpublished");
-  await expect(unpublishedCard).toContainText("掲載データなし");
-  await expect(unpublishedCard).not.toContainText("0%");
-  await expect(unpublishedCard).not.toContainText("0件");
   const summary = region.locator(".meta-summary");
   const details = summary.getByText("環境統計の詳細", { exact: true });
   const version = summary.locator("code");
@@ -158,8 +181,16 @@ test("認証後だけ環境統計を表示し、フォルム切替と未確認�
   const staleTone = await staleStatus.getAttribute("data-tone");
   await page.setViewportSize({ width: 1440, height: 900 });
   await expectMetaLayout(region, 1440);
+  await page.screenshot({
+    path: test.info().outputPath("task-116-statistics-1440.png"),
+    fullPage: true,
+  });
   await page.setViewportSize({ width: 390, height: 844 });
   await expectMetaLayout(region, 390);
+  await page.screenshot({
+    path: test.info().outputPath("task-116-statistics-390.png"),
+    fullPage: true,
+  });
   await page.setViewportSize({ width: 1440, height: 900 });
   currentVersion = "c".repeat(64);
   currentStatus = "fresh";

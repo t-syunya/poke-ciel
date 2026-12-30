@@ -7,7 +7,11 @@ const viewports = [
   { label: "狭幅", width: 390, height: 844 },
 ] as const;
 
-async function expectDataManagementLayout(management: Locator, width: number) {
+async function expectDataManagementLayout(
+  management: Locator,
+  width: number,
+  expectConflictGrid = true,
+) {
   const layout = await management.evaluate((element) => {
     const container = element.getBoundingClientRect();
     const cards = Array.from(
@@ -28,17 +32,26 @@ async function expectDataManagementLayout(management: Locator, width: number) {
         overflow: card.scrollWidth - card.clientWidth,
       };
     });
+    const conflicts = element.querySelector<HTMLElement>(
+      ".data-management-conflicts",
+    );
     return {
       documentWidth: document.documentElement.scrollWidth,
       containerOverflow: element.scrollWidth - element.clientWidth,
       containerLeft: container.left,
       containerRight: container.right,
+      conflictColumns: conflicts
+        ? getComputedStyle(conflicts).gridTemplateColumns.trim().split(/\s+/)
+            .length
+        : null,
       cards,
     };
   });
   expect(layout.documentWidth).toBeLessThanOrEqual(width);
   expect(layout.containerOverflow).toBeLessThanOrEqual(1);
   expect(layout.cards.length).toBeGreaterThanOrEqual(2);
+  if (expectConflictGrid)
+    expect(layout.conflictColumns).toBe(width > 800 ? 2 : 1);
   for (const card of layout.cards) {
     expect(card.background).toBe("rgb(255, 255, 255)");
     expect(card.borderRadius).toBe("13px");
@@ -54,7 +67,7 @@ async function expectDataManagementLayout(management: Locator, width: number) {
 }
 
 for (const viewport of viewports) {
-  test(`データ管理のカードと同期失敗後の再試行を保持する（${viewport.label}）`, async ({
+  test(`TASK-116 データ管理のカードと同期失敗後の再試行を保持する（${viewport.label}）`, async ({
     page,
   }) => {
     const now = Date.now();
@@ -82,7 +95,7 @@ for (const viewport of viewports) {
     const management = page.locator(".data-management");
     await expect(management).toBeVisible();
     await expect(page.getByText("未同期 0 件", { exact: true })).toBeVisible();
-    await expectDataManagementLayout(management, viewport.width);
+    await expectDataManagementLayout(management, viewport.width, false);
 
     const draft = management.getByLabel("新規保存する情報のJSON");
     const retained = '{"kind":"observation","draft":"保存前の下書き"}';
@@ -91,6 +104,10 @@ for (const viewport of viewports) {
     await page.clock.runFor(5000);
     const status = page.getByRole("region", { name: "同期状態", exact: true });
     await expect(status).toContainText("同期失敗");
+    await expect(status.locator(".ui-status").first()).toHaveAttribute(
+      "data-tone",
+      "missing",
+    );
     const retry = status.getByRole("button", {
       name: "同期を再試行",
       exact: true,
@@ -98,6 +115,13 @@ for (const viewport of viewports) {
     await expect(retry).toBeEnabled();
     await expect(draft).toBeHidden();
     await expect(draft).toHaveValue(retained);
+    await expectDataManagementLayout(management, viewport.width, false);
+    await page.screenshot({
+      path: test
+        .info()
+        .outputPath(`task-116-data-management-${viewport.width}.png`),
+      fullPage: true,
+    });
 
     authority = "delayed";
     await retry.click();
@@ -110,6 +134,10 @@ for (const viewport of viewports) {
     await expect(draft).toHaveValue(retained);
     releaseRetry();
     await expect(status).toContainText("同期済み");
+    await expect(status.locator(".ui-status").first()).toHaveAttribute(
+      "data-tone",
+      "success",
+    );
     await expect(page.getByText("未同期 0 件", { exact: true })).toBeVisible();
     await expect(draft).toBeVisible();
     await expect(draft).toHaveValue(retained);
