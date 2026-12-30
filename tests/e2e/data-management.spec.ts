@@ -1,6 +1,6 @@
 import { expect, type Locator, test } from "@playwright/test";
 import build from "../fixtures/domain/build-v1.json";
-import { switchWorkspace } from "./helpers/workspace";
+import { mockOwner, switchWorkspace } from "./helpers/workspace";
 
 const viewports = [
   { label: "広幅", width: 1440, height: 900 },
@@ -125,9 +125,7 @@ test("保存要求の503後、再送可能時刻を過ぎた手動再試行で�
   await page.clock.pauseAt(now + 1000);
   const ownerId = "data-management-save-retry";
   let saveRequests = 0;
-  await page.route("**/api/me", (route) =>
-    route.fulfill({ json: { id: ownerId } }),
-  );
+  await mockOwner(page, ownerId);
   await page.route(`**/api/resources/${build.id}`, (route) =>
     route.fulfill({
       json: { resourceId: build.id, revision: build.revision, payload: build },
