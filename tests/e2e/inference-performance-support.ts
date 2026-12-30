@@ -115,30 +115,98 @@ function missingConditions<
   );
 }
 
-function summarize(values: number[]) {
+export function summarizePerformanceSamples(
+  values: number[],
+  budgetMs: number,
+) {
   const sorted = [...values].sort((left, right) => left - right);
   const complete = values.length === measurementIterations;
+  const p95Ms =
+    sorted.length > 0
+      ? (sorted[Math.ceil(sorted.length * 0.95) - 1] ?? null)
+      : null;
   return {
     samplesMs: values,
     sampleCount: values.length,
     complete,
-    p95Ms:
-      sorted.length > 0 ? sorted[Math.ceil(sorted.length * 0.95) - 1] : null,
-    maxMs: sorted.length > 0 ? sorted[sorted.length - 1] : null,
+    p95Ms,
+    maxMs: sorted.length > 0 ? (sorted[sorted.length - 1] ?? null) : null,
+    budgetMs,
+    p95OverBudget: p95Ms === null ? null : p95Ms > budgetMs,
   };
 }
 
 export function summarizeRangeSamples(state: PerformanceState) {
+  const budgetMs = latencyBudgetsMs[state.range];
   return Object.fromEntries(
     inferencePhases.map((phase) => [
       phase,
-      summarize(
+      summarizePerformanceSamples(
         state.measurements
           .filter((measurement) => measurement.phase === phase)
           .map((measurement) => measurement.elapsedMs),
+        budgetMs,
       ),
     ]),
-  ) as Record<DocumentPhase, ReturnType<typeof summarize>>;
+  ) as Record<DocumentPhase, ReturnType<typeof summarizePerformanceSamples>>;
+}
+
+export function performanceFailures(
+  state: PerformanceState,
+  { enforceLatency }: { enforceLatency: boolean },
+) {
+  const failures: string[] = [];
+  const samples = summarizeRangeSamples(state);
+  for (const phase of inferencePhases) {
+    const sample = samples[phase];
+    if (sample.sampleCount !== measurementIterations)
+      failures.push(
+        `計測件数不一致（${state.range}/${phase}）: ${sample.sampleCount}件（期待 ${measurementIterations}件）`,
+      );
+    const invalidSamples = sample.samplesMs.filter(
+      (elapsedMs) => !Number.isFinite(elapsedMs) || elapsedMs <= 0,
+    ).length;
+    if (invalidSamples)
+      failures.push(
+        `計測値不正（${state.range}/${phase}）: 正の有限値でない試料が${invalidSamples}件`,
+      );
+    if (enforceLatency && sample.p95Ms === null)
+      failures.push(
+        `速度判定不能（${state.range}/${phase}）: p95を算出できません`,
+      );
+    else if (
+      enforceLatency &&
+      sample.p95Ms !== null &&
+      sample.p95Ms > sample.budgetMs
+    )
+      failures.push(
+        `速度目標未達（${state.range}/${phase}）: p95 ${sample.p95Ms}ms（目標 ${sample.budgetMs}ms）`,
+      );
+  }
+  for (const missing of missingConditions(state.range, state.audits))
+    failures.push(
+      `候補監査欠測（${missing.range}/${missing.phase}/${missing.iteration}）`,
+    );
+  const expected = expectedCandidateAudits[state.range];
+  for (const sample of state.audits) {
+    const mismatches: string[] = [];
+    const expectedDisplay = state.range === "initial" ? "cutoff" : "complete";
+    if (sample.display !== expectedDisplay)
+      mismatches.push(`表示 ${sample.display}（期待 ${expectedDisplay}）`);
+    if (sample.visited !== expected.visited)
+      mismatches.push(`訪問 ${sample.visited}（期待 ${expected.visited}）`);
+    if (sample.supplied !== expected.supplied)
+      mismatches.push(`供給 ${sample.supplied}（期待 ${expected.supplied}）`);
+    if (sample.results !== sample.supplied)
+      mismatches.push(`結果数 ${sample.results}（期待 ${sample.supplied}）`);
+    if (sample.falseExclusions !== 0)
+      mismatches.push(`候補誤除外 ${sample.falseExclusions}（期待 0）`);
+    if (mismatches.length)
+      failures.push(
+        `候補監査不一致（${sample.range}/${sample.phase}/${sample.iteration}）: ${mismatches.join("、")}`,
+      );
+  }
+  return failures;
 }
 
 export function performanceReport(
@@ -200,6 +268,24 @@ export async function collectPerformanceSeries(
     }
   }
   if (evidenceError) throw evidenceError.error;
+}
+
+export function createPerformanceEvidenceSaver(write: () => Promise<void>) {
+  let pending: Promise<void> | undefined;
+  const start = () => {
+    pending ??= Promise.resolve().then(write);
+    return pending;
+  };
+  return {
+    save: start,
+    saveIfPending: async () => {
+      if (!pending) {
+        await start();
+        return;
+      }
+      await pending.catch(() => undefined);
+    },
+  };
 }
 
 export async function recordConditionEvidence(

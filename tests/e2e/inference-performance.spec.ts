@@ -1,21 +1,23 @@
 import { writeFileSync } from "node:fs";
 import { cpus, release, totalmem } from "node:os";
 import { expect, test } from "@playwright/test";
-import type { InferenceResult } from "../../packages/domain/src/index";
+import {
+  type InferenceResult,
+  showdownIdSchema,
+} from "../../packages/domain/src/index";
 import catalog from "../fixtures/m04-catalog.json";
 import { prepareInference } from "./inference-fixture";
 import {
   collectPerformanceSeries,
+  createPerformanceEvidenceSaver,
   createPerformanceState,
   expectedCandidateAudits,
-  inferencePhases,
+  type inferencePhases,
   inferenceRanges,
-  latencyBudgetsMs,
-  measurementIterations,
   parseCandidateAudit,
+  performanceFailures,
   performanceReport,
   recordConditionEvidence,
-  summarizeRangeSamples,
   visitLimits,
 } from "./inference-performance-support";
 
@@ -32,6 +34,16 @@ const fixtureDescription =
   "inference-fixture.ts: synthetic alpha/beta, expanded 4-move learnset, initial 128 visits, detail 1024 visits, verified observation with unverified calculation";
 const scopeDescription =
   "Submit to rendered final result, including catalog/meta HTTP fixtures and Worker bootstrap. Cold: new document; warm: same document after cancellation. Every submission creates a fresh Worker; page.route disables browser HTTP cache. The verified synthetic observation enters the product calculation path, while the product calculation remains unverified and candidates are retained. Initial range selects 128 visits and cuts off; detail selects 1024 visits and completes the expanded fixture. Cached-estimate 50ms target is unmeasured; no network or engine accuracy claim.";
+
+let pendingEvidenceSave: (() => Promise<void>) | undefined;
+
+test.describe.configure({ retries: 0 });
+
+test.afterEach(async () => {
+  const save = pendingEvidenceSave;
+  pendingEvidenceSave = undefined;
+  await save?.();
+});
 
 for (const range of inferenceRanges) {
   const label = range === "initial" ? "初期範囲" : "詳細探索";
@@ -164,149 +176,160 @@ for (const range of inferenceRanges) {
       });
     };
 
-    await collectPerformanceSeries(state, measureCondition, saveEvidence);
+    const evidenceSaver = createPerformanceEvidenceSaver(saveEvidence);
+    pendingEvidenceSave = evidenceSaver.saveIfPending;
+    await collectPerformanceSeries(state, measureCondition, evidenceSaver.save);
 
-    expect(writes).toHaveLength(0);
-    expect(state.measurements).toHaveLength(measurementIterations * 2);
-    expect(state.audits).toHaveLength(measurementIterations * 2);
-    const samples = summarizeRangeSamples(state);
-    for (const phase of inferencePhases) {
-      expect(samples[phase].sampleCount).toBe(measurementIterations);
-      expect(samples[phase].complete).toBe(true);
-      expect(
-        samples[phase].samplesMs.every(
-          (elapsedMs) => Number.isFinite(elapsedMs) && elapsedMs > 0,
-        ),
-      ).toBe(true);
-      if (process.env.POKECIEL_PERFORMANCE_ENV !== "shared-ubuntu") {
-        const p95Ms = samples[phase].p95Ms;
-        if (p95Ms === null) throw new Error("p95を算出できませんでした");
-        expect(p95Ms).toBeLessThanOrEqual(latencyBudgetsMs[range]);
-      }
-    }
-    const expected = expectedCandidateAudits[range];
-    for (const sample of state.audits) {
-      if (sample.range === "initial") {
-        expect(sample.display).toBe("cutoff");
-        expect(sample.visited).toBe(visitLimits.initial);
-      } else {
-        expect(sample.display).toBe("complete");
-        expect(sample.visited).toBeGreaterThan(visitLimits.initial);
-        expect(sample.visited).toBeLessThanOrEqual(sample.limit);
-      }
-      expect(sample.visited).toBe(expected.visited);
-      expect(sample.supplied).toBe(expected.supplied);
-      expect(sample.results).toBe(sample.supplied);
-      expect(sample.falseExclusions).toBe(0);
-    }
+    const failures = performanceFailures(state, {
+      enforceLatency: process.env.POKECIEL_PERFORMANCE_ENV !== "shared-ubuntu",
+    });
+    if (writes.length) failures.push(`保存要求 ${writes.length}件（期待 0件）`);
+    expect(failures).toEqual([]);
   });
 }
 
-test("実Workerのresultメッセージで生成打切りと候補保持を確認する", async ({
-  page,
-}) => {
-  await page.addInitScript(() => {
-    const NativeWorker = window.Worker;
-    const evidence = { results: [] as ObservedWorkerResult[] };
-    Object.assign(window, { inferenceWorkerEvidence: evidence });
-    window.Worker = class extends NativeWorker {
-      constructor(url: string | URL, options?: WorkerOptions) {
-        super(url, options);
-        this.addEventListener("message", (event) => {
-          if (
-            event.data?.kind === "result" &&
-            event.data.payload &&
-            "targetPokemonId" in event.data.payload
-          )
-            evidence.results.push(event.data);
-        });
-      }
-    };
-  });
-  const { open, observation } = await prepareInference(
+for (const range of inferenceRanges) {
+  const label = range === "initial" ? "生成打切り" : "詳細探索の生成完了";
+  test(`実Workerのresultメッセージで${label}と候補保持を確認する`, async ({
     page,
-    false,
-    false,
-    true,
-    true,
-    { verifiedObservation: true },
-  );
-  await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "機能切り替え" })
-    .getByRole("button", { name: "データ管理", exact: true })
-    .click();
-  await open();
-  const view = page.getByRole("region", {
-    name: "観測からの推定",
-    exact: true,
-  });
-  await view.getByRole("button", { name: "観測の推定を実行" }).click();
-  await expect(view.getByText(/^候補数: \d+$/)).toBeVisible();
-  const evidence = await page.evaluate(
-    () =>
-      (
-        window as unknown as {
-          inferenceWorkerEvidence: { results: ObservedWorkerResult[] };
+  }) => {
+    await page.addInitScript(() => {
+      const NativeWorker = window.Worker;
+      const evidence = { results: [] as ObservedWorkerResult[] };
+      Object.assign(window, { inferenceWorkerEvidence: evidence });
+      window.Worker = class extends NativeWorker {
+        constructor(url: string | URL, options?: WorkerOptions) {
+          super(url, options);
+          this.addEventListener("message", (event) => {
+            if (
+              event.data?.kind === "result" &&
+              event.data.payload &&
+              "targetPokemonId" in event.data.payload
+            )
+              evidence.results.push(event.data);
+          });
         }
-      ).inferenceWorkerEvidence,
-  );
-  expect(evidence.results).toHaveLength(1);
-  const observed = evidence.results[0];
-  if (!observed) throw new Error("推定Workerのresultを取得できませんでした");
-  const result = observed.payload;
-  const generation = result.search.generation;
-  expect(observation.reliability).toBe("verified");
-  expect(generation).toMatchObject({
-    kind: "finite-profiles",
-    visited: 128,
-    complete: false,
+      };
+    });
+    const { open, observation } = await prepareInference(
+      page,
+      false,
+      false,
+      true,
+      true,
+      { verifiedObservation: true },
+    );
+    await page.goto("/");
+    await page
+      .getByRole("navigation", { name: "機能切り替え" })
+      .getByRole("button", { name: "データ管理", exact: true })
+      .click();
+    await open();
+    const view = page.getByRole("region", {
+      name: "観測からの推定",
+      exact: true,
+    });
+    await view
+      .getByLabel("候補生成の訪問上限")
+      .selectOption(String(visitLimits[range]));
+    await view.getByRole("button", { name: "観測の推定を実行" }).click();
+    await expect(view.getByText(/^候補数: \d+$/)).toBeVisible();
+    const evidence = await page.evaluate(
+      () =>
+        (
+          window as unknown as {
+            inferenceWorkerEvidence: { results: ObservedWorkerResult[] };
+          }
+        ).inferenceWorkerEvidence,
+    );
+    expect(evidence.results).toHaveLength(1);
+    const observed = evidence.results[0];
+    if (!observed) throw new Error("推定Workerのresultを取得できませんでした");
+    const result = observed.payload;
+    const generation = result.search.generation;
+    const expected = expectedCandidateAudits[range];
+    expect(observation.reliability).toBe("verified");
+    expect(generation).toMatchObject({
+      kind: "finite-profiles",
+      visited: expected.visited,
+      complete: range === "detail",
+      candidates: expected.supplied,
+    });
+    expect(result.search.cutoffReason).toBe(
+      range === "initial" ? "generation-visit-limit" : null,
+    );
+    expect(result.candidates).toHaveLength(expected.supplied);
+    const target = result.candidates.find(
+      ({ build }) => build.id === observation.targetPokemonId,
+    );
+    expect(target).toBeDefined();
+    expect(target).toMatchObject({
+      build: {
+        id: observation.targetPokemonId,
+        speciesId: observation.context.attacker.speciesId,
+        level: observation.context.attacker.level,
+        natureId: observation.context.attacker.natureId,
+        statPoints: observation.context.attacker.statPoints,
+        abilityId: observation.context.attacker.abilityId,
+        itemId: observation.context.attacker.itemId,
+        moves: observation.context.attacker.moves,
+      },
+    });
+    expect(
+      result.candidates.some(({ build }) => build.moves.length === 4),
+    ).toBe(true);
+    expect(result.evidence).toHaveLength(result.candidates.length);
+    const observedMove = showdownIdSchema.parse(observation.context.moveId);
+    const withoutObservedMove = result.candidates.filter(
+      ({ build }) => !build.moves.includes(observedMove),
+    );
+    const withObservedMove = result.candidates.filter(({ build }) =>
+      build.moves.includes(observedMove),
+    );
+    expect(withoutObservedMove.length).toBeGreaterThan(0);
+    expect(withObservedMove.length).toBeGreaterThan(0);
+    const reasonsByCandidate = new Map(
+      result.evidence?.map((row) => [row.candidateId, row.reason]),
+    );
+    expect(
+      result.evidence?.every((row) => !row.applied && row.likelihood === null),
+    ).toBe(true);
+    expect(
+      withoutObservedMove.every(
+        ({ build }) =>
+          reasonsByCandidate.get(build.id) === "unsupported-calculation",
+      ),
+    ).toBe(true);
+    expect(
+      withObservedMove.every(
+        ({ build }) =>
+          reasonsByCandidate.get(build.id) === "unverified-calculation",
+      ),
+    ).toBe(true);
+    expect(result.evidence).toContainEqual(
+      expect.objectContaining({
+        candidateId: observation.targetPokemonId,
+        observationId: observation.id,
+        eventId: observation.eventId,
+        applied: false,
+        likelihood: null,
+        reason: "unverified-calculation",
+      }),
+    );
+    await expect(view).toContainText(
+      `生成訪問 ${expected.visited} 組、供給 ${expected.supplied} 件。${
+        range === "initial"
+          ? "生成未完了・範囲外の候補があります。"
+          : "指定範囲の生成完了。"
+      }`,
+    );
+    await expect(view.locator("output")).toContainText(
+      range === "initial"
+        ? "探索は未完了です。未探索の候補が残っています。"
+        : "指定範囲の候補を探索しました。",
+    );
+    await expect(
+      view.getByText(`候補数: ${expected.supplied}`, { exact: true }),
+    ).toBeVisible();
   });
-  expect(result.search.cutoffReason).toBe("generation-visit-limit");
-  expect(generation?.candidates).toBe(127);
-  expect(result.candidates).toHaveLength(127);
-  const target = result.candidates.find(
-    ({ build }) => build.id === observation.targetPokemonId,
-  );
-  expect(target).toBeDefined();
-  expect(target).toMatchObject({
-    build: {
-      id: observation.targetPokemonId,
-      speciesId: observation.context.attacker.speciesId,
-      level: observation.context.attacker.level,
-      natureId: observation.context.attacker.natureId,
-      statPoints: observation.context.attacker.statPoints,
-      abilityId: observation.context.attacker.abilityId,
-      itemId: observation.context.attacker.itemId,
-      moves: observation.context.attacker.moves,
-    },
-  });
-  expect(result.candidates.some(({ build }) => build.moves.length === 4)).toBe(
-    true,
-  );
-  expect(result.evidence).toHaveLength(result.candidates.length);
-  expect(
-    result.evidence?.every(
-      (row) =>
-        !row.applied &&
-        row.likelihood === null &&
-        row.reason === "unverified-calculation",
-    ),
-  ).toBe(true);
-  expect(result.evidence).toContainEqual(
-    expect.objectContaining({
-      candidateId: observation.targetPokemonId,
-      observationId: observation.id,
-      eventId: observation.eventId,
-      applied: false,
-      likelihood: null,
-      reason: "unverified-calculation",
-    }),
-  );
-  await expect(view).toContainText(
-    `生成訪問 128 組、供給 ${result.candidates.length} 件。生成未完了・範囲外の候補があります。`,
-  );
-  await expect(
-    view.getByText(`候補数: ${result.candidates.length}`, { exact: true }),
-  ).toBeVisible();
-});
+}

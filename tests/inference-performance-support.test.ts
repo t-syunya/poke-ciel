@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
   collectPerformanceSeries,
+  createPerformanceEvidenceSaver,
   createPerformanceState,
   expectedCandidateAudits,
   parseCandidateAudit,
+  performanceFailures,
   performanceReport,
   recordConditionEvidence,
+  summarizePerformanceSamples,
 } from "./e2e/inference-performance-support";
 
 describe("inference performance evidence", () => {
@@ -28,6 +31,26 @@ describe("inference performance evidence", () => {
     expect(expectedCandidateAudits).toEqual({
       initial: { visited: 128, supplied: 127 },
       detail: { visited: 211, supplied: 210 },
+    });
+  });
+
+  it("30件の順不同試料からnearest-rankのp95と最大値を区別する", () => {
+    const values = [
+      30,
+      29,
+      ...Array.from({ length: 28 }, (_, index) => index + 1),
+    ];
+    expect(summarizePerformanceSamples(values, 2000)).toMatchObject({
+      sampleCount: 30,
+      complete: true,
+      p95Ms: 29,
+      maxMs: 30,
+      budgetMs: 2000,
+      p95OverBudget: false,
+    });
+    expect(summarizePerformanceSamples(values.slice(1), 2000)).toMatchObject({
+      sampleCount: 29,
+      complete: false,
     });
   });
 
@@ -84,6 +107,80 @@ describe("inference performance evidence", () => {
       complete: false,
       p95Ms: null,
     });
+  });
+
+  it("計測が返らないまま終了しても部分証跡を終了処理から一度だけ保存する", async () => {
+    const state = createPerformanceState("detail");
+    let saveCount = 0;
+    const saver = createPerformanceEvidenceSaver(async () => {
+      saveCount++;
+      expect(performanceReport(state, {})).toMatchObject({
+        complete: false,
+        samples: {
+          detail: {
+            cold: { samplesMs: [42], sampleCount: 1, complete: false },
+          },
+        },
+      });
+    });
+    void collectPerformanceSeries(
+      state,
+      async (range, phase, iteration) => {
+        state.measurements.push({ range, phase, iteration, elapsedMs: 42 });
+        await new Promise<void>(() => {});
+      },
+      saver.save,
+    );
+
+    await saver.saveIfPending();
+    await saver.saveIfPending();
+    expect(saveCount).toBe(1);
+  });
+
+  it("両フェーズの速度目標超過と候補監査不一致をまとめて報告する", () => {
+    const state = createPerformanceState("detail");
+    for (let iteration = 1; iteration <= 30; iteration++) {
+      for (const phase of ["cold", "warm"] as const) {
+        state.measurements.push({
+          range: "detail",
+          phase,
+          iteration,
+          elapsedMs: phase === "cold" ? 2100 : 2200,
+        });
+        const invalidAudit = phase === "warm" && iteration === 1;
+        state.audits.push({
+          range: "detail",
+          phase,
+          iteration,
+          limit: 1024,
+          display: invalidAudit ? "cutoff" : "complete",
+          visited: 211,
+          supplied: 210,
+          results: invalidAudit ? 0 : 210,
+          falseExclusions: invalidAudit ? 210 : 0,
+        });
+      }
+    }
+
+    const failures = performanceFailures(state, { enforceLatency: true });
+    expect(failures).toContain(
+      "速度目標未達（detail/cold）: p95 2100ms（目標 2000ms）",
+    );
+    expect(failures).toContain(
+      "速度目標未達（detail/warm）: p95 2200ms（目標 2000ms）",
+    );
+    expect(failures).toContain(
+      "候補監査不一致（detail/warm/1）: 表示 cutoff（期待 complete）、結果数 0（期待 210）、候補誤除外 210（期待 0）",
+    );
+    expect(performanceReport(state, {}).samples.detail).toMatchObject({
+      cold: { p95Ms: 2100, budgetMs: 2000, p95OverBudget: true },
+      warm: { p95Ms: 2200, budgetMs: 2000, p95OverBudget: true },
+    });
+    expect(
+      performanceFailures(state, { enforceLatency: false }).filter((failure) =>
+        failure.startsWith("速度"),
+      ),
+    ).toEqual([]);
   });
 
   it("時間取得後の候補監査失敗では時間を残し監査だけを欠測にする", async () => {
