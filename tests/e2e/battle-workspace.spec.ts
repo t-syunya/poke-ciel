@@ -2611,6 +2611,193 @@ test("保存対戦の旧版取得失敗で最新版を要求せず、入力を�
   ).toBe(true);
 });
 
+test("オフライン編集を再送し、サーバー版を明示採用して記録版カタログを復元しても入力とUndoを保持する", async ({
+  page,
+}) => {
+  const owner = "m05-offline-reconnect-conflict-e2e";
+  const { battle } = fixture();
+  const pinned = structuredClone(catalog);
+  pinned.dataVersion = battle.versions.dataVersion;
+  pinned.master.dataVersion = pinned.dataVersion;
+  pinned.sha256 = createHash("sha256")
+    .update(encode(pinned.master))
+    .digest("hex");
+  let cloud = structuredClone(battle);
+  const serverOriginal = structuredClone({ ...battle, revision: 1 });
+  const serverPokemon = serverOriginal.latest?.pokemon[0];
+  if (!serverPokemon) throw new Error("Missing active battle fixture");
+  serverPokemon.maxHp = 80;
+  let catalogAvailable = false;
+  let connected = true;
+  const catalogRequests: string[] = [];
+  const syncBodies: string[] = [];
+  await page.route("**/api/me", (route) =>
+    connected ? route.fulfill({ json: { id: owner } }) : route.abort(),
+  );
+  await page.route("**/api/catalog**", (route) => {
+    catalogRequests.push(new URL(route.request().url()).pathname);
+    return route.fulfill(
+      catalogAvailable ? { json: pinned } : { status: 503, json: {} },
+    );
+  });
+  await page.route(`**/api/resources/${battle.id}`, (route) =>
+    route.fulfill({
+      json: { resourceId: cloud.id, revision: cloud.revision, payload: cloud },
+    }),
+  );
+  await page.route(`**/api/resources/${battle.id}/lease`, (route) =>
+    route.fulfill({
+      json: { token: "10000000-0000-4000-8000-000000000002" },
+    }),
+  );
+  await page.route("**/api/temporary/**", (route) =>
+    route.fulfill({ status: 404 }),
+  );
+  await page.route("**/api/sync", (route) => {
+    if (!connected) return route.abort();
+    const input = route.request().postDataJSON();
+    syncBodies.push(route.request().postData() ?? "");
+    if (syncBodies.length === 1) return route.abort();
+    if (input.baseRevision !== cloud.revision) {
+      return route.fulfill({
+        status: 409,
+        json: { revision: cloud.revision },
+      });
+    }
+    cloud = { ...input.payload, revision: cloud.revision + 1 };
+    return route.fulfill({
+      json: { resourceId: cloud.id, revision: cloud.revision },
+    });
+  });
+  const localMaxHp = () =>
+    page.evaluate(
+      async ({ owner, battleId }) => {
+        const db = await new Promise<IDBDatabase>((resolve, reject) => {
+          const request = indexedDB.open(`poke-ciel-battle-editor-v1:${owner}`);
+          request.onsuccess = () => resolve(request.result);
+          request.onerror = () => reject(request.error);
+        });
+        const get = db
+          .transaction("editors", "readonly")
+          .objectStore("editors")
+          .get(battleId);
+        await new Promise<void>((resolve, reject) => {
+          get.onsuccess = () => resolve();
+          get.onerror = () => reject(get.error);
+        });
+        db.close();
+        return get.result?.editor?.battle?.latest?.pokemon?.[0]?.maxHp ?? null;
+      },
+      { owner, battleId: battle.id },
+    );
+  await page.goto("/");
+  const workspace = page.getByRole("region", {
+    name: "対戦ワークスペース",
+    exact: true,
+  });
+  await workspace.getByLabel("保存対戦ID", { exact: true }).fill(battle.id);
+  await workspace.getByRole("button", { name: "開く", exact: true }).click();
+  await expect(workspace).toContainText(
+    "記録された版のカタログを取得・検証できません",
+  );
+  const maxHp = workspace.getByLabel("最大HP", { exact: true });
+  const reason = workspace.getByLabel("理由", { exact: true });
+  const memo = workspace.getByRole("textbox", { name: "メモ", exact: true });
+  connected = false;
+  await page.context().setOffline(true);
+  await expect(page.getByLabel("接続と更新")).toContainText("オフラインです");
+  await maxHp.fill("100");
+  await reason.fill("オフラインの終了理由");
+  await memo.fill("オフラインのメモ");
+  await expect(
+    workspace.getByText("端末に保存しました。", { exact: true }),
+  ).toBeVisible();
+  await expect(maxHp).toHaveValue("100");
+  await expect(reason).toHaveValue("オフラインの終了理由");
+  await expect(memo).toHaveValue("オフラインのメモ");
+  await expect.poll(localMaxHp).toBe(100);
+  expect(syncBodies).toEqual([]);
+  cloud = structuredClone(serverOriginal);
+  connected = true;
+  await page.context().setOffline(false);
+  await expect.poll(() => syncBodies.length, { timeout: 20000 }).toBe(2);
+  await expect(workspace).toContainText("クラウド同期を停止しました", {
+    timeout: 20000,
+  });
+  expect(new Set(syncBodies).size).toBe(1);
+  const wire = JSON.parse(syncBodies[0] ?? "{}");
+  expect(wire).toMatchObject({
+    schemaVersion: 1,
+    resourceId: battle.id,
+    baseRevision: 0,
+  });
+  expect(wire.mutationId).toEqual(expect.any(String));
+  expect(wire.payload.id).toBe(battle.id);
+  expect(wire.payload.own).toEqual(battle.own);
+  expect(wire.payload.latest?.pokemon[0]?.maxHp).toBe(100);
+  expect(cloud).toEqual(serverOriginal);
+  await page.waitForTimeout(3500);
+  expect(syncBodies).toHaveLength(2);
+  expect(cloud).toEqual(serverOriginal);
+  await expect(maxHp).toHaveValue("100");
+  await expect(reason).toHaveValue("オフラインの終了理由");
+  await expect(memo).toHaveValue("オフラインのメモ");
+  await expect.poll(localMaxHp).toBe(100);
+  await workspace
+    .getByRole("button", { name: "この対戦の最新版と比較", exact: true })
+    .click();
+  await expect(
+    workspace.getByRole("region", { name: "再送する端末の対戦" }),
+  ).toContainText('"maxHp": 100');
+  await expect(
+    workspace.getByRole("region", { name: "比較したサーバーの対戦" }),
+  ).toContainText('"maxHp": 80');
+  expect(syncBodies).toHaveLength(2);
+  await workspace
+    .getByRole("button", { name: "確認したサーバー版を採用", exact: true })
+    .click();
+  await expect(workspace).toContainText(
+    "確認したサーバー版を端末へ保存しました。",
+  );
+  await expect(maxHp).toHaveValue("80");
+  await expect(reason).toHaveValue("オフラインの終了理由");
+  await expect(memo).toHaveValue("オフラインのメモ");
+  await expect.poll(localMaxHp).toBe(80);
+  expect(cloud).toEqual(serverOriginal);
+  expect(syncBodies).toHaveLength(2);
+  const beforeCatalogRetry = catalogRequests.length;
+  catalogAvailable = true;
+  await workspace
+    .getByRole("button", { name: "記録版のカタログ取得を再試行", exact: true })
+    .click();
+  await expect(workspace).toContainText("記録された版のカタログを取得しました");
+  await expect(
+    workspace
+      .getByRole("combobox", { name: "現在の特性", exact: true })
+      .first(),
+  ).toBeVisible();
+  expect(catalogRequests.length).toBeGreaterThan(beforeCatalogRetry);
+  expect(
+    catalogRequests.every(
+      (path) => path === `/api/catalog/${battle.versions.dataVersion}`,
+    ),
+  ).toBe(true);
+  await expect(maxHp).toHaveValue("80");
+  await expect(reason).toHaveValue("オフラインの終了理由");
+  await expect(memo).toHaveValue("オフラインのメモ");
+  await expect.poll(localMaxHp).toBe(80);
+  expect(cloud).toEqual(serverOriginal);
+  expect(syncBodies).toHaveLength(2);
+  await page.waitForTimeout(3500);
+  expect(syncBodies).toHaveLength(2);
+  expect(cloud).toEqual(serverOriginal);
+  await workspace.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect(maxHp).toHaveValue("100");
+  await expect(reason).toHaveValue("オフラインの終了理由");
+  await expect(memo).toHaveValue("オフラインのメモ");
+  await expect.poll(localMaxHp).toBe(100);
+});
+
 function inferencePresentationFixture(itemId: null | { kind: "unknown" }) {
   const longName =
     "TASK-83 長文確認用の非常に長い表示名で横溢れを検出するための文字列 abcdefghijklmnopqrstuvwxyz0123456789";
