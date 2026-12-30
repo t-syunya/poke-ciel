@@ -874,6 +874,7 @@ test("product DB sessions verify signed cookies, recheck suspension and reject r
     });
     const context = await auth.$context;
     const session = await context.internalAdapter.createSession("owner");
+    const otherSession = await context.internalAdapter.createSession("other");
     const key = await crypto.subtle.importKey(
       "raw",
       new TextEncoder().encode(config.secret),
@@ -881,35 +882,114 @@ test("product DB sessions verify signed cookies, recheck suspension and reject r
       false,
       ["sign"],
     );
-    const signature = await crypto.subtle.sign(
-      "HMAC",
-      key,
-      new TextEncoder().encode(session.token),
-    );
-    const signed = encodeURIComponent(
-      `${session.token}.${Buffer.from(signature).toString("base64")}`,
-    );
+    const sign = async (token) => {
+      const signature = await crypto.subtle.sign(
+        "HMAC",
+        key,
+        new TextEncoder().encode(token),
+      );
+      return encodeURIComponent(
+        `${token}.${Buffer.from(signature).toString("base64")}`,
+      );
+    };
     const name = context.authCookies.sessionToken.name;
-    const cookie = `${name}=${signed}`;
+    const cookie = `${name}=${await sign(session.token)}`;
+    const otherCookie = `${name}=${await sign(otherSession.token)}`;
+    await f.resources.create("owner", build);
     const app = createApi(f.db, config, auth);
-    const request = (value = cookie) =>
-      app.request(`${config.origin}/api/me`, { headers: { cookie: value } });
-    assert.equal((await request()).status, 200);
-    assert.equal((await request(`${name}=invalid`)).status, 401);
+    const request = (path, value, headers = {}) =>
+      app.request(`${config.origin}/api${path}`, {
+        headers: { cookie: value, ...headers },
+      });
+    const expectStatus = async (path, value, status, headers) => {
+      const response = await request(path, value, headers);
+      assert.equal(response.status, status);
+      assert.equal(response.headers.get("cache-control"), "no-store");
+      if (status !== 200) {
+        const body = await response.json();
+        assert.deepEqual(Object.keys(body).sort(), [
+          "code",
+          "requestId",
+          "retryable",
+        ]);
+        assert.equal(
+          body.code,
+          status === 401
+            ? "unauthenticated"
+            : status === 403
+              ? "forbidden"
+              : "not_found",
+        );
+        assert.equal(body.retryable, false);
+        assert.match(body.requestId, /^[a-f0-9-]{36}$/);
+      }
+    };
+    await expectStatus("/me", cookie, 200);
+    await expectStatus("/me", `${name}=invalid`, 401);
+    await expectStatus(`/resources/${build.id}`, cookie, 200);
+    await expectStatus(`/resources/${build.id}`, otherCookie, 404);
+    await expectStatus("/resources", cookie, 403, {
+      "X-Expected-Owner": "other",
+    });
+    const restoreRequest = (value) =>
+      app.request(`${config.origin}/api/resources/${build.id}/restore`, {
+        method: "POST",
+        headers: { cookie: value, origin: config.origin },
+        body: "{}",
+      });
+    const expectRestoreDenied = async (value) => {
+      const response = await restoreRequest(value);
+      assert.equal(response.status, 403);
+      assert.equal(response.headers.get("cache-control"), "no-store");
+      const body = await response.json();
+      assert.deepEqual(Object.keys(body).sort(), [
+        "code",
+        "requestId",
+        "retryable",
+      ]);
+      assert.equal(body.code, "forbidden");
+      assert.equal(body.retryable, false);
+      assert.match(body.requestId, /^[a-f0-9-]{36}$/);
+    };
     f.sqlite
       .prepare(
-        "UPDATE resource_access SET status='suspended' WHERE user_id='owner'",
+        "UPDATE resource_access SET status='pending' WHERE user_id='owner'",
       )
       .run();
-    assert.equal((await request()).status, 403);
+    await expectStatus("/me", cookie, 403);
+    await expectStatus("/resources/trash", cookie, 403);
+    await expectStatus(`/resources/${build.id}`, cookie, 403);
+    await expectRestoreDenied(cookie);
     f.sqlite
       .prepare(
         "UPDATE resource_access SET status='approved' WHERE user_id='owner'",
       )
       .run();
-    assert.equal((await request()).status, 200);
+    f.sqlite
+      .prepare(
+        "UPDATE resource_access SET status='suspended' WHERE user_id='owner'",
+      )
+      .run();
+    await expectStatus("/me", cookie, 403);
+    await expectStatus("/resources/trash", cookie, 403);
+    await expectStatus(`/resources/${build.id}`, cookie, 403);
+    await expectRestoreDenied(cookie);
+    f.sqlite
+      .prepare(
+        "UPDATE resource_access SET status='approved' WHERE user_id='owner'",
+      )
+      .run();
+    await expectStatus("/me", cookie, 200);
     f.sqlite.prepare("DELETE FROM session WHERE token=?").run(session.token);
-    assert.equal((await request()).status, 401);
+    await expectStatus("/me", cookie, 401);
+    await expectStatus(`/resources/${build.id}`, cookie, 401);
+    const expiredSession = await context.internalAdapter.createSession("owner");
+    f.sqlite
+      .prepare('UPDATE session SET "expiresAt"=0 WHERE token=?')
+      .run(expiredSession.token);
+    const expiredCookie = `${name}=${await sign(expiredSession.token)}`;
+    await expectStatus("/me", expiredCookie, 401);
+    await expectStatus(`/resources/${build.id}`, expiredCookie, 401);
   } finally {
     f.sqlite.close();
   }
