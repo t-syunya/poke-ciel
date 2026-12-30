@@ -154,7 +154,8 @@ export class DurableMetaStorage implements MetaStorage {
       species,
       time(this.clock()),
     ).run();
-    let ownsWrite = inserted.meta.changes === 1;
+    // D1 の変更件数には書き込み履歴を残すトリガーの更新も含まれる。
+    let ownsWrite = inserted.meta.changes > 0;
     let object = await this.object(version);
     if (recover && !ownsWrite && object?.state === "preparing") {
       const replaced = await this.query(
@@ -165,7 +166,7 @@ export class DurableMetaStorage implements MetaStorage {
         version,
         object.object_key,
       ).run();
-      ownsWrite = replaced.meta.changes === 1;
+      ownsWrite = replaced.meta.changes > 0;
       object = await this.object(version);
       if (!ownsWrite) throw new Error("recovery conflict");
     }
