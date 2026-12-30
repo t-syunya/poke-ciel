@@ -3556,7 +3556,7 @@ for (const [label, width, height] of [
   ["広幅", 1440, 1000],
   ["狭幅", 390, 844],
 ] as const) {
-  test(`日本語候補の登録・編集は${label}で横へ溢れず、保存失敗時も入力を保持する`, async ({
+  test(`TASK-115 管理画面の日本語候補登録・編集は${label}で横へ溢れず、保存失敗時も入力を保持する`, async ({
     page,
   }) => {
     const state: { saved: Saved | undefined; posts: Saved[] } = {
@@ -3701,6 +3701,14 @@ for (const [label, width, height] of [
         .info()
         .outputPath(
           `task-65-edit-error-${label === "広幅" ? "wide" : "narrow"}.png`,
+        ),
+      fullPage: true,
+    });
+    await page.screenshot({
+      path: test
+        .info()
+        .outputPath(
+          `task-115-management-${label === "広幅" ? "wide" : "narrow"}.png`,
         ),
       fullPage: true,
     });

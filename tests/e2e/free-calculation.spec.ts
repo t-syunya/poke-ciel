@@ -110,6 +110,47 @@ async function installFreeCalculationWorkerControl(page: Page) {
   });
 }
 
+async function installCalculationSaveFailure(page: Page) {
+  await page.evaluate(() => {
+    sessionStorage.setItem("fail-calculation-save", "true");
+    const original = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (
+        key.includes("poke-ciel-calculation-v1") &&
+        sessionStorage.getItem("fail-calculation-save")
+      )
+        throw new DOMException("quota", "QuotaExceededError");
+      original.call(this, key, value);
+    };
+  });
+}
+
+function createLongDisplayCatalog() {
+  const longLabel = `TASK-115 長文の折り返しを確認するための表示名 ${"A".repeat(80)}`;
+  const longCatalog = structuredClone(catalog);
+  for (const species of longCatalog.master.species) {
+    if (!species) throw new Error("Missing species fixture");
+    species.nameJa = `${longLabel} ${species.id === "alpha" ? "攻撃側" : "防御側"}`;
+  }
+  for (const move of longCatalog.master.moves) {
+    if (!move) throw new Error("Missing move fixture");
+    move.nameJa = `${longLabel} 使用技`;
+  }
+  const ability = longCatalog.master.abilities.find(
+    (entry) => entry.id === "pressure",
+  );
+  const item = longCatalog.master.items.find(
+    (entry) => entry.id === "choiceband",
+  );
+  if (!ability || !item) throw new Error("Missing ability or item fixture");
+  ability.nameJa = `${longLabel} 特性`;
+  item.nameJa = `${longLabel} 持ち物`;
+  longCatalog.sha256 = createHash("sha256")
+    .update(encode(longCatalog.master))
+    .digest("hex");
+  return { longCatalog, longLabel };
+}
+
 async function expectFreeCalculationLayout(view: Locator, width: number) {
   const panelSelector = ".free-calculation-layout > .free-calculation-panel";
   const order = await view
@@ -293,18 +334,7 @@ for (const viewport of viewports) {
       view.getByRole("group", { name: "攻撃側", exact: true }),
     ).toBeVisible();
     await expect(apply).toBeEnabled();
-    await page.evaluate(() => {
-      sessionStorage.setItem("fail-calculation-save", "true");
-      const original = Storage.prototype.setItem;
-      Storage.prototype.setItem = function (key, value) {
-        if (
-          key.includes("poke-ciel-calculation-v1") &&
-          sessionStorage.getItem("fail-calculation-save")
-        )
-          throw new DOMException("quota", "QuotaExceededError");
-        original.call(this, key, value);
-      };
-    });
+    await installCalculationSaveFailure(page);
     const attack = view.getByRole("group", { name: "攻撃側", exact: true });
     await attack.getByLabel("攻撃ランク", { exact: true }).fill("2");
     await expect(view).toContainText("下書きを保存できません");
@@ -337,6 +367,111 @@ for (const viewport of viewports) {
     await expect(attack.getByLabel("攻撃ランク", { exact: true })).toHaveValue(
       "3",
     );
+  });
+}
+
+for (const viewport of viewports) {
+  test(`TASK-115 自由計算の主要操作・長文の折り返し・下書き保存の再試行（${viewport.width}px）`, async ({
+    page,
+  }) => {
+    const { longCatalog, longLabel } = createLongDisplayCatalog();
+    await page.setViewportSize({
+      width: viewport.width,
+      height: viewport.height,
+    });
+    await mockOwner(page, `task-115-${viewport.width}`);
+    await page.route("**/api/catalog", (route) =>
+      route.fulfill({ json: longCatalog }),
+    );
+    await page.goto("/");
+    await switchWorkspace(page, "自由計算");
+    const view = page.getByRole("region", { name: "自由計算", exact: true });
+    const attack = view.getByRole("group", { name: "攻撃側", exact: true });
+    const defense = view.getByRole("group", { name: "防御側", exact: true });
+    const normal = view.getByRole("region", {
+      name: "通常（命中時）",
+      exact: true,
+    });
+    await expect(normal).toContainText("ダメージ");
+    await expect(view).toContainText(longLabel);
+
+    const item = attack.getByRole("combobox", {
+      name: "持ち物",
+      exact: true,
+    });
+    await item.selectOption("choiceband");
+    await expect(item).toHaveValue("choiceband");
+    await expect(item.locator("option:checked")).toHaveText(
+      `${longLabel} 持ち物`,
+    );
+    const beforeAttack = await normal.innerText();
+    await attack.getByLabel("攻撃ランク", { exact: true }).fill("2");
+    await expect(normal).toContainText("ダメージ");
+    await expect.poll(() => normal.innerText()).not.toBe(beforeAttack);
+    await defense.getByLabel("リフレクター", { exact: true }).check();
+    await expect(normal).toContainText("ダメージ");
+    await view.getByRole("button", { name: "攻守を入れ替え" }).click();
+    await expect(defense.getByLabel("攻撃ランク", { exact: true })).toHaveValue(
+      "2",
+    );
+    await expect(normal).toContainText("ダメージ");
+    const correctionInput = normal
+      .locator("p")
+      .filter({ hasText: /^補正入力:/ });
+    await expect(correctionInput).toContainText(`${longLabel} 特性`);
+    await expect(correctionInput).toContainText(
+      `持ち物 なし → ${longLabel} 持ち物`,
+    );
+
+    const wrapped = await view
+      .locator(".free-calculation-results p, .free-calculation-planning p")
+      .filter({ hasText: longLabel })
+      .evaluateAll((nodes) =>
+        nodes.map((node) => ({
+          overflow: node.scrollWidth - node.clientWidth,
+          overflowWrap: getComputedStyle(node).overflowWrap,
+          right: node.getBoundingClientRect().right,
+        })),
+      );
+    expect(wrapped.length).toBeGreaterThan(0);
+    for (const node of wrapped) {
+      expect(node.overflow).toBeLessThanOrEqual(1);
+      expect(node.overflowWrap).toBe("anywhere");
+      expect(node.right).toBeLessThanOrEqual(viewport.width);
+    }
+    await expectFreeCalculationLayout(view, viewport.width);
+    await page.screenshot({
+      path: test
+        .info()
+        .outputPath(
+          `task-115-calculation-${viewport.label === "広幅" ? "wide" : "narrow"}.png`,
+        ),
+      fullPage: true,
+    });
+
+    await installCalculationSaveFailure(page);
+    const defenseRank = defense.getByLabel("攻撃ランク", { exact: true });
+    await defenseRank.fill("3");
+    await expect(view).toContainText("下書きを保存できません");
+    await expect(defenseRank).toHaveValue("3");
+    await expect(
+      view.getByRole("combobox", { name: "保存済み下書き", exact: true }),
+    ).toBeDisabled();
+    await expectFreeCalculationLayout(view, viewport.width);
+    await page.evaluate(() =>
+      sessionStorage.removeItem("fail-calculation-save"),
+    );
+    await view.getByRole("button", { name: "下書きの保存を再試行" }).click();
+    await expect(view).toContainText("下書きをこの端末に保存しました");
+    await expect(defenseRank).toHaveValue("3");
+    await page.reload();
+    await switchWorkspace(page, "自由計算");
+    await expect(
+      page
+        .getByRole("region", { name: "自由計算", exact: true })
+        .getByRole("group", { name: "防御側", exact: true })
+        .getByLabel("攻撃ランク", { exact: true }),
+    ).toHaveValue("3");
   });
 }
 
