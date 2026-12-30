@@ -98,7 +98,7 @@ M06-04/05を完了扱いにしない。
 `0003_meta_retry_at.sql` も適用する。429/503のRetry-Afterが待機予算を
 超えた場合はheadのretry_atへ保存し、24時間経過後も指定期限までは取得しない。
 
-## D1・R2の7日削除と再試行（2026-12-30、最新）
+## D1・R2の7日削除と再試行（2026-12-30）
 
 D1の一時保存は独立した `TEMPORARY_DB` の `temporary_battles` に置く。
 終了時は `finishTemporarySet` が終了時刻を記録し、payload内の `expiresAt` を終了+7日を
@@ -140,3 +140,24 @@ storage/portの失敗による例外・再試行・削除順を確認する。`s
 確認する。socketを開けない検証環境では追加試験を実行できず、socket許可環境の
 `node --run test:d1` に委ねる。本番D1/R2の実媒体保持・物理消去は未確認で、実環境には
 接続していない。
+
+## バックアップと復元の棚卸し（2026-12-30、最新）
+
+scheduled入口は `runDatabaseBackup` から `backupDatabase` を呼び、明示された隔離
+`DB` / `BACKUP` の長期4表（`user`、`resource_access`、`resources`、
+`resource_mutations`）だけを保存する。独立した一時DB、`session`、OAuth
+account/token、verification、invitations、resource_leasesは保存しない。
+通常復元は `restoreDatabase`、権威照合付き復元は `restoreDatabaseAgainstAuthority`、
+期限切れ世代の清掃は `pruneExpiredDatabaseBackups` とする。
+両復元経路は共通の `readArchive` でhash・版・期限・許可リストを検査する。
+hash等が正しくても `now >= expiresAt` は復元先への書込みや権威DBの照合前に拒否する。
+
+`scripts/database/backup.test.mjs` の
+「expired scheduled backups never restore or resurrect deleted resources at the seven-day boundary」
+は、7日保持のscheduled世代を対象にする。期限内は長期4表だけを復元でき、期限丁度とその直後は
+両復元経路とも拒否され、復元先・現行DB・archiveは変更されない。archiveにない一時DB・session等は
+復元されず、期限切れbackupから清掃済み一時データを戻さない。期限内の古い世代による
+削除済みresourceの復活は、
+別の権威照合試験が現在の墓標と不一致なarchiveを書込み前に拒否することを確認する。
+本節の証跡はメモリbucketとインメモリSQLiteによるローカル隔離試験に限り、
+実D1/R2媒体、実環境、実cron登録、清掃の本番有効化は未確認である。
