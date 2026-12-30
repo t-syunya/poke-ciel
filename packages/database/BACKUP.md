@@ -6,6 +6,7 @@
 `src/backup-job.mjs` の `runDatabaseBackup(env, event, now)` をWorkerのscheduled入口に
 接続した。管理者が `DATABASE_BACKUP_CRON` を明示し、イベントのcronと一致した場合だけ
 長期DBを保存する。`DB` / `BACKUP` と正整数文字列の `BACKUP_RETENTION_MS` が必要。
+`runDatabaseBackup` は設定とbindingを検査した後、`backupDatabase` を呼ぶ。
 一時DBとの同一binding、通常data bucketとの同一bindingは拒否する。
 物理リソースの別名参照まで検出するものではないため構築時の照合が必要。
 設定生成へ `databaseBackup: { cron, retentionMs }` を明示するとBACKUP binding、
@@ -33,8 +34,10 @@ session、OAuth account/token、verification、招待、リース、独立一時
 既定値の未反映として終了処理を再実行する。終了期限は保存された受理時刻から計算する。
 構築と長期判明情報、所有者、revision、墓標、冪等記録を保持する。
 
-`restoreDatabase(bucket, generationId, quarantineDb, now)` はhash、版、期限、
-テーブル/列許可リスト、値型を確認する。期限丁度から拒否する。
+`restoreDatabase(bucket, generationId, quarantineDb, now)` と
+`restoreDatabaseAgainstAuthority(..., currentDb)` は共通の `readArchive` でhash、版、期限、
+テーブル/列許可リスト、値型を確認し、検証済みsnapshotだけを復元する。
+hash等が正しくても `now >= expiresAt` は、復元先への書込みや権威DBの照合より前に拒否する。
 保存前とarchive読取り時には主キー型・重複・参照整合性も検査する。
 冪等記録の所有者は参照先resourceの所有者と一致する必要がある。
 別所有者の有効なID同士でも拒否し、保存先への書込み・復元先batch・世代削除へ進まない。
@@ -166,4 +169,12 @@ Workerは `BACKUP_PRUNE_EXPIRED` が文字列 `"true"` の場合だけ、新世�
 再現: `node --test scripts/database/backup.test.mjs`。
 SQLiteの実制約とtransaction、メモリbucketで正常復元・再試行・既存先拒否・
 期限境界・破損・未知テーブル・参照不整合rollbackを検証する。
+`expired scheduled backups never restore or resurrect deleted resources at the seven-day boundary`
+は、7日保持のscheduled世代を対象にする。期限内は長期4表だけを復元でき、期限丁度とその直後は
+両復元経路とも拒否され、復元先・現行DB・archiveは変更されない。除外表は復元されず、
+期限内のarchiveにない独立一時DBやsession等も復元されない。期限切れ世代は `readArchive` で
+拒否し、権威照合付き復元は現在の墓標と不一致な古い世代を書込み前に拒否するため、
+清掃済み一時データや削除済みデータを復活させない。削除済み長期resourceは墓標として保持される。
+この証跡はメモリbucketとインメモリSQLiteによるローカル隔離試験に限り、実D1/R2媒体と実環境は
+未確認である。
 本番資源、外部資格情報は使わない。`check:storage`から標準検証にも含まれる。
