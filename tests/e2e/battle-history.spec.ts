@@ -107,6 +107,53 @@ function historyBattle(version: string, engineVersion = "m02-v2") {
   );
 }
 
+function historyFlowFixture() {
+  const versions = {
+    rulesetId: "synthetic",
+    dataVersion: rawCatalog.dataVersion,
+    engineVersion: "m02-v2",
+  };
+  const alphaId = crypto.randomUUID();
+  const alpha = individualSchema.parse({
+    schemaVersion: 1,
+    revision: 0,
+    id: alphaId,
+    kind: "individual",
+    build: {
+      schemaVersion: 1,
+      revision: 0,
+      id: alphaId,
+      speciesId: "alpha",
+      level: 50,
+      stats: { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
+      statPoints: { hp: 0, atk: 0, def: 0, spa: 0, spd: 0, spe: 0 },
+      natureId: "hardy",
+      abilityId: "pressure",
+      itemId: null,
+      moves: ["tackle"],
+    },
+    memo: "alpha原本",
+    boxId: null,
+  });
+  const betaId = crypto.randomUUID();
+  const beta = individualSchema.parse({
+    ...alpha,
+    id: betaId,
+    build: { ...alpha.build, id: betaId, speciesId: "beta" },
+    memo: "beta原本",
+  });
+  const party = partySchema.parse({
+    schemaVersion: 1,
+    revision: 7,
+    kind: "party",
+    id: crypto.randomUUID(),
+    name: "選出順と履歴の構築",
+    ...versions,
+    slots: [alpha.id, beta.id, null, null, null, null],
+  });
+  return { party, individuals: [alpha, beta] };
+}
+
 const analysisItems = historyAnalysisBattles().map((payload) => ({
   resourceId: payload.id,
   revision: payload.revision,
@@ -167,6 +214,241 @@ async function mockWaitingServiceWorker(page: Page) {
 
 test.beforeEach(async ({ page }) => {
   await mockOwner(page, owner);
+});
+
+test("選出順・対戦終了・本人履歴・原本保持を一連で確認する", async ({
+  page,
+}) => {
+  const { party, individuals } = historyFlowFixture();
+  const unfinished = battleResource();
+  const sources = [party, ...individuals];
+  const beforeStart = structuredClone({ party, individuals });
+  const source = (id: string) => sources.find((item) => item.id === id);
+  const item = (payload: { id: string; revision: number }) => ({
+    resourceId: payload.id,
+    revision: payload.revision,
+    payload,
+  });
+  const writes: string[] = [];
+  let cloudBattle: ReturnType<typeof prepareBattle> | null = null;
+  const readBattle = () => cloudBattle;
+  let historyGets = 0;
+
+  await page.route(
+    "https://raw.githubusercontent.com/PokeAPI/sprites/**",
+    (route) => route.fulfill({ status: 404 }),
+  );
+
+  page.on("request", (request) => {
+    if (["GET", "HEAD", "OPTIONS"].includes(request.method())) return;
+    const path = new URL(request.url()).pathname;
+    const id = path.startsWith("/api/resources/")
+      ? (path.split("/")[3] ?? "")
+      : "";
+    const syncId =
+      path === "/api/sync" ? request.postDataJSON()?.resourceId : "";
+    const createdId =
+      path === "/api/resources" ? request.postDataJSON()?.id : "";
+    if (source(id) || source(syncId) || source(createdId))
+      writes.push(`${request.method()} ${path}`);
+  });
+
+  await page.route("**/api/catalog**", (route) =>
+    route.fulfill({ json: rawCatalog }),
+  );
+  await page.route("**/api/resources**", (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const path = url.pathname;
+    const id = path.split("/")[3] ?? "";
+    if (request.method() === "POST" && path.endsWith("/lease"))
+      return route.fulfill({
+        json: { token: "10000000-0000-4000-8000-000000000002" },
+      });
+    if (request.method() === "POST" && path === "/api/resources") {
+      const payload = request.postDataJSON() as ReturnType<
+        typeof prepareBattle
+      >;
+      cloudBattle = structuredClone(payload);
+      return route.fulfill({
+        status: 201,
+        json: { resourceId: payload.id, revision: payload.revision },
+      });
+    }
+    if (request.method() === "GET" && path === "/api/resources") {
+      expect(request.headers()["x-expected-owner"]).toBe(owner);
+      if (url.searchParams.get("kind") === "party")
+        return route.fulfill({
+          json: { items: [item(party)], nextCursor: null },
+        });
+      if (url.searchParams.get("kind") === "battle") {
+        historyGets++;
+        if (historyGets === 1) return route.fulfill({ status: 503, json: {} });
+        return route.fulfill({
+          json: {
+            items: cloudBattle ? [item(unfinished), item(cloudBattle)] : [],
+            nextCursor: null,
+          },
+        });
+      }
+      return route.fulfill({ status: 404, json: {} });
+    }
+    const payload = id === cloudBattle?.id ? cloudBattle : source(id);
+    if (request.method() === "GET" && payload)
+      return route.fulfill({ json: item(payload) });
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.route("**/api/temporary/**", (route) =>
+    route.fulfill({ status: 404 }),
+  );
+  await page.route("**/api/sync", (route) => {
+    const input = route.request().postDataJSON() as {
+      resourceId: string;
+      baseRevision: number;
+      payload: ReturnType<typeof prepareBattle>;
+    };
+    if (!cloudBattle) throw new Error("Missing battle before sync");
+    expect(input.resourceId).toBe(cloudBattle.id);
+    expect(input.payload.id).toBe(cloudBattle.id);
+    cloudBattle = { ...input.payload, revision: input.baseRevision + 1 };
+    return route.fulfill({
+      json: { resourceId: cloudBattle.id, revision: cloudBattle.revision },
+    });
+  });
+
+  await page.goto(url);
+  const workspace = page.getByRole("region", { name: "対戦ワークスペース" });
+  await workspace
+    .getByRole("button", { name: "構築一覧を更新", exact: true })
+    .click();
+  await workspace
+    .getByRole("combobox", {
+      name: "保存済み構築",
+      exact: true,
+    })
+    .selectOption(party.id);
+  await workspace.getByRole("button", { name: "開く", exact: true }).click();
+  const editor = workspace.getByRole("region", {
+    name: "対戦編集",
+    exact: true,
+  });
+
+  const own = workspace.getByRole("region", { name: "自分の6枠" });
+  const selections = own.getByRole("combobox", {
+    name: "選出",
+    exact: true,
+  });
+  const orders = own.getByRole("combobox", {
+    name: "選出順",
+    exact: true,
+  });
+  await selections.nth(0).selectOption("selected");
+  await orders.nth(0).selectOption("2");
+  await selections.nth(1).selectOption("selected");
+  await orders.nth(1).selectOption("1");
+  const opponent = workspace.getByRole("region", {
+    name: "相手の6枠",
+    exact: true,
+  });
+  await opponent
+    .getByRole("combobox", { name: "相手枠1", exact: true })
+    .first()
+    .selectOption("beta");
+
+  const selectionSummary = workspace.getByText(
+    "先発: 試験乙 / 選出順: 1. 試験乙、2. 試験甲",
+    { exact: true },
+  );
+  await expect(editor).toHaveAttribute("data-phase", "preparing");
+  await expect(selectionSummary).toBeVisible();
+
+  await workspace
+    .getByRole("button", { name: "対戦開始", exact: true })
+    .click();
+  await expect(editor).toHaveAttribute("data-phase", "active");
+  await expect(selectionSummary).toBeVisible();
+
+  const reason = "選出順の境界確認";
+  const tags = ["回帰試験", "選出順"];
+  const memo = "本人履歴で保持するメモ";
+  await workspace
+    .getByRole("combobox", { name: "勝敗", exact: true })
+    .selectOption("win");
+  await workspace.getByLabel("理由", { exact: true }).fill(reason);
+  await workspace
+    .getByLabel("タグ（カンマ区切り）", { exact: true })
+    .fill(tags.join(","));
+  await workspace
+    .getByRole("textbox", { name: "メモ", exact: true })
+    .fill(memo);
+  page.once("dialog", (dialog) => void dialog.accept());
+  await workspace
+    .getByRole("button", { name: "結果を保存して終了", exact: true })
+    .click();
+  await expect(editor).toHaveAttribute("data-phase", "finished");
+  const savedOwn = workspace.getByRole("region", {
+    name: "保存した自分の構築",
+    exact: true,
+  });
+  await expect(savedOwn.locator("p")).toContainText([
+    "試験甲",
+    "選出: 選出（2番目）",
+    "試験乙",
+    "選出: 選出（1番目）",
+  ]);
+  await expect(workspace).toContainText(`終了: 勝ち / ${reason} / ${memo}`);
+  await expect(workspace).toContainText("タグ: 回帰試験、選出順");
+  await expect
+    .poll(() => cloudBattle?.status, { timeout: 20000 })
+    .toBe("finished");
+  const finishedBeforeHistory = structuredClone(cloudBattle);
+
+  await switchWorkspace(page, "対戦履歴");
+  const history = page.locator("#workspace-history");
+  await expect(history.getByRole("alert")).toHaveText(
+    "対戦履歴を取得できません。画面を開き直してください。",
+  );
+  expect(historyGets).toBe(1);
+  expect(writes).toEqual([]);
+  expect(cloudBattle).toEqual(finishedBeforeHistory);
+
+  await history.getByRole("button", { name: "履歴を検索" }).click();
+  const finished = readBattle();
+  if (!finished) throw new Error("Missing history battle");
+  expect(finished).toMatchObject({
+    status: "finished",
+    partyId: party.id,
+    partyRevision: 7,
+    result: { outcome: "win", reason, tags, memo },
+  });
+  expect(finished.own.slice(0, 2).map((member) => member?.selection)).toEqual([
+    { status: "selected", order: 2 },
+    { status: "selected", order: 1 },
+  ]);
+  expect(finished.own[0]?.startBuild).toEqual(
+    beforeStart.individuals[0]?.build,
+  );
+  expect(finished.own[1]?.startBuild).toEqual(
+    beforeStart.individuals[1]?.build,
+  );
+
+  const details = history.locator("details");
+  await expect(details).toHaveCount(1);
+  await expect(details.locator("summary")).toHaveText(
+    `${finished.startedAt} ・ 勝ち`,
+  );
+  await details.locator("summary").click();
+  await expect(details.locator("p")).toHaveText([
+    `終了：${finished.result?.finishedAt}（${reason}）`,
+    `ルール：synthetic / 構築：${party.id}`,
+    "自分：alpha・beta・不明・不明・不明・不明",
+    "相手：beta・不明・不明・不明・不明・不明",
+    "タグ：回帰試験、選出順",
+    `メモ：${memo}`,
+  ]);
+  expect(historyGets).toBe(2);
+
+  expect(writes).toEqual([]);
 });
 
 test("本人一覧を開始日時の両端と全条件で検索し詳細・空・入力エラーを区別する", async ({
