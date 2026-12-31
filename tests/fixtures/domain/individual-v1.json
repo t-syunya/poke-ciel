@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "revision": 0,
+  "id": "00000000-0000-4000-8000-000000000001",
+  "kind": "individual",
+  "build": {
+    "schemaVersion": 1,
+    "revision": 0,
+    "id": "00000000-0000-4000-8000-000000000001",
+    "speciesId": "alpha",
+    "level": 50,
+    "stats": {
+      "hp": 1,
+      "atk": 0,
+      "def": 0,
+      "spa": 0,
+      "spd": 0,
+      "spe": 0
+    },
+    "natureId": "hardy",
+    "statPoints": {
+      "hp": 0,
+      "atk": 0,
+      "def": 0,
+      "spa": 0,
+      "spd": 0,
+      "spe": 0
+    },
+    "abilityId": "pressure",
+    "itemId": "choiceband",
+    "moves": ["tackle", "bodyslam"]
+  },
+  "boxId": null,
+  "memo": ""
+}
