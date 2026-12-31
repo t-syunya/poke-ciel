@@ -5,6 +5,17 @@ const imageRoot =
 const imagePattern = new RegExp(
   `^${imageRoot.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/(?:versions/generation-ix/champions/icons|other/official-artwork)/[0-9]+[.]png$`,
 );
+const exampleNames = [
+  "button",
+  "WorkspaceNavigation",
+  "PokemonFrame",
+  "PartySelection",
+  "BattlefieldPreview",
+  "BattleDamageDisplay",
+  "BattleStateFields",
+  "BattleWorkspace",
+  "OpponentInference",
+] as const;
 
 async function mockPokemonImages(page: Page) {
   const pixel = Buffer.from(
@@ -18,25 +29,17 @@ async function mockPokemonImages(page: Page) {
   );
 }
 
-test("部品一覧に9例を契約順に表示する", async ({ page }) => {
+test(`部品一覧に${exampleNames.length}例を契約順に表示する`, async ({
+  page,
+}) => {
   await mockPokemonImages(page);
   await page.goto(new URL("/components.html", process.env.PC_DEV_URL).href);
 
   const catalog = page.getByRole("region", { name: "部品名・状態" });
   await expect(catalog).toBeVisible();
   const entries = catalog.locator(":scope > .component-catalog-entry");
-  await expect(entries).toHaveCount(9);
-  await expect(entries.locator(":scope > h3")).toHaveText([
-    "button",
-    "WorkspaceNavigation",
-    "PokemonFrame",
-    "PartySelection",
-    "BattlefieldPreview",
-    "BattleDamageDisplay",
-    "BattleStateFields",
-    "BattleWorkspace",
-    "OpponentInference",
-  ]);
+  await expect(entries).toHaveCount(exampleNames.length);
+  await expect(entries.locator(":scope > h3")).toHaveText([...exampleNames]);
 
   const buttonEntry = entries.nth(0);
   await expect(buttonEntry.getByRole("heading", { level: 4 })).toHaveText([
@@ -180,47 +183,76 @@ function catalogState(entry: ReturnType<typeof catalogEntry>, name: string) {
     .locator("..");
 }
 
+async function waitForCatalogBattleWorkspaces(page: Page) {
+  const entry = catalogEntry(page, "BattleWorkspace");
+  const readonly = catalogState(entry, "読み取り専用").getByRole("region", {
+    name: "対戦ワークスペース",
+    exact: true,
+  });
+  await expect(readonly).toBeVisible();
+  await expect(readonly).toContainText(
+    "この対戦は保存・同期しない初期表示です。手動操作はできません。",
+  );
+  await expect(
+    readonly.getByLabel("最大HP", { exact: true }).first(),
+  ).toBeDisabled();
+  await expect(readonly).toContainText("この表示例では計算を実行しません。");
+
+  const editable = catalogState(entry, "メモリ内保存").getByRole("region", {
+    name: "対戦ワークスペース",
+    exact: true,
+  });
+  await expect(editable).toBeVisible();
+  await expect(editable).toContainText(
+    "手動編集をメモリ内のデモ記録へ保存します。デモ終了時に破棄されます。",
+  );
+  await expect(
+    editable.getByLabel("最大HP", { exact: true }).first(),
+  ).toBeEnabled();
+  await expect(editable).toContainText("この表示例では計算を実行しません。");
+  return { readonly, editable };
+}
+
+async function reopenCatalogBattle(editable: Locator, id: string) {
+  const input = editable.getByLabel("保存対戦ID", { exact: true });
+  if (!(await input.isVisible())) {
+    await editable
+      .getByText("保存対戦IDを確認・入力する", { exact: true })
+      .click();
+  }
+  await input.fill(id);
+  await editable.getByRole("button", { name: "開く", exact: true }).click();
+  await expect(editable).toContainText(
+    "保存内容をメモリ内のデモ記録から復元しました。デモ終了時に破棄されます。",
+  );
+}
+
+async function saveCatalogBattle(editable: Locator) {
+  await editable.getByLabel("最大HP", { exact: true }).first().fill("156");
+  await editable
+    .getByRole("heading", {
+      name: "対戦ワークスペース",
+      exact: true,
+    })
+    .click();
+  await expect(editable).toContainText(
+    "メモリ内のデモ記録に保存しました。デモ終了時に破棄されます。",
+  );
+}
+
 test("BattleWorkspaceは合成初期状態を表示し、状態に応じて編集を制御する", async ({
   page,
 }) => {
   await mockPokemonImages(page);
   await page.goto(new URL("/components.html", process.env.PC_DEV_URL).href);
 
-  const entry = catalogEntry(page, "BattleWorkspace");
-  const readonly = catalogState(entry, "読み取り専用");
-  const readonlyWorkspace = readonly.getByRole("region", {
-    name: "対戦ワークスペース",
-    exact: true,
-  });
-  await expect(readonlyWorkspace).toContainText(
-    "この対戦は保存・同期しない初期表示です。手動操作はできません。",
-  );
+  const { readonly, editable } = await waitForCatalogBattleWorkspaces(page);
+  const readonlyWorkspace = readonly;
   await expect(readonlyWorkspace).toContainText("試験甲");
   await expect(readonlyWorkspace).toContainText("試験乙");
-  await expect(
-    readonlyWorkspace.getByLabel("最大HP", { exact: true }).first(),
-  ).toBeDisabled();
 
-  const editable = catalogState(entry, "メモリ内保存");
-  const editableWorkspace = editable.getByRole("region", {
-    name: "対戦ワークスペース",
-    exact: true,
-  });
-  await expect(editableWorkspace).toContainText(
-    "手動編集をメモリ内のデモ記録へ保存します。デモ終了時に破棄されます。",
-  );
-  const maxHp = editableWorkspace.getByLabel("最大HP", { exact: true }).first();
-  await expect(maxHp).toBeEnabled();
-  await maxHp.fill("156");
-  await editableWorkspace
-    .getByRole("heading", {
-      name: "対戦ワークスペース",
-      exact: true,
-    })
-    .click();
-  await expect(editableWorkspace).toContainText(
-    "メモリ内のデモ記録に保存しました。デモ終了時に破棄されます。",
-  );
+  const editableWorkspace = editable;
+  await saveCatalogBattle(editableWorkspace);
 });
 
 test("PartySelectionの選出・解除・選出順を各状態内だけで更新し通知する", async ({
@@ -614,3 +646,277 @@ test("OpponentInferenceの5状態と判明・未観測・候補の表示差を�
   await expect(none).not.toContainText("未判明");
   await expect(none).not.toContainText("推定結果なし");
 });
+
+const focusableSelector = [
+  "a[href]",
+  "button",
+  'input:not([type="hidden"])',
+  "select",
+  "textarea",
+  "details > summary:first-of-type",
+  "[tabindex]",
+].join(", ");
+
+for (const viewport of [
+  { width: 1440, height: 900 },
+  { width: 390, height: 844 },
+] as const) {
+  test(`部品一覧の${exampleNames.length}例を${viewport.width}pxで回帰確認する`, async ({
+    page,
+  }) => {
+    test.setTimeout(60_000);
+    const apiRequests: string[] = [];
+    await page.addInitScript(() => {
+      const started: string[] = [];
+      (
+        window as unknown as { __task130StartedWorkers: string[] }
+      ).__task130StartedWorkers = started;
+      class BlockedWorker {
+        constructor(url: string | URL) {
+          started.push(String(url));
+        }
+        postMessage() {}
+        terminate() {}
+        addEventListener() {}
+        removeEventListener() {}
+        dispatchEvent() {
+          return false;
+        }
+      }
+      Object.defineProperty(window, "Worker", {
+        configurable: true,
+        value: BlockedWorker,
+      });
+    });
+    await page.route("**/api/**", (route) => {
+      apiRequests.push(route.request().url());
+      return route.abort();
+    });
+    await page.setViewportSize(viewport);
+    await mockPokemonImages(page);
+    await page.goto(new URL("/components.html", process.env.PC_DEV_URL).href);
+
+    const catalog = page.getByRole("region", { name: "部品名・状態" });
+    const entries = catalog.locator(":scope > .component-catalog-entry");
+    await expect(catalog).toBeVisible();
+    await expect(entries).toHaveCount(exampleNames.length);
+    const { editable } = await waitForCatalogBattleWorkspaces(page);
+    for (const entry of await entries.all()) {
+      await expect(entry).toBeVisible();
+      const states = await entry.locator(".component-catalog-state").all();
+      expect(states.length).toBeGreaterThan(0);
+      for (const state of states) {
+        await expect(state).toBeVisible();
+        const preview = state.locator(":scope > .component-catalog-preview");
+        await expect(preview).toBeVisible();
+        expect(
+          await preview.evaluate((element) =>
+            Array.from(element.children).some((child) =>
+              child.checkVisibility({
+                checkOpacity: true,
+                checkVisibilityCSS: true,
+              }),
+            ),
+          ),
+        ).toBe(true);
+      }
+    }
+
+    const images = catalog.locator("img");
+    for (const state of await catalog
+      .locator(".component-catalog-state")
+      .all()) {
+      await state.scrollIntoViewIfNeeded();
+    }
+    await expect(images).toHaveCount(25);
+    const imageSources = await images.evaluateAll((elements) =>
+      elements.map((image) => image.getAttribute("src") ?? ""),
+    );
+    expect(imageSources).toHaveLength(25);
+    expect(imageSources.filter((src) => !imagePattern.test(src))).toEqual([]);
+    await expect
+      .poll(() =>
+        images.evaluateAll((elements) =>
+          elements.every(
+            (image) =>
+              image instanceof HTMLImageElement &&
+              image.complete &&
+              image.naturalWidth > 0,
+          ),
+        ),
+      )
+      .toBe(true);
+
+    const overflowingContainers = await catalog.evaluate(
+      (element) =>
+        [
+          document.documentElement,
+          element,
+          ...Array.from(
+            element.querySelectorAll<HTMLElement>(
+              ".component-catalog-entry, .component-catalog-state, .component-catalog-preview",
+            ),
+          ),
+        ].filter(
+          (container) => container.scrollWidth > container.clientWidth + 1,
+        ).length,
+    );
+    expect(overflowingContainers).toBe(0);
+
+    const lineCount = await catalog
+      .getByText(
+        "とても長い名前のポケモンでカードの折り返しを確認するための見本",
+        { exact: true },
+      )
+      .evaluate((element) => {
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        return new Set(
+          Array.from(range.getClientRects(), (rect) => Math.round(rect.top)),
+        ).size;
+      });
+    expect(lineCount).toBeGreaterThan(1);
+
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.screenshot({
+      path: test.info().outputPath(`task-130-catalog-${viewport.width}.png`),
+      fullPage: true,
+    });
+
+    const controls = await catalog
+      .locator(focusableSelector)
+      .evaluateAll((elements) => {
+        const visible = elements.filter((element) => {
+          const rect = element.getBoundingClientRect();
+          const style = getComputedStyle(element);
+          const nativeControl = element.matches(
+            'a[href], button, input:not([type="hidden"]), select, textarea, details > summary:first-of-type',
+          );
+          return (
+            element.checkVisibility({
+              checkOpacity: true,
+              checkVisibilityCSS: true,
+            }) &&
+            !element.closest("details:not([open]) > :not(summary)") &&
+            !element.matches(":disabled") &&
+            (nativeControl || (element as HTMLElement).tabIndex >= 0) &&
+            rect.width > 0 &&
+            rect.height > 0 &&
+            style.display !== "none" &&
+            style.visibility !== "hidden"
+          );
+        });
+        visible.forEach((element, index) => {
+          element.setAttribute("data-task-130-focus", String(index));
+        });
+        return visible.map((_element, index) => index);
+      });
+    expect(controls.length).toBeGreaterThan(0);
+
+    const visited = new Set<number>();
+    let firstVisited: number | null = null;
+    for (let attempt = 0; attempt <= controls.length * 2 + 2; attempt += 1) {
+      await page.keyboard.press("Tab");
+      const activeIndex = await page.evaluate(() => {
+        const value = document.activeElement?.getAttribute(
+          "data-task-130-focus",
+        );
+        return value === null || value === undefined ? null : Number(value);
+      });
+      if (activeIndex === null) continue;
+      if (firstVisited === null) firstVisited = activeIndex;
+      else if (activeIndex === firstVisited && visited.size > 0) break;
+      visited.add(activeIndex);
+      if (visited.size === controls.length) break;
+    }
+    expect(Array.from(visited).sort((left, right) => left - right)).toEqual(
+      controls,
+    );
+
+    const partyState = catalogState(catalogEntry(page, "PartySelection"), "空");
+    const partySummary = partyState.locator(".battle-selection-summary");
+    const firstPartyButton = partyState
+      .getByRole("button", { name: /を選出する$/ })
+      .first();
+    const selectedPartyName = (
+      await firstPartyButton.getAttribute("aria-label")
+    )?.replace(/を選出する$/, "");
+    if (!selectedPartyName) throw new Error("Missing selected party name");
+    await firstPartyButton.focus();
+    await page.keyboard.press("Space");
+    await expect(
+      partyState.getByRole("button", {
+        name: `${selectedPartyName}の選出を解除`,
+        exact: true,
+      }),
+    ).toHaveAttribute("aria-pressed", "true");
+    await expect(partySummary).toContainText("選出順: 1.");
+
+    const historyButton = catalogEntry(page, "WorkspaceNavigation").getByRole(
+      "button",
+      { name: "対戦履歴", exact: true },
+    );
+    await historyButton.focus();
+    await page.keyboard.press("Enter");
+    await expect(historyButton).toHaveAttribute("aria-current", "page");
+    await expect(
+      page.getByLabel("履歴の未送信入力", { exact: true }),
+    ).toBeVisible();
+
+    await reopenCatalogBattle(editable, "00000000-0000-4000-8000-000000000201");
+    await editable.getByText("選出中の計算を表示", { exact: true }).click();
+    const calculationTargets = editable
+      .getByRole("region", { name: "計算対象", exact: true })
+      .getByRole("button");
+    await expect(calculationTargets).toHaveCount(2);
+    await calculationTargets.nth(0).click();
+    await calculationTargets.nth(1).click();
+    await expect(calculationTargets.nth(0)).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(calculationTargets.nth(1)).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(editable).toContainText("この表示例では計算を実行しません。");
+
+    await reopenCatalogBattle(editable, "00000000-0000-4000-8000-000000000101");
+    const reopenedTargets = editable.getByRole("region", {
+      name: "計算対象",
+      exact: true,
+    });
+    await expect(
+      reopenedTargets
+        .getByRole("group", { name: "自分の計算対象", exact: true })
+        .getByRole("button")
+        .first(),
+    ).toHaveAttribute("aria-pressed", "true");
+    await expect(
+      reopenedTargets
+        .getByRole("group", { name: "相手の計算対象", exact: true })
+        .getByRole("button")
+        .first(),
+    ).toHaveAttribute("aria-pressed", "true");
+    await saveCatalogBattle(editable);
+
+    expect(apiRequests).toEqual([]);
+    expect(
+      await page.evaluate(
+        () =>
+          (window as unknown as { __task130StartedWorkers: string[] })
+            .__task130StartedWorkers,
+      ),
+    ).toEqual([]);
+    const storageSizes = await page.evaluate(async () => ({
+      localStorage: localStorage.length,
+      sessionStorage: sessionStorage.length,
+      indexedDB: (await indexedDB.databases()).length,
+    }));
+    expect(storageSizes).toEqual({
+      localStorage: 0,
+      sessionStorage: 0,
+      indexedDB: 0,
+    });
+  });
+}

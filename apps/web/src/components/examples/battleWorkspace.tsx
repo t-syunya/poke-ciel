@@ -52,6 +52,7 @@ function BattleWorkspaceExample({ memory }: { memory: boolean }) {
       onBattleState={() => {}}
       {...(preview.store && { localBattle: preview.store })}
       initialBattle={preview.initialBattle}
+      enableCalculation={false}
     />
   );
 }

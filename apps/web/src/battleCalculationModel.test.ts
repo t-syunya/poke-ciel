@@ -509,6 +509,25 @@ describe("対戦画面の計算接続", () => {
     expect(html).toContain("判明情報へ保存されません");
     expect(battle).toEqual(before);
   });
+  it("部品カタログ用の指定では計算表示をWorker境界へ渡さない", () => {
+    const battle = fixture();
+    const editor = compareBattleState(
+      createBattleEditor(battle),
+      battle.latest,
+    );
+    const html = renderToStaticMarkup(
+      createElement(BattleEditorView, {
+        editor,
+        change: vi.fn(),
+        species: catalog.species,
+        master: catalog,
+        enableCalculation: false,
+      }),
+    );
+    expect(html).toContain("この表示例では計算を実行しません。");
+    expect(html).not.toContain("実際の状態で計算");
+    expect(html).not.toContain("仮想の状態で計算");
+  });
   it("通常表示は日本語の種族名・技名・配分ラベルを使い、内部IDを表示しない", () => {
     const html = renderToStaticMarkup(
       createElement(BattleCalculation, {
