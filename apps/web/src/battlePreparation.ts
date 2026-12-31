@@ -1,4 +1,6 @@
 import {
+  activateBattle,
+  type Battle,
   battleSchema,
   prepareBattle,
 } from "../../../packages/domain/src/battle";
@@ -24,6 +26,37 @@ export type BattleWorkspaceInitialState = {
   };
   catalog: BattleCatalog;
 };
+
+export function activateSelectedBattle(input: unknown): Battle {
+  const battle = battleSchema.parse(input);
+  if (battle.status !== "preparing")
+    throw new TypeError("Preparing battle required");
+  const latest = battle.latest;
+  if (!latest) throw new TypeError("Battle state unavailable");
+  const starter = battle.own.find(
+    (member) =>
+      member?.selection.status === "selected" && member.selection.order === 1,
+  );
+  if (!starter) throw new TypeError("Starting member unavailable");
+  const opponentId =
+    battle.opponent.find(
+      (member) =>
+        member?.selection.status === "selected" && member.selection.order === 1,
+    )?.id ?? battle.opponent.find((member) => member !== null)?.id;
+  const opponent =
+    latest.activeSlots.opponent.length > 0
+      ? latest.activeSlots.opponent
+      : opponentId
+        ? [opponentId]
+        : [];
+  return activateBattle({
+    ...battle,
+    latest: {
+      ...latest,
+      activeSlots: { own: [starter.id], opponent },
+    },
+  });
+}
 
 export function prepareInitialBattle(
   input: unknown,

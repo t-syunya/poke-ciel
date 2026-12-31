@@ -2,6 +2,8 @@ import { beforeEach, expect, it, vi } from "vitest";
 import {
   battleSchema,
   checkBattleStart,
+  setLatestState,
+  setOpponent,
   setSelection,
 } from "../../../packages/domain/src/battle";
 import {
@@ -15,6 +17,7 @@ import { SyncSession } from "../../../packages/sync/src/session.mjs";
 import rawBuild from "../../../tests/fixtures/domain/build-v1.json";
 import fixture from "../../../tests/fixtures/m04-catalog.json";
 import {
+  activateSelectedBattle,
   prepareInitialBattle,
   prepareSessionBattle,
 } from "./battlePreparation";
@@ -734,6 +737,137 @@ it("デモの開始は未選出・重複・4体目・相手未入力では不可
     if (!fourthMember) throw new Error("Own member required");
     fourthMember.selection = { status: "selected", order: 4 };
     expect(demoBattleStartBlockedReason(fourth)).toBe("選出は3体までです。");
+  } finally {
+    store.close();
+  }
+});
+
+it("デモの準備対戦を開始すると選出順1の先発と相手を反映し、端末保存へ触れない", async () => {
+  const store = await createDemoBattleStore();
+  try {
+    const rows = await store.list();
+    const preparing = rows[1]?.editor.battle;
+    if (!preparing) throw new Error("Preparing battle required");
+    let battle = preparing;
+    for (const index of [2, 0, 1]) {
+      const member = battle.own[index];
+      if (!member) throw new Error("Own member required");
+      battle = selectDemoBattleMember(battle, member.id, true);
+    }
+    const firstOpponent = battle.opponent[0];
+    if (!firstOpponent) throw new Error("Opponent member required");
+    const opponentId = "00000000-0000-4000-8000-000000000205";
+    battle = setOpponent(battle, 1, "rotomwash", opponentId);
+    battle = setSelection(battle, "opponent", opponentId, {
+      status: "selected",
+      order: 1,
+    });
+    const before = structuredClone(battle);
+    const getItem = vi.spyOn(globalThis.localStorage, "getItem");
+    const setItem = vi.spyOn(globalThis.localStorage, "setItem");
+    const removeItem = vi.spyOn(globalThis.localStorage, "removeItem");
+
+    const active = activateSelectedBattle(battle);
+
+    const starter = before.own.find(
+      (member) =>
+        member?.selection.status === "selected" && member.selection.order === 1,
+    );
+    if (!starter) throw new Error("Starting member required");
+    expect(active.status).toBe("active");
+    expect(active.own).toEqual(before.own);
+    expect(active.opponent).toEqual(before.opponent);
+    expect(active.latest).toEqual({
+      ...before.latest,
+      activeSlots: {
+        own: [starter.id],
+        opponent: [opponentId],
+      },
+    });
+    expect(before.opponent[0]?.id).not.toBe(opponentId);
+    expect(getItem).not.toHaveBeenCalled();
+    expect(setItem).not.toHaveBeenCalled();
+    expect(removeItem).not.toHaveBeenCalled();
+  } finally {
+    store.close();
+  }
+});
+
+it("デモの準備対戦の開始は選出順1より既存の相手の場を優先する", async () => {
+  const store = await createDemoBattleStore();
+  try {
+    const rows = await store.list();
+    const preparing = rows[1]?.editor.battle;
+    if (!preparing?.latest)
+      throw new Error("Preparing battle with state required");
+    let battle = preparing;
+    for (const index of [0, 1, 2]) {
+      const member = battle.own[index];
+      if (!member) throw new Error("Own member required");
+      battle = selectDemoBattleMember(battle, member.id, true);
+    }
+    const activeOpponent = battle.opponent[0];
+    if (!activeOpponent) throw new Error("Opponent member required");
+    const selectedOpponentId = "00000000-0000-4000-8000-000000000205";
+    battle = setOpponent(battle, 1, "rotomwash", selectedOpponentId);
+    battle = setSelection(battle, "opponent", selectedOpponentId, {
+      status: "selected",
+      order: 1,
+    });
+    if (!battle.latest) throw new Error("Battle state required");
+    battle = setLatestState(battle, {
+      ...battle.latest,
+      activeSlots: {
+        ...battle.latest.activeSlots,
+        opponent: [activeOpponent.id],
+      },
+    });
+    const before = structuredClone(battle);
+
+    const active = activateSelectedBattle(battle);
+
+    expect(active.latest?.activeSlots.opponent).toEqual([activeOpponent.id]);
+    expect(active.opponent).toEqual(before.opponent);
+  } finally {
+    store.close();
+  }
+});
+
+it("デモの準備対戦の開始は相手の選出順1がなければ最初の相手枠を使う", async () => {
+  const store = await createDemoBattleStore();
+  try {
+    const rows = await store.list();
+    const preparing = rows[1]?.editor.battle;
+    if (!preparing) throw new Error("Preparing battle required");
+    let battle = preparing;
+    for (const index of [0, 1, 2]) {
+      const member = battle.own[index];
+      if (!member) throw new Error("Own member required");
+      battle = selectDemoBattleMember(battle, member.id, true);
+    }
+    const opponentMember = battle.opponent[0];
+    if (!opponentMember) throw new Error("Opponent member required");
+    const active = activateSelectedBattle(battle);
+
+    expect(active.latest?.activeSlots.opponent).toEqual([opponentMember.id]);
+  } finally {
+    store.close();
+  }
+});
+
+it("先発または最新状態がなければ準備対戦を開始しない", async () => {
+  const store = await createDemoBattleStore();
+  try {
+    const rows = await store.list();
+    const preparing = rows[1]?.editor.battle;
+    if (!preparing) throw new Error("Preparing battle required");
+    expect(() => activateSelectedBattle(preparing)).toThrow(TypeError);
+    const withoutLatest = structuredClone(preparing);
+    withoutLatest.latest = null;
+    expect(() => activateSelectedBattle(withoutLatest)).toThrow(TypeError);
+    const alreadyActive = structuredClone(preparing);
+    alreadyActive.status = "active";
+    expect(() => activateSelectedBattle(alreadyActive)).toThrow(TypeError);
   } finally {
     store.close();
   }

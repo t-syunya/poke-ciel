@@ -114,6 +114,7 @@ type Node = ReactElement<{
   selectionPolicy?: BattleSelectionPolicy;
   hp?: BattleState["pokemon"][number];
   editor?: BattleEditor;
+  dispatch?: (action: (editor: BattleEditor) => BattleEditor) => void;
   "aria-label"?: string;
   "aria-live"?: string;
   role?: string;
@@ -5572,6 +5573,245 @@ it("デモ選出画面は6枠から順に3体を選び、解除後の繰上げ�
   } finally {
     store.close();
   }
+});
+
+it("デモ選出の開始は選出順・相手枠・先発を引き継ぎ、連打で1回だけ開始する", async () => {
+  const store = await createDemoBattleStore();
+  const catalog = await createDemoBattleCatalog();
+  try {
+    const rows = await store.list();
+    const preparing = rows[1]?.editor;
+    if (!preparing) throw new Error("Preparing battle required");
+    let current = preparing;
+    for (const [slot, order] of [
+      [2, 1],
+      [0, 2],
+      [4, 3],
+    ] as const) {
+      const member = current.battle.own[slot];
+      if (!member) throw new Error("Own member required");
+      current = editBattle(
+        current,
+        setSelection(current.battle, "own", member.id, {
+          status: "selected",
+          order,
+        }),
+      );
+    }
+    const before = structuredClone(current.battle);
+    const change = vi.fn((next: BattleEditor) => {
+      current = next;
+    });
+    const render = () => {
+      hooks.cursor = 0;
+      return BattleEditorView({
+        editor: current,
+        change,
+        species: catalog.species,
+        master: catalog,
+        selectionPolicy: demoBattleSelectionPolicy,
+      });
+    };
+    const start = button(render(), "対戦開始");
+    expect(start.props.disabled).toBe(false);
+    start.props.onClick?.();
+    start.props.onClick?.();
+    expect(change).toHaveBeenCalledTimes(1);
+    expect(current.battle.status).toBe("active");
+    expect(current.battle.own).toEqual(before.own);
+    expect(current.battle.opponent).toEqual(before.opponent);
+    expect(current.battle.latest?.activeSlots.own).toEqual([before.own[2]?.id]);
+    expect(current.battle.latest?.activeSlots.opponent).toEqual([
+      before.opponent[0]?.id,
+    ]);
+  } finally {
+    store.close();
+  }
+});
+
+it("開始保存に失敗した場合は対象の選出と相手枠を保持して選出中へ戻す", async () => {
+  const store = await createDemoBattleStore();
+  const catalog = await createDemoBattleCatalog();
+  try {
+    const rows = await store.list();
+    const row = rows[1];
+    if (!row) throw new Error("Preparing battle required");
+    let initialEditor = row.editor;
+    for (const [slot, order] of [
+      [2, 1],
+      [0, 2],
+      [4, 3],
+    ] as const) {
+      const member = initialEditor.battle.own[slot];
+      if (!member) throw new Error("Own member required");
+      initialEditor = editBattle(
+        initialEditor,
+        setSelection(initialEditor.battle, "own", member.id, {
+          status: "selected",
+          order,
+        }),
+      );
+    }
+    const before = structuredClone(initialEditor.battle);
+    const save = vi.fn(async () => {
+      throw new Error("forced demo save failure");
+    });
+    const failingStore = { ...store, save };
+    const initialBattle = {
+      saved: { ...row, editor: initialEditor },
+      catalog,
+    };
+    const render = () =>
+      renderWorkspace(
+        {} as SyncSession,
+        failingStore,
+        initialBattle,
+        demoBattleSelectionPolicy,
+      );
+    const tree = render();
+    const view = elements(tree).find(
+      (element) => element.type === BattleEditorView,
+    );
+    if (!view) throw new Error("Missing battle editor");
+    const dispatch = view.props.dispatch;
+    if (!dispatch) throw new Error("Missing dispatch");
+    dispatch((editor) => editBattle(editor, activateBattle(editor.battle)));
+    await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() =>
+      expect(text(render())).toContain("操作・保存に失敗しました"),
+    );
+    const after = editor(render());
+    expect(after.battle.status).toBe("preparing");
+    expect(after.battle.own).toEqual(before.own);
+    expect(after.battle.opponent).toEqual(before.opponent);
+  } finally {
+    store.close();
+  }
+});
+
+it("開始保存の失敗前に追加したUndoで選出を変更しない", async () => {
+  const store = await createDemoBattleStore();
+  const catalog = await createDemoBattleCatalog();
+  try {
+    const rows = await store.list();
+    const row = rows[1];
+    if (!row) throw new Error("Preparing battle required");
+    let initialEditor = row.editor;
+    for (const [slot, order] of [
+      [2, 1],
+      [0, 2],
+      [4, 3],
+    ] as const) {
+      const member = initialEditor.battle.own[slot];
+      if (!member) throw new Error("Own member required");
+      initialEditor = editBattle(
+        initialEditor,
+        setSelection(initialEditor.battle, "own", member.id, {
+          status: "selected",
+          order,
+        }),
+      );
+    }
+    const before = structuredClone(initialEditor.battle);
+    let rejectSave!: (reason?: unknown) => void;
+    const pendingSave = new Promise<never>((_, reject) => {
+      rejectSave = reject;
+    });
+    const save = vi
+      .fn()
+      .mockReturnValueOnce(pendingSave)
+      .mockImplementation(async (battleId, sequence, next) => ({
+        id: battleId,
+        sequence: (sequence ?? -1) + 1,
+        editor: next,
+      }));
+    const initialBattle = {
+      saved: { ...row, editor: initialEditor },
+      catalog,
+    };
+    const render = () =>
+      renderWorkspace(
+        {} as SyncSession,
+        { ...store, save },
+        initialBattle,
+        demoBattleSelectionPolicy,
+      );
+    const view = elements(render()).find(
+      (element) => element.type === BattleEditorView,
+    );
+    const dispatch = view?.props.dispatch;
+    if (!dispatch) throw new Error("Missing dispatch");
+
+    dispatch((current) => editBattle(current, activateBattle(current.battle)));
+    await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
+    dispatch((current) => moveBattleHistory(current, "undo"));
+    rejectSave(new Error("forced demo save failure"));
+
+    await vi.waitFor(() =>
+      expect(text(render())).toContain("操作・保存に失敗しました"),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(save).toHaveBeenCalledOnce();
+    const after = editor(render());
+    expect(after.battle.status).toBe("preparing");
+    expect(after.battle.own).toEqual(before.own);
+    expect(after.battle.opponent).toEqual(before.opponent);
+  } finally {
+    store.close();
+  }
+});
+
+it("通常版の開始保存に失敗しても開始済み入力を保持して再試行できる", async () => {
+  let preparing = startable(initial());
+  const own = preparing.battle.own[0];
+  const opponent = preparing.battle.opponent[0];
+  if (!own || !opponent) throw new Error("Missing members");
+  preparing = createBattleEditor(
+    setSelection(
+      setSelection(preparing.battle, "own", own.id, {
+        status: "selected",
+        order: 1,
+      }),
+      "opponent",
+      opponent.id,
+      { status: "selected", order: 1 },
+    ),
+  );
+  const saved = { id: preparing.battle.id, sequence: 3, editor: preparing };
+  const save = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("Write failed"))
+    .mockImplementation(async (battleId, sequence, next) => ({
+      id: battleId,
+      sequence: sequence + 1,
+      editor: next,
+    }));
+  const render = () => renderWorkspace();
+  render();
+  hooks.values[0] = { load: vi.fn(), save };
+  hooks.values[1] = saved;
+  hooks.values[7] = [{ id: build.speciesId, nameJa: "試験甲" }];
+  hooks.values[8] = calculationCatalog();
+
+  const start = button(renderedEditor(render()), "対戦開始");
+  start.props.onClick?.();
+  await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() =>
+    expect(text(render())).toContain("操作・保存に失敗しました"),
+  );
+  expect(editor(render()).battle.status).toBe("active");
+  button(render(), "端末保存を再試行").props.onClick?.();
+  await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+  await vi.waitFor(() =>
+    expect(hooks.values[1]).toMatchObject({
+      sequence: 4,
+      editor: { battle: { status: "active" } },
+    }),
+  );
+  expect(save.mock.calls.map((call) => call.slice(0, 2))).toEqual([
+    [saved.id, 3],
+    [saved.id, 3],
+  ]);
 });
 
 it("デモ保存先で読込・連続編集・競合後の未保存入力を保持する", async () => {
