@@ -219,7 +219,7 @@ it("選出開始後の保存済み対戦を場面再訪で読み込む", async (
   );
 });
 
-it("終了状態を含む保存対戦の表示通知で場面選択を同期し、ワークスペースを再マウントしない", async () => {
+it("保存対戦の表示通知で場面選択と推定を同期し、同じ場面では再起動せずワークスペースを再マウントしない", async () => {
   const { store: battleStore } = store({
     a: row("a", "active"),
     b: row("b", "preparing"),
@@ -227,13 +227,29 @@ it("終了状態を含む保存対戦の表示通知で場面選択を同期し�
   const initialBattle = initial(row("a", "active"));
   const tree = render(battleStore, initialBattle);
 
+  expect(runDemoInference).toHaveBeenCalledTimes(1);
+  const first = inferenceRuns[0];
+  if (!first) throw new Error("Missing first inference run");
+  workspace(tree).props.onBattleOpened?.("a");
+  expect(first.stop).not.toHaveBeenCalled();
+  expect(runDemoInference).toHaveBeenCalledTimes(1);
+
   workspace(tree).props.onBattleOpened?.("b");
+  expect(first.stop).toHaveBeenCalledTimes(1);
+  expect(runDemoInference).toHaveBeenCalledTimes(2);
+  const second = inferenceRuns[1];
+  if (!second) throw new Error("Missing second inference run");
   const synced = render(battleStore, initialBattle);
   expect(sceneButton(synced, "選出前").props["aria-pressed"]).toBe(true);
   expect(workspace(synced).key).toBe("0");
+  workspace(synced).props.onBattleOpened?.("b");
+  expect(second.stop).not.toHaveBeenCalled();
+  expect(runDemoInference).toHaveBeenCalledTimes(2);
 
   sceneButton(synced, "対戦中").props.onClick?.();
+  expect(second.stop).toHaveBeenCalledTimes(1);
   await settle();
+  expect(runDemoInference).toHaveBeenCalledTimes(3);
   const switched = render(battleStore, initialBattle);
   expect(sceneButton(switched, "対戦中").props["aria-pressed"]).toBe(true);
   expect(workspace(switched).props.initialBattle?.saved.id).toBe("a");

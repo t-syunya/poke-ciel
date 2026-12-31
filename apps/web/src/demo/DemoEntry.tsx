@@ -72,9 +72,16 @@ export function DemoEntry({
     (id: string) => {
       if (!mounted.current || loadingRef.current) return;
       const index = battleIds.indexOf(id);
-      if (index >= 0) setSelected(index);
+      if (index < 0 || index === selected) return;
+      stopInference.current();
+      setSelected(index);
+      stopInference.current = runDemoInference(
+        store,
+        ignoreInference,
+        ignoreInference,
+      );
     },
-    [battleIds],
+    [battleIds, selected, store],
   );
 
   const loadScene = async (
