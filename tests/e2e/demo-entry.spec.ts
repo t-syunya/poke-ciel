@@ -153,7 +153,10 @@ test("開発用デモの選出画面で6枠から3体を順に選び、開始す
   await page
     .getByRole("button", { name: "デモの保存対戦を表示", exact: true })
     .click();
-  const saved = page.getByLabel("デモの保存対戦", { exact: true });
+  const saved = page.getByRole("combobox", {
+    name: "デモの保存対戦",
+    exact: true,
+  });
   const preparing = saved.locator("option").filter({ hasText: "選出中" });
   await saved.selectOption(await preparing.getAttribute("value"));
   await page.getByRole("button", { name: "開く", exact: true }).click();
@@ -244,4 +247,97 @@ test("開発用デモの合成観測を既定の推定Workerへ渡す", async ({
   expect(report.candidates).toBeGreaterThan(0);
   expect(report.retainedEvidence).toBe(true);
   expect(apiRequests).toEqual([]);
+});
+
+test("開発用デモの双方の技と対象を既定の計算Workerで再計算する", async ({
+  page,
+}) => {
+  const workers: string[] = [];
+  page.on("worker", (worker) => workers.push(worker.url()));
+  await page.goto(new URL("demo.html", process.env.PC_DEV_URL).href);
+  const workspace = page.getByRole("region", {
+    name: "対戦ワークスペース",
+    exact: true,
+  });
+  const targets = workspace.getByRole("region", {
+    name: "計算対象",
+    exact: true,
+  });
+  const actual = targets.getByRole("region", {
+    name: "実際の状態で計算",
+    exact: true,
+  });
+  const rows = actual.locator("tbody tr");
+  const names = rows.locator("td:nth-child(2)");
+  const damages = rows.locator("td:last-child");
+  const ranges = (count: number) =>
+    Array.from({ length: count }, () => /\d+–\d+/);
+  const calculationWorkers = () =>
+    workers.filter((url) => url.includes("worker-entry")).length;
+
+  await expect(rows).toHaveCount(8);
+  await expect(damages).toHaveText(ranges(8));
+  await expect.poll(calculationWorkers).toBe(1);
+  await expect(names).toHaveText([
+    "試験技一",
+    "試験技一",
+    "試験技二",
+    "試験技二",
+    "試験技一",
+    "試験技一",
+    "試験技二",
+    "試験技二",
+  ]);
+  expect(await damages.nth(0).textContent()).not.toBe(
+    await damages.nth(2).textContent(),
+  );
+  expect(await damages.nth(4).textContent()).not.toBe(
+    await damages.nth(6).textContent(),
+  );
+  const initialOwn = await damages.nth(2).textContent();
+  const initialOpponent = await damages.nth(6).textContent();
+
+  await targets.getByRole("button", { name: "2: 試験乙", exact: true }).click();
+  await expect(rows).toHaveCount(6);
+  await expect(names).toHaveText([
+    "試験技二",
+    "試験技二",
+    "試験技一",
+    "試験技一",
+    "試験技二",
+    "試験技二",
+  ]);
+  await expect(damages).toHaveText(ranges(6));
+  await expect.poll(calculationWorkers).toBe(2);
+  await expect(damages.nth(0)).not.toHaveText(initialOwn ?? "");
+  await expect(damages.nth(4)).not.toHaveText(initialOpponent ?? "");
+
+  const switchedOpponent = await damages.nth(4).textContent();
+  await targets.getByRole("button", { name: "2: 試験甲", exact: true }).click();
+  await expect(rows).toHaveCount(4);
+  await expect(names).toHaveText([
+    "試験技二",
+    "試験技二",
+    "試験技二",
+    "試験技二",
+  ]);
+  await expect(damages).toHaveText(ranges(4));
+  await expect.poll(calculationWorkers).toBe(3);
+  await expect(damages.nth(2)).not.toHaveText(switchedOpponent ?? "");
+
+  await targets.getByLabel("相手の全習得技を展開（未対応技も表示）").check();
+  await expect(rows).toHaveCount(6);
+  await expect(names).toHaveText([
+    "試験技二",
+    "試験技二",
+    "試験技二",
+    "試験技二",
+    "試験技一",
+    "試験技一",
+  ]);
+  await expect(damages).toHaveText(ranges(6));
+  await expect.poll(calculationWorkers).toBe(4);
+  expect(await damages.nth(2).textContent()).not.toBe(
+    await damages.nth(4).textContent(),
+  );
 });

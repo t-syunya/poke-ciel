@@ -65,13 +65,67 @@ function ownParty(scene) {
   });
 }
 
-function battle({ id, partyId, scene, opponentId, status, ownHp, opponentHp }) {
+function battle({
+  id,
+  partyId,
+  scene,
+  opponentId,
+  status,
+  ownHp,
+  opponentHp,
+  switchTargets = false,
+}) {
   const own = ownParty(scene);
   const firstOwn = own[0];
   const opponent = member(opponentId, "beta", null);
   if (status === "active") {
     firstOwn.selection = { status: "selected", order: 1 };
     opponent.selection = { status: "selected", order: 1 };
+  }
+  const opponentMembers = [opponent];
+  const pokemon = [
+    {
+      pokemonId: firstOwn.id,
+      maxHp: ownHp === null ? null : 155,
+      state: state(ownHp),
+    },
+    {
+      pokemonId: opponentId,
+      maxHp: opponentHp === null ? null : 155,
+      state: state(opponentHp),
+    },
+  ];
+  if (switchTargets) {
+    const ownSecondId = "00000000-0000-4000-8000-000000000105";
+    const opponentSecondId = "00000000-0000-4000-8000-000000000106";
+    const ownSecond = member(ownSecondId, "beta", {
+      ...individual.build,
+      id: "00000000-0000-4000-8000-000000000007",
+      speciesId: "beta",
+      itemId: null,
+      moves: ["bodyslam"],
+      statPoints: {
+        hp: 0,
+        atk: 30,
+        def: 30,
+        spa: 0,
+        spd: 0,
+        spe: 0,
+      },
+    });
+    ownSecond.revealed.moves = ["bodyslam"];
+    const opponentSecond = member(opponentSecondId, "alpha", null);
+    opponentSecond.revealed.moves = ["bodyslam"];
+    opponentSecond.revealed.itemId = "choiceband";
+    own[1] = ownSecond;
+    opponentMembers.push(opponentSecond);
+    pokemon.push(
+      { pokemonId: ownSecondId, maxHp: 155, state: state(155) },
+      { pokemonId: opponentSecondId, maxHp: 155, state: state(155) },
+    );
+  }
+  for (const slot of own.slice(switchTargets ? 2 : 1)) {
+    pokemon.push({ pokemonId: slot.id, maxHp: null, state: state(null) });
   }
   return {
     schemaVersion: 1,
@@ -84,24 +138,16 @@ function battle({ id, partyId, scene, opponentId, status, ownHp, opponentHp }) {
     partyId,
     partyRevision: 0,
     own,
-    opponent: [opponent, ...Array(5).fill(null)],
+    opponent: [
+      ...opponentMembers,
+      ...Array(6 - opponentMembers.length).fill(null),
+    ],
     latest: {
       activeSlots:
         status === "active"
           ? { own: [firstOwn.id], opponent: [opponentId] }
           : { own: [], opponent: [] },
-      pokemon: [
-        ...own.map((slot, index) => ({
-          pokemonId: slot.id,
-          maxHp: index === 0 && ownHp !== null ? 155 : null,
-          state: state(index === 0 ? ownHp : null),
-        })),
-        {
-          pokemonId: opponentId,
-          maxHp: opponentHp === null ? null : 155,
-          state: state(opponentHp),
-        },
-      ],
+      pokemon,
       weather: null,
       terrain: null,
       screens: {
@@ -122,6 +168,7 @@ export default [
     status: "active",
     ownHp: 155,
     opponentHp: 155,
+    switchTargets: true,
   }),
   battle({
     id: "00000000-0000-4000-8000-000000000201",
