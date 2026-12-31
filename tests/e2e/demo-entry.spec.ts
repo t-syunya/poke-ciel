@@ -674,6 +674,7 @@ test("開発用デモの仮想条件と計算Workerの未対応・失敗・遅�
     .getByRole("group", { name: "相手の壁", exact: true })
     .getByRole("combobox", { name: "リフレクター", exact: true });
   await virtualExactHp.fill("75");
+  await virtualExactHp.blur();
   await expect(virtualExactHp).toHaveValue("75");
   await expect
     .poll(async () => {
@@ -691,6 +692,7 @@ test("開発用デモの仮想条件と計算Workerの未対応・失敗・遅�
     })
     .toBe(8);
   await virtualOpponentExactHp.fill("50");
+  await virtualOpponentExactHp.blur();
   await expect(virtualOpponentExactHp).toHaveValue("50");
   await expect
     .poll(async () => {
