@@ -29,7 +29,8 @@
 個体カード `PokemonFrame` は、満タン・残り1・瀕死・HP不明・長い名前・画像欠損の6状態を表示する。
 `PartySelection` は空・選出途中・3体選出、`BattlefieldPreview` は交代後の対面を表示する。
 `BattleDamageDisplay` は通常範囲・計算中・未対応・失敗・未検証警告の5状態を合成入力で表示する。
-`BattleStateFields` は実際の状態と仮想条件の天候・壁・HPを本体の入力部品で比較する。
+`BattleStateFields` は実際の状態・仮想条件・未観測の天候・壁・HPを本体の入力部品で比較する。
+`OpponentInference` は判明情報・未観測・推定中・候補あり・候補なしを合成入力で表示する。
 例は `apps/web/src/components/examples/` の独立ファイルに追加し、`examples/index.ts` に登録する。
 通常画面からこのページへの導線は置かない。本番ビルドとPWAには含めない。
 読み込みに失敗した場合は「部品一覧を開始できませんでした。」と表示し、通常画面には切り替えない。
