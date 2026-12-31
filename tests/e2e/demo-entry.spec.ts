@@ -38,6 +38,11 @@ type DemoCalculationTestApi = {
   release(): void;
 };
 
+type DemoBattleSaveTestApi = {
+  failSave: boolean;
+  saves: string[];
+};
+
 const damageRanges = (count: number) =>
   Array.from({ length: count }, () => /\d+–\d+/);
 
@@ -240,6 +245,57 @@ async function mockPokemonImages(page: Page) {
     "https://raw.githubusercontent.com/PokeAPI/sprites/**",
     (route) =>
       route.fulfill({ status: 200, contentType: "image/png", body: pixel }),
+  );
+}
+
+async function installDemoBattleSaveController(page: Page) {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "__demoBattleSave", {
+      value: { failSave: false, saves: [] as string[] },
+    });
+  });
+  await page.route("**/src/demo/battles.ts*", (route) => {
+    if (new URL(route.request().url()).searchParams.has("original"))
+      return route.continue();
+    return route.fulfill({
+      contentType: "text/javascript",
+      body: `
+        import { createDemoBattleStore as createOriginalDemoBattleStore } from "/src/demo/battles.ts?original";
+        export * from "/src/demo/battles.ts?original";
+        export async function createDemoBattleStore() {
+          const store = await createOriginalDemoBattleStore();
+          return {
+            ...store,
+            async save(...args) {
+              const state = Reflect.get(window, "__demoBattleSave");
+              if (state.failSave) {
+                state.saves.push(args[0]);
+                throw new Error("forced demo save failure");
+              }
+              const result = await store.save(...args);
+              state.saves.push(args[0]);
+              return result;
+            },
+          };
+        }
+      `,
+    });
+  });
+}
+
+async function setDemoBattleSaveFailure(page: Page, failSave: boolean) {
+  await page.evaluate((next) => {
+    (
+      window as unknown as { __demoBattleSave: DemoBattleSaveTestApi }
+    ).__demoBattleSave.failSave = next;
+  }, failSave);
+}
+
+async function demoBattleSaveCount(page: Page) {
+  return page.evaluate(
+    () =>
+      (window as unknown as { __demoBattleSave: DemoBattleSaveTestApi })
+        .__demoBattleSave.saves.length,
   );
 }
 
@@ -831,4 +887,202 @@ test("開発用デモの仮想条件と計算Workerの未対応・失敗・遅�
     "未検証の条件を含みます。",
   );
   expect(apiRequests).toEqual([]);
+});
+
+test("開発用デモで本体の手動操作・仮想比較・保存失敗からの再試行を検証する", async ({
+  page,
+}) => {
+  await mockPokemonImages(page);
+  await installDemoBattleSaveController(page);
+  const apiRequests: string[] = [];
+  await page.route("**/api/**", (route) => {
+    apiRequests.push(route.request().url());
+    return route.abort();
+  });
+  await page.goto(new URL("demo.html", process.env.PC_DEV_URL).href);
+
+  const workspace = page.getByRole("region", {
+    name: "対戦ワークスペース",
+    exact: true,
+  });
+  await expect(workspace).toBeVisible();
+  const actual = workspace.getByRole("region", {
+    name: "実際の場・計算・手動状態",
+    exact: true,
+  });
+  const actualField = actual.getByRole("region", {
+    name: "実際の場",
+    exact: true,
+  });
+  const own = actual.getByRole("group", {
+    name: "自分の枠1：ガブリアス",
+    exact: true,
+  });
+  const opponent = actual.getByRole("group", {
+    name: "相手の枠1：ウォッシュロトム",
+    exact: true,
+  });
+  const ownHp = own.getByLabel("正確HP", { exact: true });
+  const opponentHp = opponent.getByLabel("正確HP", { exact: true });
+  const ownFieldHp = actualField.locator(".battle-side-own .battle-hp");
+  const actualWeather = actual.getByRole("combobox", {
+    name: "天候",
+    exact: true,
+  });
+  const undo = workspace.getByRole("button", {
+    name: "元に戻す",
+    exact: true,
+  });
+  let saveCount = 0;
+  const expectSaved = async () => {
+    saveCount += 1;
+    await expect.poll(() => demoBattleSaveCount(page)).toBe(saveCount);
+  };
+
+  await expect(ownHp).toHaveValue("155");
+  await expect(opponentHp).toHaveValue("155");
+  await expect(ownFieldHp).toHaveText("HP: 155 / 155");
+  await ownHp.fill("0");
+  await ownHp.blur();
+  await expectSaved();
+  await expect(ownHp).toHaveValue("0");
+  await expect(ownFieldHp).toHaveText("HP: 0 / 155");
+  await ownHp.fill("155");
+  await ownHp.blur();
+  await expectSaved();
+  await expect(ownHp).toHaveValue("155");
+  await expect(ownFieldHp).toHaveText("HP: 155 / 155");
+
+  await actualWeather.selectOption("sun");
+  await expectSaved();
+  await expect(actualWeather.locator("option:checked")).toHaveText(
+    "にほんばれ",
+  );
+  await actualWeather.selectOption("rain");
+  await expectSaved();
+  await expect(actualWeather.locator("option:checked")).toHaveText("あまごい");
+  await undo.click();
+  await expectSaved();
+  await expect(actualWeather).toHaveValue("sun");
+  await expect(actualWeather.locator("option:checked")).toHaveText(
+    "にほんばれ",
+  );
+
+  const known = workspace.getByRole("region", {
+    name: "相手の6枠",
+    exact: true,
+  });
+  const knownAbility = known.getByRole("combobox", {
+    name: "枠1の判明特性",
+    exact: true,
+  });
+  const knownItem = known.getByRole("combobox", {
+    name: "枠1の判明持ち物",
+    exact: true,
+  });
+  await knownAbility.selectOption("pressure");
+  await expectSaved();
+  await expect(knownAbility.locator("option:checked")).toHaveText("試験特性");
+  await knownItem.selectOption("choiceband");
+  await expectSaved();
+  await expect(knownItem.locator("option:checked")).toHaveText("試験道具");
+  await knownAbility.selectOption("");
+  await expectSaved();
+  await expect(knownAbility).toHaveValue("");
+  await undo.click();
+  await expectSaved();
+  await expect(knownAbility).toHaveValue("pressure");
+  await known
+    .getByRole("button", { name: "持ち物なしを確認", exact: true })
+    .first()
+    .click();
+  await expectSaved();
+  await expect(knownItem).toHaveValue("");
+  await expect(knownItem.locator("option:checked")).toHaveText("なし");
+  await undo.click();
+  await expectSaved();
+  await expect(knownItem).toHaveValue("choiceband");
+  await expect(knownItem.locator("option:checked")).toHaveText("試験道具");
+
+  const actualBeforeVirtual = {
+    hp: [await ownHp.inputValue(), await opponentHp.inputValue()],
+    weather: await actualWeather.inputValue(),
+    known: [await knownAbility.inputValue(), await knownItem.inputValue()],
+  };
+  await workspace
+    .getByRole("button", { name: "実際から仮想を作成", exact: true })
+    .click();
+  await expectSaved();
+  const virtual = workspace.getByRole("region", {
+    name: "仮想条件",
+    exact: true,
+  });
+  const virtualOwn = virtual.getByRole("group", {
+    name: "自分の枠1：ガブリアス",
+    exact: true,
+  });
+  const virtualWeather = virtual.getByRole("combobox", {
+    name: "天候",
+    exact: true,
+  });
+  const virtualHp = virtualOwn.getByLabel("正確HP", { exact: true });
+  await virtualWeather.selectOption("rain");
+  await expectSaved();
+  await virtualHp.fill("0");
+  await virtualHp.blur();
+  await expectSaved();
+  await expect(virtualWeather).toHaveValue("rain");
+  await expect(virtualHp).toHaveValue("0");
+  await expect(actualWeather).toHaveValue(actualBeforeVirtual.weather);
+  await expect(ownHp).toHaveValue(actualBeforeVirtual.hp[0] ?? "");
+  await expect(opponentHp).toHaveValue(actualBeforeVirtual.hp[1] ?? "");
+  await expect(knownAbility).toHaveValue(actualBeforeVirtual.known[0] ?? "");
+  await expect(knownItem).toHaveValue(actualBeforeVirtual.known[1] ?? "");
+  await virtual
+    .getByRole("button", { name: "仮想を閉じる", exact: true })
+    .click();
+  await expectSaved();
+  await expect(actualWeather).toHaveValue(actualBeforeVirtual.weather);
+  await expect(ownHp).toHaveValue(actualBeforeVirtual.hp[0] ?? "");
+  await expect(opponentHp).toHaveValue(actualBeforeVirtual.hp[1] ?? "");
+  await expect(knownAbility).toHaveValue(actualBeforeVirtual.known[0] ?? "");
+  await expect(knownItem).toHaveValue(actualBeforeVirtual.known[1] ?? "");
+
+  await setDemoBattleSaveFailure(page, true);
+  await actualWeather.selectOption("rain");
+  await expectSaved();
+  const failureMessage = workspace.getByText(
+    "操作・保存に失敗しました。未保存の入力は画面に保持しています。保存対戦ID・合法性・デモ記録の競合を確認してください。",
+    { exact: true },
+  );
+  await expect(failureMessage).toBeVisible();
+  await expect(actualWeather).toHaveValue("rain");
+  await expect(actualWeather.locator("option:checked")).toHaveText("あまごい");
+  await expect(actualWeather).toBeDisabled();
+  const retry = workspace.getByRole("button", {
+    name: "デモ記録の保存を再試行",
+    exact: true,
+  });
+  await expect(retry).toBeVisible();
+  await setDemoBattleSaveFailure(page, false);
+  await retry.click();
+  await expectSaved();
+  await expect(retry).toHaveCount(0);
+  await expect(failureMessage).toHaveCount(0);
+  await expect(actualWeather).toHaveValue("rain");
+  await expect(actualWeather).toBeEnabled();
+  await expect(
+    workspace.getByText(
+      "メモリ内のデモ記録に保存しました。デモ終了時に破棄されます。",
+      { exact: true },
+    ),
+  ).toBeVisible();
+
+  expect(apiRequests).toEqual([]);
+  expect(
+    await page.evaluate(async () => ({
+      localStorage: localStorage.length,
+      indexedDB: (await indexedDB.databases()).length,
+    })),
+  ).toEqual({ localStorage: 0, indexedDB: 0 });
 });
