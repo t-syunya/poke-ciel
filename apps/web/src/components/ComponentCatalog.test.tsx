@@ -24,6 +24,7 @@ describe("ComponentCatalog", () => {
       "PartySelection",
       "BattlefieldPreview",
       "BattleDamageDisplay",
+      "BattleStateFields",
     ]);
     const example = exampleNamed("button");
     expect(example.states.map(({ name }) => name)).toEqual(["通常", "無効"]);
@@ -301,5 +302,86 @@ describe("BattleDamageDisplayExample", () => {
       '<p role="alert">未検証の条件を含みます。計算結果は参考値です。</p>',
     );
     expect(warning).not.toMatch(/185–211|42–56/);
+  });
+});
+
+describe("BattleStateFieldsExample", () => {
+  const example = exampleNamed("BattleStateFields");
+  const renderState = (name: string) => {
+    const state = example.states.find((entry) => entry.name === name);
+    if (!state) throw new Error(`Missing state: ${name}`);
+    return renderToStaticMarkup(
+      <ComponentCatalog examples={[{ name: example.name, states: [state] }]} />,
+    );
+  };
+  const fieldsetFor = (markup: string, legend: string) =>
+    markup.match(
+      new RegExp(
+        `<fieldset[^>]*><legend>[^<]*${legend}[^<]*</legend>([\\s\\S]*?)</fieldset>`,
+      ),
+    )?.[1] ?? "";
+  const inputValue = (markup: string, label: string) =>
+    markup.match(
+      new RegExp(`<label[^>]*>${label}<input[^>]*\\bvalue="([^"]*)"`),
+    )?.[1];
+  const selectedOption = (markup: string, label: string) => {
+    const select =
+      markup.match(
+        new RegExp(`<label[^>]*>${label}<select[^>]*>([\\s\\S]*?)</select>`),
+      )?.[1] ?? "";
+    const option = select.match(
+      /<option value="([^"]+)" selected="">([^<]+)<\/option>/,
+    );
+    return [option?.[1], option?.[2]];
+  };
+
+  it("実際の状態と仮想条件を契約順に表示する", () => {
+    expect(example.states.map(({ name }) => name)).toEqual([
+      "実際の状態",
+      "仮想条件",
+    ]);
+
+    for (const {
+      name,
+      weather,
+      ownReflect,
+      opponentLightScreen,
+      garchompHp,
+      rillaboomHp,
+    } of [
+      {
+        name: "実際の状態",
+        weather: ["sun", "にほんばれ"],
+        ownReflect: ["false", "なし"],
+        opponentLightScreen: ["true", "あり"],
+        garchompHp: ["92", "183"],
+        rillaboomHp: ["168", "205"],
+      },
+      {
+        name: "仮想条件",
+        weather: ["rain", "あまごい"],
+        ownReflect: ["true", "あり"],
+        opponentLightScreen: ["false", "なし"],
+        garchompHp: ["61", "183"],
+        rillaboomHp: ["120", "205"],
+      },
+    ] as const) {
+      const html = renderState(name);
+      expect(selectedOption(html, "天候")).toEqual(weather);
+      expect(
+        selectedOption(fieldsetFor(html, "自分の壁"), "リフレクター"),
+      ).toEqual(ownReflect);
+      expect(
+        selectedOption(fieldsetFor(html, "相手の壁"), "ひかりのかべ"),
+      ).toEqual(opponentLightScreen);
+
+      const garchomp = fieldsetFor(html, "ガブリアス");
+      expect(inputValue(garchomp, "最大HP")).toBe(garchompHp[1]);
+      expect(inputValue(garchomp, "正確HP")).toBe(garchompHp[0]);
+
+      const rillaboom = fieldsetFor(html, "相手の枠2：ゴリランダー");
+      expect(inputValue(rillaboom, "最大HP")).toBe(rillaboomHp[1]);
+      expect(inputValue(rillaboom, "正確HP")).toBe(rillaboomHp[0]);
+    }
   });
 });
