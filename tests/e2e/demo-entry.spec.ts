@@ -364,7 +364,9 @@ for (const [name, fail] of cases) {
           .evaluateAll((images) =>
             images.map((image) => image.getAttribute("src")),
           );
-      expect(await sources("自分の6枠")).toEqual([garchompIcon, rotomWashIcon]);
+      expect(await sources("自分の6枠")).toEqual(
+        Array(3).fill([garchompIcon, rotomWashIcon]).flat(),
+      );
       expect(await sources("相手の6枠")).toEqual([rotomWashIcon, garchompIcon]);
       expect(await sources("実際の場")).toEqual([
         garchompArtwork,
@@ -401,14 +403,11 @@ test("開発用デモは画像通信失敗時も名前と代替表示を残す",
   });
   await expect(workspace).toContainText("ガブリアス");
   await expect(workspace).toContainText("ウォッシュロトム");
-  await workspace
-    .getByRole("region", { name: "相手の6枠", exact: true })
-    .locator(".pokemon-frame")
-    .nth(1)
-    .scrollIntoViewIfNeeded();
+  for (const frame of await workspace.locator(".pokemon-frame").all())
+    await frame.scrollIntoViewIfNeeded();
   await expect(
     workspace.getByText("画像を表示できません", { exact: true }),
-  ).toHaveCount(6);
+  ).toHaveCount(10);
   await expect(workspace.locator("img")).toHaveCount(0);
 });
 
@@ -440,11 +439,76 @@ test("通常起動と本番の配信物にデモを含めない", async ({ page 
         content.includes(label) ||
           content.includes("demo.html") ||
           content.includes("src/demo/") ||
+          content.includes("3体を選出してください。") ||
+          content.includes("syntheticdemo") ||
           content.includes(battleId),
         file,
       ).toBe(false);
     }
   }
+});
+
+test("開発用デモの選出画面で6枠から3体を順に選び、開始する", async ({
+  page,
+}) => {
+  await mockPokemonImages(page);
+  await page.goto(new URL("demo.html", process.env.PC_DEV_URL).href);
+  const workspace = page.getByRole("region", {
+    name: "対戦ワークスペース",
+    exact: true,
+  });
+  await expect(workspace).toContainText("対戦状況: 対戦中");
+  await page
+    .getByRole("button", { name: "デモの保存対戦を表示", exact: true })
+    .click();
+  const saved = page.getByRole("combobox", {
+    name: "デモの保存対戦",
+    exact: true,
+  });
+  const preparing = saved.locator("option").filter({ hasText: "選出中" });
+  await saved.selectOption(await preparing.getAttribute("value"));
+  await page.getByRole("button", { name: "開く", exact: true }).click();
+
+  const own = page.getByRole("region", { name: "自分の6枠", exact: true });
+  await expect(own).toBeVisible();
+  await expect(workspace).toContainText("対戦状況: 選出中");
+  const selects = own.getByRole("combobox", { name: "選出", exact: true });
+  await expect(selects).toHaveCount(6);
+  const start = page.getByRole("button", { name: "対戦開始", exact: true });
+  await expect(start).toBeDisabled();
+
+  await selects.nth(2).selectOption("selected");
+  await selects.nth(0).selectOption("selected");
+  await expect(start).toBeDisabled();
+  await selects.nth(4).selectOption("selected");
+  await expect(start).toBeEnabled();
+  await expect(selects.nth(1)).toBeDisabled();
+  await expect(own.locator("fieldset").nth(2)).toContainText("選出順: 1番目");
+  await expect(own.locator("fieldset").nth(0)).toContainText("選出順: 2番目");
+  await expect(own.locator("fieldset").nth(4)).toContainText("選出順: 3番目");
+
+  const opponent = page.getByRole("region", { name: "相手の6枠", exact: true });
+  const opponentSlot1 = opponent.getByRole("combobox", {
+    name: "相手枠1",
+    exact: true,
+  });
+  const opponentSpecies = await opponentSlot1.inputValue();
+  await opponentSlot1.selectOption("");
+  await expect(start).toBeDisabled();
+  await expect(workspace).toContainText("相手を1体以上入力してください。");
+  await expect(selects.nth(2)).toHaveValue("selected");
+  await expect(selects.nth(0)).toHaveValue("selected");
+  await expect(selects.nth(4)).toHaveValue("selected");
+  await opponentSlot1.selectOption(opponentSpecies);
+  await expect(start).toBeEnabled();
+
+  await selects.nth(0).selectOption("not-selected");
+  await expect(start).toBeDisabled();
+  await expect(own.locator("fieldset").nth(4)).toContainText("選出順: 2番目");
+  await selects.nth(1).selectOption("selected");
+  await expect(start).toBeEnabled();
+  await start.click();
+  await expect(workspace).toContainText("対戦状況: 対戦中");
 });
 
 test("開発用デモの合成観測を既定の推定Workerへ渡す", async ({ page }) => {

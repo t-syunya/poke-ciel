@@ -45,6 +45,7 @@ import {
 } from "./BattlePresentation";
 import {
   BattleEditorView,
+  type BattleSelectionPolicy,
   BattleStateFields,
   BattleSummary,
   BattleWorkspace,
@@ -56,6 +57,7 @@ import { prepareInitialBattle } from "./battlePreparation";
 import { CatalogChoice } from "./CatalogChoice";
 import { createDemoBattleStore } from "./demo/battles";
 import { createDemoBattleCatalog } from "./demo/catalog";
+import { demoBattleSelectionPolicy } from "./demo/selection";
 
 const hooks = vi.hoisted(() => ({
   values: [] as unknown[],
@@ -109,6 +111,7 @@ type Node = ReactElement<{
   open?: boolean;
   form?: string;
   name?: string;
+  selectionPolicy?: BattleSelectionPolicy;
   hp?: BattleState["pokemon"][number];
   editor?: BattleEditor;
   "aria-label"?: string;
@@ -121,6 +124,7 @@ function renderWorkspace(
   session = {} as SyncSession,
   localBattle?: Parameters<typeof BattleWorkspace>[0]["localBattle"],
   initialBattle?: Parameters<typeof BattleWorkspace>[0]["initialBattle"],
+  selectionPolicy?: BattleSelectionPolicy,
 ) {
   hooks.cursor = 0;
   return BattleWorkspace({
@@ -130,6 +134,7 @@ function renderWorkspace(
     onBattleState: vi.fn(),
     ...(localBattle && { localBattle }),
     ...(initialBattle && { initialBattle }),
+    ...(selectionPolicy && { selectionPolicy }),
   });
 }
 
@@ -5377,6 +5382,196 @@ it("合成対戦の初期状態を渡すと復元・同期・認証を使わず�
   );
   expect(editableManual?.props.disabled).toBe(false);
   store.close();
+});
+
+it("デモのワークスペースは選出画面へ3体選択の規則を渡す", async () => {
+  const store = await createDemoBattleStore();
+  try {
+    const row = (await store.list())[0];
+    if (!row) throw new Error("Demo battle required");
+    const initialBattle = prepareInitialBattle(
+      row,
+      await createDemoBattleCatalog(),
+    );
+    const tree = renderWorkspace(
+      {} as SyncSession,
+      store,
+      initialBattle,
+      demoBattleSelectionPolicy,
+    );
+    const view = elements(tree).find(
+      (element) => element.type === BattleEditorView,
+    );
+    expect(view?.props.selectionPolicy).toBe(demoBattleSelectionPolicy);
+  } finally {
+    store.close();
+  }
+});
+
+it("デモの初期対戦中も既存の選出状態と選出順を直接編集できる", async () => {
+  const store = await createDemoBattleStore();
+  try {
+    const active = (await store.list())[0]?.editor;
+    if (!active) throw new Error("Active battle required");
+    const change = vi.fn();
+    const render = () => {
+      hooks.cursor = 0;
+      return BattleEditorView({
+        editor: active,
+        change,
+        species: [],
+        selectionPolicy: demoBattleSelectionPolicy,
+      });
+    };
+    const own = () =>
+      elements(render()).find(
+        (element) => element.props["aria-label"] === "自分の6枠",
+      );
+    const order = fieldsByLabelAll(own(), "選出順");
+    expect(order).toHaveLength(6);
+    expect(order[0]?.props.disabled).toBe(false);
+    order[0]?.props.onChange?.({ target: { value: "" } });
+    expect(change.mock.calls[0]?.[0].battle.own[0]?.selection).toEqual({
+      status: "selected",
+      order: null,
+    });
+
+    fieldsByLabelAll(own(), "選出")[0]?.props.onChange?.({
+      target: { value: "unknown" },
+    });
+    expect(change.mock.calls[1]?.[0].battle.own[0]?.selection).toEqual({
+      status: "unknown",
+      order: null,
+    });
+  } finally {
+    store.close();
+  }
+});
+
+it("デモ選出画面は6枠から順に3体を選び、解除後の繰上げと4体目拒否を表示する", async () => {
+  const store = await createDemoBattleStore();
+  const catalog = await createDemoBattleCatalog();
+  try {
+    const rows = await store.list();
+    const preparing = rows[1]?.editor;
+    if (!preparing) throw new Error("Preparing battle required");
+    let current = preparing;
+    const change = vi.fn((next: BattleEditor) => {
+      current = next;
+    });
+    const render = () => {
+      hooks.cursor = 0;
+      return BattleEditorView({
+        editor: current,
+        change,
+        species: catalog.species,
+        master: catalog,
+        selectionPolicy: demoBattleSelectionPolicy,
+      });
+    };
+    const own = () =>
+      elements(render()).find(
+        (element) => element.props["aria-label"] === "自分の6枠",
+      );
+    const selects = () => fieldsByLabelAll(own(), "選出");
+    const slotText = (index: number) => {
+      const fieldsets = elements(own()).filter(
+        (element) => element.type === "fieldset",
+      );
+      return text(fieldsets[index]?.props.children);
+    };
+    const opponentChoice = () =>
+      elements(render()).find(
+        (element) =>
+          element.type === CatalogChoice &&
+          (element.props as { label?: string }).label === "相手枠1",
+      ) as unknown as ReactElement<{ onChange: (value: string) => void }>;
+    const opponentSpecies = current.battle.opponent[0]?.speciesId;
+    if (!opponentSpecies) throw new Error("Opponent species required");
+
+    elements(own())
+      .filter(
+        (element) =>
+          element.type === "button" &&
+          text(element.props.children).endsWith("を場に出す"),
+      )[3]
+      ?.props.onClick?.();
+    expect(current.battle.latest?.activeSlots.own).toEqual([
+      current.battle.own[3]?.id,
+    ]);
+
+    expect(selects()).toHaveLength(6);
+    expect(button(render(), "対戦開始").props.disabled).toBe(true);
+    expect(text(render())).toContain("3体を選出してください。");
+
+    selects()[2]?.props.onChange?.({ target: { value: "selected" } });
+    selects()[0]?.props.onChange?.({ target: { value: "selected" } });
+    expect(button(render(), "対戦開始").props.disabled).toBe(true);
+    expect(selects()[1]?.props.disabled).toBe(false);
+
+    selects()[4]?.props.onChange?.({ target: { value: "selected" } });
+    expect(current.battle.own.map((member) => member?.selection.order)).toEqual(
+      [2, null, 1, null, 3, null],
+    );
+    expect(selects()[1]?.props.disabled).toBe(true);
+    expect(slotText(2)).toContain("選出順: 1番目");
+    expect(slotText(0)).toContain("選出順: 2番目");
+    expect(slotText(4)).toContain("選出順: 3番目");
+    expect(button(render(), "対戦開始").props.disabled).toBe(false);
+
+    const ownBeforeOpponent = structuredClone(current.battle.own);
+    opponentChoice().props.onChange("");
+    expect(current.battle.opponent).toEqual(Array(6).fill(null));
+    expect(current.battle.own).toEqual(ownBeforeOpponent);
+    expect(button(render(), "対戦開始").props.disabled).toBe(true);
+    expect(text(render())).toContain("相手を1体以上入力してください。");
+    opponentChoice().props.onChange(opponentSpecies);
+    expect(button(render(), "対戦開始").props.disabled).toBe(false);
+
+    selects()[2]?.props.onChange?.({ target: { value: "not-selected" } });
+    expect(current.battle.own.map((member) => member?.selection.order)).toEqual(
+      [1, null, null, null, 2, null],
+    );
+    selects()[2]?.props.onChange?.({ target: { value: "selected" } });
+    expect(current.battle.own.map((member) => member?.selection.order)).toEqual(
+      [1, null, 3, null, 2, null],
+    );
+
+    const opponent = structuredClone(current.battle.opponent);
+    selects()[0]?.props.onChange?.({ target: { value: "not-selected" } });
+    expect(button(render(), "対戦開始").props.disabled).toBe(true);
+    expect(slotText(4)).toContain("選出順: 1番目");
+    expect(slotText(2)).toContain("選出順: 2番目");
+    expect(current.battle.opponent).toEqual(opponent);
+
+    selects()[1]?.props.onChange?.({ target: { value: "selected" } });
+    expect(current.battle.own.map((member) => member?.selection.order)).toEqual(
+      [null, 3, 2, null, 1, null],
+    );
+    button(render(), "対戦開始").props.onClick?.();
+    expect(current.battle.status).toBe("active");
+    expect(current.battle.latest?.activeSlots.own).toEqual([
+      current.battle.own[4]?.id,
+    ]);
+    expect(current.battle.opponent).toEqual(opponent);
+
+    const activeOrder = fieldsByLabelAll(own(), "選出順");
+    expect(activeOrder).toHaveLength(6);
+    activeOrder[2]?.props.onChange?.({ target: { value: "" } });
+    expect(current.battle.own[2]?.selection).toEqual({
+      status: "selected",
+      order: null,
+    });
+    fieldsByLabelAll(own(), "選出")[1]?.props.onChange?.({
+      target: { value: "unknown" },
+    });
+    expect(current.battle.own[1]?.selection).toEqual({
+      status: "unknown",
+      order: null,
+    });
+  } finally {
+    store.close();
+  }
 });
 
 it("デモ保存先で読込・連続編集・競合後の未保存入力を保持する", async () => {

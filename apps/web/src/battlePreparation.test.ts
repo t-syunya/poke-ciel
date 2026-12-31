@@ -20,6 +20,10 @@ import {
 } from "./battlePreparation";
 import { createDemoBattleStore } from "./demo/battles";
 import { createDemoBattleCatalog } from "./demo/catalog";
+import {
+  demoBattleStartBlockedReason,
+  selectDemoBattleMember,
+} from "./demo/selection";
 
 beforeEach(() => {
   const rows = new Map<string, string>();
@@ -522,9 +526,14 @@ it("合成対戦の先頭行と版一致カタログから独立した初期状�
   const result = await prepareInitialBattle(row, catalog);
 
   expect(result.saved).toEqual(expectedSaved);
-  expect(
-    row.editor.battle.latest?.pokemon.map(({ maxHp }) => maxHp),
-  ).not.toContain(null);
+  const battle = row.editor.battle;
+  for (const side of ["own", "opponent"] as const) {
+    const activeId = battle.latest?.activeSlots[side][0];
+    expect(
+      battle.latest?.pokemon.find(({ pokemonId }) => pokemonId === activeId)
+        ?.maxHp,
+    ).toBe(155);
+  }
   expect(result.saved.id).toBe(row.id);
   expect(result.saved.sequence).toBe(row.sequence);
   expect(result.saved.editor).toEqual(row.editor);
@@ -646,6 +655,88 @@ it.each([
   );
 
   await expectInitialRejected(row, catalog);
+});
+
+it("デモの選出は6枠から順に3体まで選び、解除後に順番を詰める", async () => {
+  const store = await createDemoBattleStore();
+  try {
+    const rows = await store.list();
+    const preparing = rows[1]?.editor.battle;
+    if (!preparing) throw new Error("Preparing battle required");
+    const memberId = (index: number) => {
+      const member = preparing.own[index];
+      if (!member) throw new Error("Own member required");
+      return member.id;
+    };
+    const orders = (battle: typeof preparing) =>
+      battle.own.map((member) => member?.selection.order ?? null);
+
+    let battle = selectDemoBattleMember(preparing, memberId(2), true);
+    battle = selectDemoBattleMember(battle, memberId(0), true);
+    battle = selectDemoBattleMember(battle, memberId(4), true);
+    expect(orders(battle)).toEqual([2, null, 1, null, 3, null]);
+
+    const beforeLimit = structuredClone(battle);
+    expect(() => selectDemoBattleMember(battle, memberId(1), true)).toThrow(
+      "Selection limit reached",
+    );
+    expect(battle).toEqual(beforeLimit);
+
+    battle = selectDemoBattleMember(battle, memberId(0), false);
+    expect(orders(battle)).toEqual([null, null, 1, null, 2, null]);
+    expect(battle.own[0]?.selection.status).toBe("not-selected");
+    battle = selectDemoBattleMember(battle, memberId(1), true);
+    expect(orders(battle)).toEqual([null, 3, 1, null, 2, null]);
+  } finally {
+    store.close();
+  }
+});
+
+it("デモの開始は未選出・重複・4体目・相手未入力では不可とする", async () => {
+  const store = await createDemoBattleStore();
+  try {
+    const rows = await store.list();
+    const preparing = rows[1]?.editor.battle;
+    if (!preparing) throw new Error("Preparing battle required");
+    expect(demoBattleStartBlockedReason(preparing)).toBe(
+      "3体を選出してください。",
+    );
+    let valid = preparing;
+    for (const index of [0, 1, 2]) {
+      const member = valid.own[index];
+      if (!member) throw new Error("Own member required");
+      valid = selectDemoBattleMember(valid, member.id, true);
+    }
+    expect(demoBattleStartBlockedReason(valid)).toBeNull();
+
+    const opponentEmpty = structuredClone(valid);
+    opponentEmpty.opponent = Array(6).fill(null);
+    expect(demoBattleStartBlockedReason(opponentEmpty)).toBe(
+      "相手を1体以上入力してください。",
+    );
+
+    const duplicate = structuredClone(valid);
+    for (const [index, order] of [
+      [0, 1],
+      [1, 1],
+      [2, 2],
+    ] as const) {
+      const member = duplicate.own[index];
+      if (!member) throw new Error("Own member required");
+      member.selection = { status: "selected", order };
+    }
+    expect(demoBattleStartBlockedReason(duplicate)).toBe(
+      "選出順が重複しています。",
+    );
+
+    const fourth = structuredClone(valid);
+    const fourthMember = fourth.own[3];
+    if (!fourthMember) throw new Error("Own member required");
+    fourthMember.selection = { status: "selected", order: 4 };
+    expect(demoBattleStartBlockedReason(fourth)).toBe("選出は3体までです。");
+  } finally {
+    store.close();
+  }
 });
 
 type InitialBattleArgs = Parameters<typeof prepareInitialBattle>;

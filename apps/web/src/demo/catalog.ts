@@ -4,6 +4,23 @@ import { sha256 } from "../../../../packages/storage/src/snapshots.mjs";
 import catalogFixture from "../../../../tests/fixtures/m04-catalog.json";
 import type { BattleCatalog } from "../BattleCalculation";
 
+const demoRuleset = {
+  bannedCombinations: [],
+  evidence: "synthetic demo only",
+  id: "syntheticdemo",
+  itemClause: true,
+  items: ["choiceband"],
+  maxLevel: 50,
+  maxMoves: 4,
+  maxPoints: 66,
+  maxTeam: 6,
+  minLevel: 50,
+  minTeam: 1,
+  species: ["alpha", "beta"],
+  speciesClause: false,
+  unsupported: [],
+  verified: true,
+};
 const ledgerSpecies = {
   alpha: { id: "garchomp", nameJa: "ガブリアス" },
   beta: { id: "rotomwash", nameJa: "ウォッシュロトム" },
@@ -32,28 +49,35 @@ function mapCatalog(master: BattleCatalog): BattleCatalog {
   } as BattleCatalog;
 }
 
-async function verifiedCatalog(input: unknown) {
-  const catalog = await verifyCatalog(input).catch(() => {
-    throw new TypeError("Invalid demo battle catalog");
-  });
-  const master = mapCatalog(catalog.master as BattleCatalog);
-  return {
-    ...catalog,
-    master,
-    sha256: await sha256(new TextEncoder().encode(encode(master))),
-  } as Awaited<ReturnType<typeof verifyCatalog>>;
-}
-
 export async function validateDemoBattleCatalog(
   input: unknown,
 ): Promise<BattleCatalog> {
-  return (await verifiedCatalog(input)).master as BattleCatalog;
-}
-
-export async function createDemoCatalogEnvelope() {
-  return verifiedCatalog(catalogFixture);
+  const catalog = await verifyCatalog(input).catch(() => {
+    throw new TypeError("Invalid demo battle catalog");
+  });
+  return catalog.master as BattleCatalog;
 }
 
 export function createDemoBattleCatalog(): Promise<BattleCatalog> {
-  return validateDemoBattleCatalog(catalogFixture);
+  return createDemoBattleCatalogEnvelope().then(
+    (catalog) => catalog.master as BattleCatalog,
+  );
+}
+
+export async function createDemoBattleCatalogEnvelope() {
+  const source = await verifyCatalog(catalogFixture).catch(() => {
+    throw new TypeError("Invalid demo battle catalog");
+  });
+  const master = mapCatalog({
+    ...source.master,
+    rulesets: [...source.master.rulesets, demoRuleset],
+  } as BattleCatalog);
+  const input = {
+    ...source,
+    master,
+    sha256: await sha256(new TextEncoder().encode(encode(master))),
+  };
+  return verifyCatalog(input).catch(() => {
+    throw new TypeError("Invalid demo battle catalog");
+  });
 }

@@ -13,7 +13,7 @@ import { uuidSchema } from "../../../../packages/domain/src/index";
 import { checkTeam } from "../../../../packages/master/src/catalog.mjs";
 import battleFixture from "./battles-v1.mjs";
 import {
-  createDemoCatalogEnvelope,
+  createDemoBattleCatalogEnvelope,
   validateDemoBattleCatalog,
 } from "./catalog";
 
@@ -28,7 +28,7 @@ export type DemoBattleStore = {
   load(id: string): Promise<DemoLocalBattle | null>;
   loadCatalog(
     version: string,
-  ): Promise<Awaited<ReturnType<typeof createDemoCatalogEnvelope>>>;
+  ): Promise<Awaited<ReturnType<typeof createDemoBattleCatalogEnvelope>>>;
   save(
     id: string,
     expectedSequence: number | null,
@@ -113,7 +113,9 @@ async function validateBattleList(
 }
 
 export async function createDemoBattleStore(): Promise<DemoBattleStore> {
-  const catalog = await createDemoCatalogEnvelope();
+  const catalog = await createDemoBattleCatalogEnvelope().catch(() => {
+    throw new TypeError("Invalid demo battle data");
+  });
   const battles = await validateBattleList(
     battleFixture,
     catalog.master as Awaited<ReturnType<typeof validateDemoBattleCatalog>>,

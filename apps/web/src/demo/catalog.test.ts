@@ -11,6 +11,29 @@ import {
 import { createDemoBattleStore } from "./battles";
 import { createDemoBattleCatalog, validateDemoBattleCatalog } from "./catalog";
 
+const expectedMaster = {
+  ...structuredClone(rawCatalog.master),
+  rulesets: [
+    ...structuredClone(rawCatalog.master.rulesets),
+    {
+      bannedCombinations: [],
+      evidence: "synthetic demo only",
+      id: "syntheticdemo",
+      itemClause: true,
+      items: ["choiceband"],
+      maxLevel: 50,
+      maxMoves: 4,
+      maxPoints: 66,
+      maxTeam: 6,
+      minLevel: 50,
+      minTeam: 1,
+      species: ["alpha", "beta"],
+      speciesClause: false,
+      unsupported: [],
+      verified: true,
+    },
+  ],
+} as BattleCatalog;
 const ledgerSpecies = {
   alpha: { id: "garchomp", nameJa: "ガブリアス" },
   beta: { id: "rotomwash", nameJa: "ウォッシュロトム" },
@@ -20,7 +43,7 @@ const mapSpeciesId = (id: string) =>
     ? ledgerSpecies[id as keyof typeof ledgerSpecies].id
     : id;
 const rawMaster = structuredClone(rawCatalog.master);
-const expectedMaster = structuredClone(rawMaster);
+
 for (const species of expectedMaster.species) {
   const mapped = ledgerSpecies[species.id as keyof typeof ledgerSpecies];
   if (mapped) Object.assign(species, mapped);
@@ -41,11 +64,17 @@ describe("demo battle catalog", () => {
     const catalog = await createDemoBattleCatalog();
 
     expect(catalog).toEqual(expectedMaster);
+    expect(rawCatalog.master.rulesets.map(({ id }) => id)).toEqual([
+      "synthetic",
+    ]);
     expect(expectedMaster).toMatchObject({
       dataVersion: "m04-synthetic",
-      rulesets: [{ id: "synthetic" }],
       sources: [{ url: "fixture:m04", license: "synthetic test only" }],
     });
+    expect(catalog.rulesets.map(({ id }) => id)).toEqual([
+      "synthetic",
+      "syntheticdemo",
+    ]);
 
     const names = (entries: { id: string; nameJa?: string }[]) =>
       Object.fromEntries(entries.map(({ id, nameJa }) => [id, nameJa]));
@@ -64,9 +93,6 @@ describe("demo battle catalog", () => {
       garchomp: "ガブリアス",
       rotomwash: "ウォッシュロトム",
     });
-    expect(catalog.rulesets.map(({ species }) => species)).toEqual([
-      ["garchomp", "rotomwash"],
-    ]);
     expect(abilityNames).toEqual({ pressure: "試験特性" });
     expect(moveNames).toEqual({
       bodyslam: "試験技二",

@@ -664,7 +664,7 @@ for (const viewport of [
   test(`部品一覧の${exampleNames.length}例を${viewport.width}pxで回帰確認する`, async ({
     page,
   }) => {
-    test.setTimeout(60_000);
+    test.setTimeout(120_000);
     const apiRequests: string[] = [];
     await page.addInitScript(() => {
       const started: string[] = [];
@@ -724,9 +724,9 @@ for (const viewport of [
 
     const images = catalog.locator("img");
     for (const workspace of [readonly, editable]) {
-      await expect(workspace.locator("img")).toHaveCount(6);
+      await expect(workspace.locator("img")).toHaveCount(10);
     }
-    await expect(images).toHaveCount(25 + 2 * 6);
+    await expect(images).toHaveCount(25 + 2 * 10);
     for (const image of await images.all())
       await image.scrollIntoViewIfNeeded();
     const imageSources = await images.evaluateAll((elements) =>
@@ -864,20 +864,22 @@ for (const viewport of [
 
     await reopenCatalogBattle(editable, "00000000-0000-4000-8000-000000000201");
     await editable.getByText("選出中の計算を表示", { exact: true }).click();
-    const calculationTargets = editable
-      .getByRole("region", { name: "計算対象", exact: true })
-      .getByRole("button");
-    await expect(calculationTargets).toHaveCount(2);
-    await calculationTargets.nth(0).click();
-    await calculationTargets.nth(1).click();
-    await expect(calculationTargets.nth(0)).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
-    await expect(calculationTargets.nth(1)).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
+    const calculationTargets = editable.getByRole("region", {
+      name: "計算対象",
+      exact: true,
+    });
+    const targetButtons = (name: string) =>
+      calculationTargets
+        .getByRole("group", { name, exact: true })
+        .getByRole("button");
+    const own = targetButtons("自分の計算対象");
+    const opponent = targetButtons("相手の計算対象");
+    await expect(own).toHaveCount(6);
+    await expect(opponent).toHaveCount(1);
+    await own.first().click();
+    await opponent.first().click();
+    await expect(own.first()).toHaveAttribute("aria-pressed", "true");
+    await expect(opponent.first()).toHaveAttribute("aria-pressed", "true");
     await expect(editable).toContainText("この表示例では計算を実行しません。");
 
     await reopenCatalogBattle(editable, "00000000-0000-4000-8000-000000000101");

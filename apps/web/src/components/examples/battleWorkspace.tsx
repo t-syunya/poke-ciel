@@ -10,6 +10,7 @@ import {
   type DemoBattleStore,
 } from "../../demo/battles";
 import { createDemoBattleCatalog } from "../../demo/catalog";
+import { demoBattleSelectionPolicy } from "../../demo/selection";
 import type { ComponentExample } from "../ComponentCatalog";
 
 type Preview = {
@@ -52,6 +53,7 @@ function BattleWorkspaceExample({ memory }: { memory: boolean }) {
       onBattleState={() => {}}
       {...(preview.store && { localBattle: preview.store })}
       initialBattle={preview.initialBattle}
+      selectionPolicy={demoBattleSelectionPolicy}
       enableCalculation={false}
     />
   );

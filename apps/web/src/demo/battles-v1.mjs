@@ -3,10 +3,20 @@ import individual from "../../../../tests/fixtures/domain/individual-v1.json" wi
 };
 
 const versions = () => ({
-  rulesetId: "synthetic",
+  rulesetId: "syntheticdemo",
   dataVersion: "m04-synthetic",
   engineVersion: "m02-v2",
 });
+const uuid = (value) =>
+  `00000000-0000-4000-8000-${String(value).padStart(12, "0")}`;
+const ownSpecies = [
+  "garchomp",
+  "rotomwash",
+  "garchomp",
+  "rotomwash",
+  "garchomp",
+  "rotomwash",
+];
 const state = (value) => ({
   currentHp:
     value === null
@@ -48,30 +58,41 @@ function member(id, speciesId, startBuild) {
   };
 }
 
+function ownParty(scene) {
+  return ownSpecies.map((speciesId, index) => {
+    const build = structuredClone(individual.build);
+    build.id = uuid(900 + scene * 10 + index);
+    build.speciesId = speciesId;
+    if (index > 0) build.itemId = null;
+    return member(
+      uuid(scene * 100 + (index === 0 ? 3 : index + 110)),
+      speciesId,
+      build,
+    );
+  });
+}
+
 function battle({
   id,
   partyId,
-  ownId,
+  scene,
   opponentId,
   status,
   ownHp,
   opponentHp,
   switchTargets = false,
 }) {
-  const own = member(ownId, "garchomp", {
-    ...individual.build,
-    speciesId: "garchomp",
-  });
+  const own = ownParty(scene);
+  const firstOwn = own[0];
   const opponent = member(opponentId, "rotomwash", null);
   if (status === "active") {
-    own.selection = { status: "selected", order: 1 };
+    firstOwn.selection = { status: "selected", order: 1 };
     opponent.selection = { status: "selected", order: 1 };
   }
-  const ownMembers = [own];
   const opponentMembers = [opponent];
   const pokemon = [
     {
-      pokemonId: ownId,
+      pokemonId: firstOwn.id,
       maxHp: ownHp === null ? null : 155,
       state: state(ownHp),
     },
@@ -103,12 +124,15 @@ function battle({
     const opponentSecond = member(opponentSecondId, "garchomp", null);
     opponentSecond.revealed.moves = ["bodyslam"];
     opponentSecond.revealed.itemId = "choiceband";
-    ownMembers.push(ownSecond);
+    own[1] = ownSecond;
     opponentMembers.push(opponentSecond);
     pokemon.push(
       { pokemonId: ownSecondId, maxHp: 155, state: state(155) },
       { pokemonId: opponentSecondId, maxHp: 155, state: state(155) },
     );
+  }
+  for (const slot of own.slice(switchTargets ? 2 : 1)) {
+    pokemon.push({ pokemonId: slot.id, maxHp: null, state: state(null) });
   }
   return {
     schemaVersion: 1,
@@ -120,7 +144,7 @@ function battle({
     versions: versions(),
     partyId,
     partyRevision: 0,
-    own: [...ownMembers, ...Array(6 - ownMembers.length).fill(null)],
+    own,
     opponent: [
       ...opponentMembers,
       ...Array(6 - opponentMembers.length).fill(null),
@@ -128,7 +152,7 @@ function battle({
     latest: {
       activeSlots:
         status === "active"
-          ? { own: [ownId], opponent: [opponentId] }
+          ? { own: [firstOwn.id], opponent: [opponentId] }
           : { own: [], opponent: [] },
       pokemon,
       weather: null,
@@ -146,7 +170,7 @@ export default [
   battle({
     id: "00000000-0000-4000-8000-000000000101",
     partyId: "00000000-0000-4000-8000-000000000102",
-    ownId: "00000000-0000-4000-8000-000000000103",
+    scene: 1,
     opponentId: "00000000-0000-4000-8000-000000000104",
     status: "active",
     ownHp: 155,
@@ -156,7 +180,7 @@ export default [
   battle({
     id: "00000000-0000-4000-8000-000000000201",
     partyId: "00000000-0000-4000-8000-000000000202",
-    ownId: "00000000-0000-4000-8000-000000000203",
+    scene: 2,
     opponentId: "00000000-0000-4000-8000-000000000204",
     status: "preparing",
     ownHp: null,
@@ -165,7 +189,7 @@ export default [
   battle({
     id: "00000000-0000-4000-8000-000000000301",
     partyId: "00000000-0000-4000-8000-000000000302",
-    ownId: "00000000-0000-4000-8000-000000000303",
+    scene: 3,
     opponentId: "00000000-0000-4000-8000-000000000304",
     status: "active",
     ownHp: 31,
