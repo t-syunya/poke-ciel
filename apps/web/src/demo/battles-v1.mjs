@@ -49,8 +49,11 @@ function member(id, speciesId, startBuild) {
 }
 
 function battle({ id, partyId, ownId, opponentId, status, ownHp, opponentHp }) {
-  const own = member(ownId, "alpha", individual.build);
-  const opponent = member(opponentId, "beta", null);
+  const own = member(ownId, "garchomp", {
+    ...individual.build,
+    speciesId: "garchomp",
+  });
+  const opponent = member(opponentId, "rotomwash", null);
   if (status === "active") {
     own.selection = { status: "selected", order: 1 };
     opponent.selection = { status: "selected", order: 1 };

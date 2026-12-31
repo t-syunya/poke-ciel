@@ -195,8 +195,8 @@ test("BattleWorkspaceは合成初期状態を表示し、状態に応じて編�
   await expect(readonlyWorkspace).toContainText(
     "この対戦は保存・同期しない初期表示です。手動操作はできません。",
   );
-  await expect(readonlyWorkspace).toContainText("試験甲");
-  await expect(readonlyWorkspace).toContainText("試験乙");
+  await expect(readonlyWorkspace).toContainText("ガブリアス");
+  await expect(readonlyWorkspace).toContainText("ウォッシュロトム");
   await expect(
     readonlyWorkspace.getByLabel("最大HP", { exact: true }).first(),
   ).toBeDisabled();
