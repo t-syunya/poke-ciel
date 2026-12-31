@@ -1,14 +1,25 @@
 import type { ReactElement, ReactNode } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
+import type { WorkerResponse } from "../../../../packages/domain/src/index";
 import type { BattleCatalog } from "../BattleCalculation";
 import { BattleWorkspace } from "../BattleWorkspace";
 import type { BattleWorkspaceInitialState } from "../battlePreparation";
 import type { DemoBattleStore, DemoLocalBattle } from "./battles";
 import { DemoEntry } from "./DemoEntry";
+import { runDemoInference } from "./inference";
+
+vi.mock("./inference", () => ({
+  runDemoInference: vi.fn(),
+}));
 
 const hooks = vi.hoisted(() => ({
   values: [] as unknown[],
   cursor: 0,
+  effects: [] as {
+    deps: unknown[] | undefined;
+    cleanup: (() => void) | undefined;
+  }[],
+  effectCursor: 0,
 }));
 
 vi.mock("react", async (original) => ({
@@ -34,8 +45,24 @@ vi.mock("react", async (original) => ({
     return hooks.values[index];
   },
   useCallback: (callback: unknown) => callback,
-  useEffect: (effect: () => void) => {
-    effect();
+  useEffect: (effect: () => unknown, deps?: unknown[]) => {
+    const index = hooks.effectCursor++;
+    const previous = hooks.effects[index];
+    const changed =
+      !previous ||
+      !deps ||
+      deps.length !== previous.deps?.length ||
+      deps.some(
+        (value, position) => !Object.is(value, previous.deps?.[position]),
+      );
+    if (!changed) return;
+    previous?.cleanup?.();
+    const cleanup = effect();
+    hooks.effects[index] = {
+      deps,
+      cleanup:
+        typeof cleanup === "function" ? (cleanup as () => void) : undefined,
+    };
   },
 }));
 
@@ -90,6 +117,7 @@ function render(
   battleIds = ["a", "b", "c"],
 ) {
   hooks.cursor = 0;
+  hooks.effectCursor = 0;
   return DemoEntry({
     store: battleStore,
     battleIds,
@@ -149,9 +177,29 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+let inferenceRuns: {
+  stop: ReturnType<typeof vi.fn>;
+  receive: Parameters<typeof runDemoInference>[1];
+  failed: Parameters<typeof runDemoInference>[2];
+}[] = [];
+
+function unmount() {
+  for (const effect of hooks.effects) effect.cleanup?.();
+  hooks.effects = [];
+}
+
 beforeEach(() => {
   hooks.values = [];
   hooks.cursor = 0;
+  hooks.effects = [];
+  hooks.effectCursor = 0;
+  inferenceRuns = [];
+  vi.mocked(runDemoInference).mockReset();
+  vi.mocked(runDemoInference).mockImplementation((_store, receive, failed) => {
+    const stop = vi.fn();
+    inferenceRuns.push({ stop, receive, failed });
+    return stop;
+  });
 });
 
 it("選出開始後の保存済み対戦を場面再訪で読み込む", async () => {
@@ -296,4 +344,58 @@ it("リセット失敗時はアラートを表示し、実データへ切り替�
     elements(failed).some((element) => element.type === BattleWorkspace),
   ).toBe(false);
   expect(load).not.toHaveBeenCalled();
+});
+
+it("場面の表示中に合成観測の推定を開始し、リセット・場面変更・アンマウントで停止する", async () => {
+  const active = row("a", "active");
+  const preparing = row("b", "preparing");
+  const { store: battleStore } = store({ a: active, b: preparing });
+  const tree = render(battleStore, initial(active));
+
+  expect(runDemoInference).toHaveBeenCalledTimes(1);
+  const first = inferenceRuns[0];
+  if (!first) throw new Error("Missing first inference run");
+
+  resetButton(tree).props.onClick?.();
+  expect(first.stop).toHaveBeenCalledTimes(1);
+  await settle();
+  expect(runDemoInference).toHaveBeenCalledTimes(2);
+  const second = inferenceRuns[1];
+  if (!second) throw new Error("Missing second inference run");
+
+  const reset = render(battleStore, initial(active));
+  sceneButton(reset, "選出前").props.onClick?.();
+  expect(second.stop).toHaveBeenCalledTimes(1);
+  await settle();
+  expect(runDemoInference).toHaveBeenCalledTimes(3);
+  const third = inferenceRuns[2];
+  if (!third) throw new Error("Missing third inference run");
+
+  unmount();
+  expect(third.stop).toHaveBeenCalledTimes(1);
+});
+
+it("リセットで停止した場面の遅延した成功・失敗応答を採用しない", async () => {
+  const active = row("a", "active");
+  const resetBattle = row("a", "reset");
+  const reset = vi.fn(async () => resetBattle);
+  const { store: battleStore } = store({ a: active }, reset);
+  const tree = render(battleStore, initial(active));
+  const first = inferenceRuns[0];
+  if (!first) throw new Error("Missing first inference run");
+
+  resetButton(tree).props.onClick?.();
+  expect(first.stop).toHaveBeenCalledTimes(1);
+  await settle();
+  const resetTree = render(battleStore, initial(active));
+  const expected = workspace(resetTree).props.initialBattle?.saved;
+
+  first.receive({ kind: "result" } as unknown as WorkerResponse);
+  first.failed();
+  const afterLate = render(battleStore, initial(active));
+
+  expect(workspace(afterLate).props.initialBattle?.saved).toEqual(expected);
+  expect(
+    elements(afterLate).some((element) => element.props.role === "alert"),
+  ).toBe(false);
 });

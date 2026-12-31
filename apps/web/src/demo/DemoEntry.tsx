@@ -4,10 +4,12 @@ import type { BattleCatalog } from "../BattleCalculation";
 import { BattleWorkspace } from "../BattleWorkspace";
 import type { BattleWorkspaceInitialState } from "../battlePreparation";
 import type { DemoBattleStore, DemoLocalBattle } from "./battles";
+import { runDemoInference } from "./inference";
 import { demoBattleSelectionPolicy } from "./selection";
 
 const sceneLabels = ["対戦中", "選出前", "終盤"] as const;
 const ignoreBattleState = () => {};
+const ignoreInference = () => {};
 
 function prepareLoadedBattle(
   row: DemoLocalBattle,
@@ -42,6 +44,7 @@ export function DemoEntry({
   const loadingRef = useRef(false);
   const editingRef = useRef(false);
   const request = useRef(0);
+  const stopInference = useRef<() => void>(() => {});
 
   useEffect(() => {
     mounted.current = true;
@@ -49,6 +52,15 @@ export function DemoEntry({
       mounted.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    stopInference.current = runDemoInference(
+      store,
+      ignoreInference,
+      ignoreInference,
+    );
+    return () => stopInference.current();
+  }, [store]);
 
   const reportEditing = useCallback((value: boolean) => {
     if (!mounted.current || loadingRef.current) return;
@@ -69,6 +81,7 @@ export function DemoEntry({
     index: number,
     load: (id: string) => Promise<DemoLocalBattle | null>,
   ) => {
+    stopInference.current();
     setSelected(index);
     setBattle(null);
     setView((value) => value + 1);
@@ -85,6 +98,13 @@ export function DemoEntry({
       loadingRef.current = false;
       setBattle(next);
       setLoading(false);
+      if (mounted.current) {
+        stopInference.current = runDemoInference(
+          store,
+          ignoreInference,
+          ignoreInference,
+        );
+      }
     } catch {
       if (request.current !== current) return;
       loadingRef.current = false;

@@ -1,7 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
-import type { WorkerResponse } from "../../packages/domain/src/index.ts";
 
 const label = "開発用デモ・合成データ";
 const battleId = "00000000-0000-4000-8000-000000000101";
@@ -43,6 +42,20 @@ type DemoBattleSaveTestApi = {
   saves: string[];
 };
 
+type DemoInferenceWorker = {
+  terminated: boolean;
+  observations: string[];
+  results: number;
+  errors: number;
+  resultObservationIds: string[] | null;
+  candidates: number | null;
+  retainedEvidence: boolean;
+};
+
+type DemoInferenceTestApi = {
+  workers: DemoInferenceWorker[];
+};
+
 const damageRanges = (count: number) =>
   Array.from({ length: count }, () => /\d+–\d+/);
 
@@ -76,7 +89,11 @@ async function installDemoCalculationWorker(page: Page) {
     class ControlledWorker extends NativeWorker {
       constructor(url: string | URL, options?: WorkerOptions) {
         super(url, options);
-        if (!String(url).includes("worker-entry")) return;
+        if (
+          !String(url).includes("worker-entry") ||
+          String(url).includes("inference")
+        )
+          return;
         const listeners = new Set<EventListenerOrEventListenerObject>();
         const add = this.addEventListener.bind(this);
         const remove = this.removeEventListener.bind(this);
@@ -202,6 +219,87 @@ async function setDemoCalculationWorkerMode(
       window as unknown as { __demoCalculation: DemoCalculationTestApi }
     ).__demoCalculation.mode = nextMode;
   }, mode);
+}
+
+async function installDemoInferenceWorker(page: Page) {
+  await page.addInitScript(() => {
+    const NativeWorker = window.Worker;
+    const api: DemoInferenceTestApi = { workers: [] };
+    Object.defineProperty(window, "__demoInference", { value: api });
+    class ObservedWorker extends NativeWorker {
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super(url, options);
+        if (!String(url).includes("inference")) return;
+        const worker: DemoInferenceWorker = {
+          terminated: false,
+          observations: [],
+          results: 0,
+          errors: 0,
+          resultObservationIds: null,
+          candidates: null,
+          retainedEvidence: false,
+        };
+        api.workers.push(worker);
+        const post = this.postMessage.bind(this);
+        const terminate = this.terminate.bind(this);
+        this.postMessage = ((message: unknown) => {
+          const request = message as {
+            kind?: string;
+            payload?: { observations?: { id?: string }[] };
+          };
+          if (request?.kind === "infer") {
+            worker.observations.push(
+              ...(request.payload?.observations ?? []).map(
+                (observation) => observation.id ?? "",
+              ),
+            );
+          }
+          return post(message);
+        }) as Worker["postMessage"];
+        this.terminate = () => {
+          worker.terminated = true;
+          return terminate();
+        };
+        this.addEventListener("message", (event) => {
+          const data = (event as MessageEvent).data as {
+            kind?: string;
+            payload?: {
+              observationIds?: string[];
+              candidates?: unknown[];
+              evidence?: { observationId?: string; reason?: string }[];
+            };
+          };
+          if (data?.kind === "result") {
+            worker.results += 1;
+            worker.resultObservationIds = data.payload?.observationIds ?? null;
+            worker.candidates = data.payload?.candidates?.length ?? null;
+            worker.retainedEvidence =
+              data.payload?.evidence?.some(
+                (entry) =>
+                  entry.observationId ===
+                    "11111111-1111-4111-8111-111111111111" &&
+                  entry.reason === "unverified-observation",
+              ) ?? false;
+          } else if (data?.kind === "error") {
+            worker.errors += 1;
+          }
+        });
+      }
+    }
+    Object.defineProperty(window, "Worker", {
+      value: ObservedWorker,
+      configurable: true,
+      writable: true,
+    });
+  });
+}
+
+async function demoInferenceWorkers(page: Page) {
+  return page.evaluate(
+    () =>
+      (window as unknown as { __demoInference: DemoInferenceTestApi })
+        .__demoInference.workers,
+  );
 }
 
 async function demoCalculationMessages(page: Page) {
@@ -625,7 +723,10 @@ test("開発用デモの選出を保って開始し、開始保存の連打と�
   ).toEqual({ localStorage: 0, indexedDB: 0 });
 });
 
-test("開発用デモの合成観測を既定の推定Workerへ渡す", async ({ page }) => {
+test("開発用デモの合成観測を既定の推定Workerへ渡し、リセットで旧Workerを停止する", async ({
+  page,
+}) => {
+  await installDemoInferenceWorker(page);
   await mockPokemonImages(page);
   const apiRequests: string[] = [];
   page.on("request", (request) => {
@@ -637,53 +738,32 @@ test("開発用デモの合成観測を既定の推定Workerへ渡す", async ({
   await expect(
     page.getByRole("region", { name: "対戦ワークスペース", exact: true }),
   ).toBeVisible();
-  const report = await page.evaluate(async () => {
-    const battlesPath = "/src/demo/battles.ts";
-    const inferencePath = "/src/demo/inference.ts";
-    const { createDemoBattleStore } = await import(battlesPath);
-    const { runDemoInference } = await import(inferencePath);
-    const store = await createDemoBattleStore();
-    let stop = () => {};
-    try {
-      return await new Promise<{
-        observationIds: string[];
-        candidates: number;
-        retainedEvidence: boolean;
-      }>((resolve, reject) => {
-        stop = runDemoInference(
-          store,
-          (response: WorkerResponse) => {
-            if (
-              response.kind === "result" &&
-              "targetPokemonId" in response.payload
-            )
-              resolve({
-                observationIds: response.payload.observationIds,
-                candidates: response.payload.candidates.length,
-                retainedEvidence:
-                  response.payload.evidence?.some(
-                    (entry) =>
-                      entry.observationId ===
-                        "11111111-1111-4111-8111-111111111111" &&
-                      entry.reason === "unverified-observation",
-                  ) ?? false,
-              });
-            else if (response.kind === "error")
-              reject(new Error(response.payload.code));
-          },
-          () => reject(new Error("Inference failed")),
-        );
-      });
-    } finally {
-      stop();
-      store.close();
-    }
-  });
-  expect(report.observationIds).toEqual([
-    "11111111-1111-4111-8111-111111111111",
-  ]);
-  expect(report.candidates).toBeGreaterThan(0);
-  expect(report.retainedEvidence).toBe(true);
+  await expect
+    .poll(
+      async () => (await demoInferenceWorkers(page))[0]?.resultObservationIds,
+    )
+    .toEqual(["11111111-1111-4111-8111-111111111111"]);
+  const first = (await demoInferenceWorkers(page))[0];
+  if (!first) throw new Error("Missing first inference worker");
+  expect(first.observations).toEqual(["11111111-1111-4111-8111-111111111111"]);
+  expect(first.results).toBeGreaterThan(0);
+  expect(first.errors).toBe(0);
+  expect(first.candidates).toBeGreaterThan(0);
+  expect(first.retainedEvidence).toBe(true);
+
+  await page.getByRole("button", { name: "リセット", exact: true }).click();
+  await expect
+    .poll(async () => (await demoInferenceWorkers(page)).length)
+    .toBe(2);
+  expect((await demoInferenceWorkers(page))[0]?.terminated).toBe(true);
+  await expect
+    .poll(
+      async () => (await demoInferenceWorkers(page))[1]?.resultObservationIds,
+    )
+    .toEqual(["11111111-1111-4111-8111-111111111111"]);
+  const second = (await demoInferenceWorkers(page))[1];
+  if (!second) throw new Error("Missing second inference worker");
+  expect(second.observations).toEqual(["11111111-1111-4111-8111-111111111111"]);
   expect(apiRequests).toEqual([]);
 });
 
@@ -710,7 +790,9 @@ test("開発用デモの双方の技と対象を既定の計算Workerで再計�
   const names = rows.locator("td:nth-child(2)");
   const damages = rows.locator("td:last-child");
   const calculationWorkers = () =>
-    workers.filter((url) => url.includes("worker-entry")).length;
+    workers.filter(
+      (url) => url.includes("worker-entry") && !url.includes("inference"),
+    ).length;
 
   await expect(rows).toHaveCount(8);
   await expect(damages).toHaveText(damageRanges(8));
