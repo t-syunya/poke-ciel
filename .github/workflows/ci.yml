@@ -140,6 +140,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: node --run build
+        env:
+          VITE_DISABLE_POKEMON_IMAGES: "1"
       - name: Deploy current main to the private preview
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.PRIVATE_PREVIEW_CLOUDFLARE_API_TOKEN }}

@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { verifyCatalog } from "../packages/master/src/browser.mjs";
+import { search } from "../packages/master/src/catalog.mjs";
+import fixture from "../tests/fixtures/m04-catalog.json" with { type: "json" };
 import worker from "./worker.mjs";
 
 test("only an unexpired Access token for the configured owner reaches the app", async ({
@@ -73,6 +76,31 @@ test("only an unexpired Access token for the configured owner reaches the app", 
     }),
   };
   assert.equal((await send(claims, "/api/me")).status, 200);
+  const catalog = "/api/catalog";
+  assert.equal(
+    (await send({ ...claims, email: "other@example.test" }, catalog)).status,
+    403,
+  );
+  const latest = await verifyCatalog(
+    await (await send(claims, catalog)).json(),
+  );
+  const garchomp = search(latest.master, "ガブリアス").find(
+    (s) => s.id === "garchomp",
+  );
+  assert.ok(garchomp?.learnset.includes("earthquake"));
+  assert.ok(garchomp.abilities.includes("roughskin"));
+  assert.ok(!latest.master.species.some((s) => s.id === "alpha"));
+  for (const data of [latest, fixture]) {
+    const response = await send(
+      claims,
+      `${catalog}/${data.master.dataVersion}`,
+    );
+    const saved = await verifyCatalog(
+      await response.json(),
+      data.master.dataVersion,
+    );
+    assert.deepEqual(saved.master, data.master);
+  }
   env.AUTH_SECRET = crypto.randomUUID();
   for (const path of lists)
     assert.equal((await send(claims, path)).status, 200);

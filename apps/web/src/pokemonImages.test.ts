@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { pokemonImage } from "./pokemonImages";
 
 it("固定版の手持ちアイコンと対面イラストをフォルム別に返す", () => {
@@ -22,5 +22,15 @@ it("固定版の手持ちアイコンと対面イラストをフォルム別に�
   expect(pokemonImage("bulbasaur", "icon")).toBeUndefined();
   for (const form of [undefined, "unknown-form", "constructor", "__proto__"]) {
     expect(pokemonImage(form, "artwork")).toBeUndefined();
+  }
+});
+
+it("本人試用の配信設定では画像の参照先を返さない", () => {
+  vi.stubEnv("VITE_DISABLE_POKEMON_IMAGES", "1");
+  try {
+    expect(pokemonImage("garchomp", "icon")).toBeUndefined();
+    expect(pokemonImage("garchomp", "artwork")).toBeUndefined();
+  } finally {
+    vi.unstubAllEnvs();
   }
 });
