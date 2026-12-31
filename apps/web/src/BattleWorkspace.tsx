@@ -61,6 +61,7 @@ import {
   openBattleLocal,
 } from "./battleLocal";
 import {
+  activateSelectedBattle,
   type BattleWorkspaceInitialState,
   prepareSessionBattle,
 } from "./battlePreparation";
@@ -697,6 +698,8 @@ export function BattleEditorView({
           (member) => member?.id === displayedInference.result?.targetPokemonId,
         ) ?? null);
   const workspaceId = useId();
+  const startPending = useRef(false);
+  if (battle.status === "preparing") startPending.current = false;
   const [selectionCalculationsOpen, setSelectionCalculationsOpen] =
     useState(false);
   const [error, setError] = useState<{
@@ -758,6 +761,7 @@ export function BattleEditorView({
     }
   };
   const startBattle = () => {
+    if (startPending.current) return;
     if (!master) {
       setError({
         message:
@@ -783,23 +787,15 @@ export function BattleEditorView({
       });
       return;
     }
-    apply((editor) => {
-      if (!preparingSelectionPolicy)
-        return editBattle(editor, activateBattle(editor.battle));
-      const starter = editor.battle.own.find(
-        (member) =>
-          member?.selection.status === "selected" &&
-          member.selection.order === 1,
-      );
-      const latest = structuredClone(editor.battle.latest);
-      if (!starter || !latest)
-        throw new TypeError("Battle starter unavailable");
-      latest.activeSlots.own = [starter.id];
-      return editBattle(
-        editor,
-        activateBattle(setLatestState(editor.battle, latest)),
-      );
-    });
+    startPending.current = true;
+    if (
+      !apply((editor) => {
+        if (!preparingSelectionPolicy)
+          return editBattle(editor, activateBattle(editor.battle));
+        return editBattle(editor, activateSelectedBattle(editor.battle));
+      })
+    )
+      startPending.current = false;
   };
   const [ownSection, knownSection] = (["own", "opponent"] as const).map(
     (side) => (
@@ -1471,6 +1467,7 @@ export function BattleWorkspace({
   const [savingEdits, setSavingEdits] = useState(false);
   const pendingEdits = useRef(0);
   const editFailed = useRef(false);
+  const saveConflicted = useRef(false);
   const displayedEditor = useRef<BattleEditor | null>(null);
   displayedEditor.current = candidate ?? saved?.editor ?? null;
   const pendingStart = useRef<{ id: string; complete: () => void } | null>(
@@ -1762,6 +1759,7 @@ export function BattleWorkspace({
         error.message === "Local battle conflict" &&
         active()
       ) {
+        saveConflicted.current = true;
         setLocalConflict(true);
         setLocalReview(null);
       }
@@ -1791,7 +1789,12 @@ export function BattleWorkspace({
     if (pendingEdits.current === 0) editFailed.current = false;
     if (!displayedEditor.current || editFailed.current) return;
     // Keep the optimistic view stable while durable writes run in order.
-    const next = action(displayedEditor.current);
+    const before = displayedEditor.current;
+    const next = action(before);
+    const startsBattle =
+      selectionPolicy !== undefined &&
+      before.battle.status === "preparing" &&
+      next.battle.status === "active";
     displayedEditor.current = next;
     setCandidate(next);
     pendingEdits.current++;
@@ -1807,11 +1810,17 @@ export function BattleWorkspace({
         )
           return;
         let success = false;
+        saveConflicted.current = false;
         await perform(async (active) => {
           await save(action(row.editor), active, row.sequence);
           success = true;
         });
-        if (!success) editFailed.current = true;
+        if (!success) {
+          if (startsBattle && !saveConflicted.current) {
+            displayedEditor.current = row.editor;
+            setCandidate(null);
+          } else editFailed.current = true;
+        }
       })
       .finally(() => {
         pendingEdits.current--;

@@ -511,6 +511,120 @@ test("開発用デモの選出画面で6枠から3体を順に選び、開始す
   await expect(workspace).toContainText("対戦状況: 対戦中");
 });
 
+test("開発用デモの選出を保って開始し、開始保存の連打と失敗からの再試行を扱う", async ({
+  page,
+}) => {
+  await mockPokemonImages(page);
+  await installDemoBattleSaveController(page);
+  await page.goto(new URL("demo.html", process.env.PC_DEV_URL).href);
+  const workspace = page.getByRole("region", {
+    name: "対戦ワークスペース",
+    exact: true,
+  });
+  await expect(workspace).toContainText("対戦状況: 対戦中");
+  await page
+    .getByRole("button", { name: "デモの保存対戦を表示", exact: true })
+    .click();
+  const saved = page.getByRole("combobox", {
+    name: "デモの保存対戦",
+    exact: true,
+  });
+  const preparing = saved.locator("option").filter({ hasText: "選出中" });
+  await saved.selectOption(await preparing.getAttribute("value"));
+  await page.getByRole("button", { name: "開く", exact: true }).click();
+
+  const editor = workspace.getByRole("region", {
+    name: "対戦編集",
+    exact: true,
+  });
+  await expect(editor).toHaveAttribute("data-phase", "preparing");
+  const own = workspace.getByRole("region", {
+    name: "自分の6枠",
+    exact: true,
+  });
+  const selects = own.getByRole("combobox", { name: "選出", exact: true });
+  await selects.nth(1).selectOption("selected");
+  await selects.nth(0).selectOption("selected");
+  await selects.nth(4).selectOption("selected");
+  await expect(own.locator("fieldset").nth(1)).toContainText("選出順: 1番目");
+  await expect(own.locator("fieldset").nth(0)).toContainText("選出順: 2番目");
+  await expect(own.locator("fieldset").nth(4)).toContainText("選出順: 3番目");
+  await expect.poll(() => demoBattleSaveCount(page)).toBe(3);
+
+  const opponent = workspace.getByRole("region", {
+    name: "相手の6枠",
+    exact: true,
+  });
+  const opponentSlots = opponent.getByRole("combobox", {
+    name: /^相手枠[1-6]$/,
+  });
+  const opponentValues = () =>
+    opponentSlots.evaluateAll((elements) =>
+      elements.map((element) => (element as HTMLSelectElement).value),
+    );
+  const expectedOpponentValues = await opponentValues();
+  expect(expectedOpponentValues[0]).not.toBe("");
+
+  const start = workspace.getByRole("button", {
+    name: "対戦開始",
+    exact: true,
+  });
+  await setDemoBattleSaveFailure(page, true);
+  await start.click();
+  const failureMessage = workspace.getByText(
+    "操作・保存に失敗しました。未保存の入力は画面に保持しています。保存対戦ID・合法性・デモ記録の競合を確認してください。",
+    { exact: true },
+  );
+  await expect(failureMessage).toBeVisible();
+  await expect.poll(() => demoBattleSaveCount(page)).toBe(4);
+  await expect(editor).toHaveAttribute("data-phase", "preparing");
+  await expect(workspace).toContainText("対戦状況: 選出中");
+  await expect(start).toBeEnabled();
+  await expect(selects.nth(1)).toHaveValue("selected");
+  await expect(selects.nth(0)).toHaveValue("selected");
+  await expect(selects.nth(4)).toHaveValue("selected");
+  await expect(own.locator("fieldset").nth(1)).toContainText("選出順: 1番目");
+  await expect(own.locator("fieldset").nth(0)).toContainText("選出順: 2番目");
+  await expect(own.locator("fieldset").nth(4)).toContainText("選出順: 3番目");
+  expect(await opponentValues()).toEqual(expectedOpponentValues);
+
+  await setDemoBattleSaveFailure(page, false);
+  await start.evaluate((button) => {
+    (button as HTMLButtonElement).click();
+    (button as HTMLButtonElement).click();
+  });
+  await expect(editor).toHaveAttribute("data-phase", "active");
+  await expect(workspace).toContainText("対戦状況: 対戦中");
+  await expect.poll(() => demoBattleSaveCount(page)).toBe(5);
+  await expect(start).toBeDisabled();
+  await expect(selects.nth(1)).toHaveValue("selected");
+  await expect(selects.nth(0)).toHaveValue("selected");
+  await expect(selects.nth(4)).toHaveValue("selected");
+  const orders = own.getByRole("combobox", {
+    name: "選出順",
+    exact: true,
+  });
+  await expect(orders.nth(1)).toHaveValue("1");
+  await expect(orders.nth(0)).toHaveValue("2");
+  await expect(orders.nth(4)).toHaveValue("3");
+  expect(await opponentValues()).toEqual(expectedOpponentValues);
+  const actualField = workspace.getByRole("region", {
+    name: "実際の場",
+    exact: true,
+  });
+  await expect(actualField.locator(".battle-side-own img")).toHaveAttribute(
+    "src",
+    rotomWashArtwork,
+  );
+
+  expect(
+    await page.evaluate(async () => ({
+      localStorage: localStorage.length,
+      indexedDB: (await indexedDB.databases()).length,
+    })),
+  ).toEqual({ localStorage: 0, indexedDB: 0 });
+});
+
 test("開発用デモの合成観測を既定の推定Workerへ渡す", async ({ page }) => {
   await mockPokemonImages(page);
   const apiRequests: string[] = [];

@@ -980,9 +980,33 @@ test("構築から準備し、幅別の選出・開始と日本語検索・実Wo
   await expect.poll(editorWrites).toBe(writesBeforeUndoVirtual + 2);
   const writesBeforeSecondStart = await editorWrites();
   await trackSaveNotifications();
+  await page.evaluate(() => {
+    const originalPut = IDBObjectStore.prototype.put;
+    const state = window as typeof window & { failNextEditorWrite: boolean };
+    state.failNextEditorWrite = true;
+    IDBObjectStore.prototype.put = function (
+      this: IDBObjectStore,
+      value: unknown,
+      key?: IDBValidKey,
+    ) {
+      if (this.name === "editors" && state.failNextEditorWrite) {
+        state.failNextEditorWrite = false;
+        throw new DOMException("Write failed", "UnknownError");
+      }
+      return key === undefined
+        ? originalPut.call(this, value)
+        : originalPut.call(this, value, key);
+    };
+  });
   await workspace
     .getByRole("button", { name: "対戦開始", exact: true })
     .click();
+  await expect(
+    workspace.getByText(
+      "操作・保存に失敗しました。未保存の入力は画面に保持しています。ID・合法性・接続・別タブとの競合を確認してください。",
+      { exact: true },
+    ),
+  ).toBeVisible();
   await expect(
     workspace.getByRole("heading", { name: "対戦中", exact: true }),
   ).toBeVisible();
@@ -1001,8 +1025,35 @@ test("構築から準備し、幅別の選出・開始と日本語検索・実Wo
   await expect(
     workspace.getByRole("button", { name: "開く", exact: true }),
   ).toBeEnabled();
+  expect(await editorWrites()).toBe(writesBeforeSecondStart);
+  const retrySave = workspace.getByRole("button", {
+    name: "端末保存を再試行",
+    exact: true,
+  });
+  await expect(retrySave).toBeVisible();
+  await retrySave.click();
+  await expect(retrySave).toHaveCount(0);
   await expect.poll(saveNotifications).toBe(1);
   expect(await editorWrites()).toBe(writesBeforeSecondStart + 1);
+  const startedBattleId = (await battleIdText.textContent())?.slice(
+    "対戦ID: ".length,
+  );
+  if (!startedBattleId) throw new Error("Started battle id missing");
+  await fillBattleId(workspace, startedBattleId);
+  await workspace.getByRole("button", { name: "開く", exact: true }).click();
+  await expect(
+    workspace.getByText(
+      "保存内容を復元しました。端末に記録がない対戦はクラウドから取得します。",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await expect(editor).toHaveAttribute("data-phase", "active");
+  await expect(phaseSummary).toHaveText(/^対戦状況: 対戦中$/);
+  await expect(
+    opponent.getByRole("combobox", { name: "相手枠1", exact: true }).first(),
+  ).toHaveValue("beta");
+  await expect(ownSelection).toHaveValue("selected");
+  await expect(ownOrder).toHaveValue("1");
   const reason = workspace.getByLabel("理由", { exact: true });
   const memo = workspace.getByRole("textbox", { name: "メモ", exact: true });
   await reason.fill("未保存の終了理由");
