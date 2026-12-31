@@ -1392,6 +1392,7 @@ export function BattleWorkspace({
   owner,
   onEditing,
   onBattleState,
+  onBattleOpened,
   visible = true,
   localBattle,
   initialBattle,
@@ -1402,6 +1403,7 @@ export function BattleWorkspace({
   owner: string;
   onEditing: (value: boolean) => void;
   onBattleState: (id: string, active: boolean) => void;
+  onBattleOpened?: (id: string) => void;
   visible?: boolean;
   localBattle?: LocalBattleStore;
   initialBattle?: BattleWorkspaceInitialState;
@@ -1697,6 +1699,10 @@ export function BattleWorkspace({
     reopenVersion,
     session,
   ]);
+  useEffect(() => {
+    const id = saved?.editor.battle.id;
+    if (id) onBattleOpened?.(id);
+  }, [saved?.editor.battle.id, onBattleOpened]);
   const retryInference = () => {
     if (!inferenceBattleId) return;
     setInference({

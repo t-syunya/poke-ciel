@@ -783,6 +783,325 @@ test("開発用デモの双方の技と対象を既定の計算Workerで再計�
   );
 });
 
+test("開発用デモの場面を切り替え、対象と計算結果を混在させず旧応答を採用しない", async ({
+  page,
+}) => {
+  await mockPokemonImages(page);
+  const apiRequests: string[] = [];
+  await page.route("**/api/**", (route) => {
+    apiRequests.push(route.request().url());
+    return route.abort();
+  });
+  await installDemoCalculationWorker(page);
+  await page.goto(new URL("demo.html", process.env.PC_DEV_URL).href);
+
+  const scene = page.getByRole("group", { name: "デモ場面", exact: true });
+  const activeScene = scene.getByRole("button", {
+    name: "対戦中",
+    exact: true,
+  });
+  const preparingScene = scene.getByRole("button", {
+    name: "選出前",
+    exact: true,
+  });
+  const lateScene = scene.getByRole("button", { name: "終盤", exact: true });
+  const workspace = page.getByRole("region", {
+    name: "対戦ワークスペース",
+    exact: true,
+  });
+  const editor = workspace.getByRole("region", {
+    name: "対戦編集",
+    exact: true,
+  });
+  const ownState = workspace.getByRole("group", {
+    name: "自分の枠1：ガブリアス",
+    exact: true,
+  });
+  const opponentState = workspace.getByRole("group", {
+    name: "相手の枠1：ウォッシュロトム",
+    exact: true,
+  });
+  const preparingOwnState = workspace.getByRole("group", {
+    name: "自分の枠1：ガブリアス",
+    exact: true,
+    includeHidden: true,
+  });
+  const preparingOpponentState = workspace.getByRole("group", {
+    name: "相手の枠1：ウォッシュロトム",
+    exact: true,
+    includeHidden: true,
+  });
+  const targets = workspace.getByRole("region", {
+    name: "計算対象",
+    exact: true,
+  });
+  const ownTargets = targets.getByRole("group", {
+    name: "自分の計算対象",
+    exact: true,
+  });
+  const opponentTargets = targets.getByRole("group", {
+    name: "相手の計算対象",
+    exact: true,
+  });
+  const actual = workspace.getByRole("region", {
+    name: "実際の状態で計算",
+    exact: true,
+  });
+  const rows = actual.locator("tbody tr");
+  const damages = rows.locator("td:last-child");
+  const ownLead = ownTargets.getByRole("button", {
+    name: "1: ガブリアス（先発）",
+    exact: true,
+  });
+  const ownSecond = ownTargets.getByRole("button", {
+    name: "2: ウォッシュロトム",
+    exact: true,
+  });
+  const opponentLead = opponentTargets.getByRole("button", {
+    name: "1: ウォッシュロトム（先発）",
+    exact: true,
+  });
+  const opponentSecond = opponentTargets.getByRole("button", {
+    name: "2: ガブリアス",
+    exact: true,
+  });
+
+  await expect(activeScene).toHaveAttribute("aria-pressed", "true");
+  await expect(editor).toHaveAttribute("data-phase", "active");
+  await expect(
+    workspace.getByText("対戦状況: 対戦中", { exact: true }),
+  ).toBeVisible();
+  await expect(ownState.getByLabel("正確HP", { exact: true })).toHaveValue(
+    "155",
+  );
+  await expect(opponentState.getByLabel("正確HP", { exact: true })).toHaveValue(
+    "155",
+  );
+  await expect(ownLead).toHaveAttribute("aria-pressed", "true");
+  await expect(opponentLead).toHaveAttribute("aria-pressed", "true");
+  await expect(rows).toHaveCount(8);
+  await expect(damages).toHaveText(damageRanges(8));
+  const sides = rows.locator("td:first-child");
+  await expect(sides.filter({ hasText: "与ダメージ" })).toHaveCount(4);
+  await expect(sides.filter({ hasText: "被ダメージ" })).toHaveCount(4);
+
+  await preparingScene.click();
+  await expect(preparingScene).toHaveAttribute("aria-pressed", "true");
+  await expect(editor).toHaveAttribute("data-phase", "preparing");
+  await expect(
+    workspace.getByText("対戦状況: 選出中", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    preparingOwnState.getByLabel("最大HP", { exact: true }),
+  ).toHaveValue("");
+  await expect(
+    preparingOwnState.getByLabel("正確HP", { exact: true }),
+  ).toHaveValue("");
+  await expect(
+    preparingOpponentState.getByLabel("最大HP", { exact: true }),
+  ).toHaveValue("");
+  await expect(
+    preparingOpponentState.getByLabel("正確HP", { exact: true }),
+  ).toHaveValue("");
+  await expect(targets.locator('button[aria-pressed="true"]')).toHaveCount(0);
+  await expect(actual).toBeHidden();
+
+  await lateScene.click();
+  await expect(lateScene).toHaveAttribute("aria-pressed", "true");
+  await expect(editor).toHaveAttribute("data-phase", "active");
+  await expect(ownState.getByLabel("正確HP", { exact: true })).toHaveValue(
+    "31",
+  );
+  await expect(opponentState.getByLabel("正確HP", { exact: true })).toHaveValue(
+    "47",
+  );
+  await expect(ownLead).toHaveAttribute("aria-pressed", "true");
+  await expect(opponentLead).toHaveAttribute("aria-pressed", "true");
+  await expect(targets.locator('button[aria-pressed="true"]')).toHaveCount(2);
+  await expect(rows).toHaveCount(8);
+  await expect(damages).toHaveText(damageRanges(8));
+
+  await activeScene.click();
+  await expect(ownState.getByLabel("正確HP", { exact: true })).toHaveValue(
+    "155",
+  );
+  await expect(opponentState.getByLabel("正確HP", { exact: true })).toHaveValue(
+    "155",
+  );
+  await ownSecond.click();
+  await opponentSecond.click();
+  await expect(ownSecond).toHaveAttribute("aria-pressed", "true");
+  await expect(opponentSecond).toHaveAttribute("aria-pressed", "true");
+  await expect(rows).toHaveCount(4);
+  await expect(damages).toHaveText(damageRanges(4));
+
+  await setDemoCalculationWorkerMode(page, "delay");
+  await workspace.getByLabel("仮定の持ち物", { exact: true }).selectOption("");
+  await expect(actual.getByText("計算中", { exact: true })).toBeVisible();
+  await expect
+    .poll(async () => (await delayedDemoCalculationRanges(page)).length)
+    .toBe(1);
+
+  await setDemoCalculationWorkerMode(page, "pass");
+  await lateScene.click();
+  await expect(editor).toHaveAttribute("data-phase", "active");
+  await expect(ownState.getByLabel("正確HP", { exact: true })).toHaveValue(
+    "31",
+  );
+  await expect(opponentState.getByLabel("正確HP", { exact: true })).toHaveValue(
+    "47",
+  );
+  await expect(ownLead).toHaveAttribute("aria-pressed", "true");
+  await expect(opponentLead).toHaveAttribute("aria-pressed", "true");
+  await expect(ownSecond).not.toHaveAttribute("aria-pressed", "true");
+  await expect(targets.locator('button[aria-pressed="true"]')).toHaveCount(2);
+  await expect(rows).toHaveCount(8);
+  await expect(damages).toHaveText(damageRanges(8));
+  await expect
+    .poll(async () => (await delayedDemoCalculationBlockers(page))[0] ?? null)
+    .toMatch(/^(terminated|detached)$/);
+  const lateDamages = await damages.allTextContents();
+  await releaseDemoCalculationResults(page);
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() => resolve());
+      }),
+  );
+  await expect(damages).toHaveText(lateDamages);
+
+  await preparingScene.click();
+  await expect(editor).toHaveAttribute("data-phase", "preparing");
+  await expect(
+    workspace.getByText("対戦状況: 選出中", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    preparingOwnState.getByLabel("正確HP", { exact: true }),
+  ).toHaveValue("");
+  await expect(
+    preparingOpponentState.getByLabel("正確HP", { exact: true }),
+  ).toHaveValue("");
+  await expect(targets.locator('button[aria-pressed="true"]')).toHaveCount(0);
+  await expect(actual).toBeHidden();
+  expect(apiRequests).toEqual([]);
+  expect(
+    await page.evaluate(async () => ({
+      localStorage: localStorage.length,
+      indexedDB: (await indexedDB.databases()).length,
+    })),
+  ).toEqual({ localStorage: 0, indexedDB: 0 });
+});
+
+test("開発用デモの選出開始後も場面を往復して保存済みの対戦を開ける", async ({
+  page,
+}) => {
+  await mockPokemonImages(page);
+  await page.goto(new URL("demo.html", process.env.PC_DEV_URL).href);
+
+  const scene = page.getByRole("group", { name: "デモ場面", exact: true });
+  const activeScene = scene.getByRole("button", {
+    name: "対戦中",
+    exact: true,
+  });
+  const preparingScene = scene.getByRole("button", {
+    name: "選出前",
+    exact: true,
+  });
+  const lateScene = scene.getByRole("button", { name: "終盤", exact: true });
+  const workspace = page.getByRole("region", {
+    name: "対戦ワークスペース",
+    exact: true,
+  });
+  const editor = workspace.getByRole("region", {
+    name: "対戦編集",
+    exact: true,
+  });
+
+  await page
+    .getByRole("button", { name: "デモの保存対戦を表示", exact: true })
+    .click();
+  const saved = page.getByRole("combobox", {
+    name: "デモの保存対戦",
+    exact: true,
+  });
+  const preparing = saved.locator("option").filter({ hasText: "選出中" });
+  await saved.selectOption(await preparing.getAttribute("value"));
+  await page.getByRole("button", { name: "開く", exact: true }).click();
+  await expect(editor).toHaveAttribute("data-phase", "preparing");
+  await expect(preparingScene).toHaveAttribute("aria-pressed", "true");
+  await expect(activeScene).toHaveAttribute("aria-pressed", "false");
+
+  await activeScene.click();
+  await expect(activeScene).toHaveAttribute("aria-pressed", "true");
+  await expect(editor).toHaveAttribute("data-phase", "active");
+  await expect(
+    workspace.getByText("対戦状況: 対戦中", { exact: true }),
+  ).toBeVisible();
+
+  await preparingScene.click();
+  await expect(editor).toHaveAttribute("data-phase", "preparing");
+  const own = workspace.getByRole("region", {
+    name: "自分の6枠",
+    exact: true,
+  });
+  const selects = own.getByRole("combobox", { name: "選出", exact: true });
+  await selects.nth(1).selectOption("selected");
+  await selects.nth(0).selectOption("selected");
+  await selects.nth(4).selectOption("selected");
+  const start = workspace.getByRole("button", {
+    name: "対戦開始",
+    exact: true,
+  });
+  await expect(start).toBeEnabled();
+  await start.click();
+  await expect(editor).toHaveAttribute("data-phase", "active");
+
+  await lateScene.click();
+  await expect(lateScene).toHaveAttribute("aria-pressed", "true");
+  page.once("dialog", (dialog) => void dialog.accept());
+  await workspace
+    .getByRole("button", { name: "結果を保存して終了", exact: true })
+    .click();
+  await expect(
+    workspace.getByText("対戦状況: 終了済み", { exact: true }),
+  ).toBeVisible();
+  await preparingScene.click();
+
+  await expect(preparingScene).toHaveAttribute("aria-pressed", "true");
+  await expect(
+    workspace.getByText("デモの場面を切り替えられませんでした。", {
+      exact: true,
+    }),
+  ).toHaveCount(0);
+  await expect(editor).toHaveAttribute("data-phase", "active");
+  await expect(
+    workspace.getByText("対戦状況: 対戦中", { exact: true }),
+  ).toBeVisible();
+  await expect(selects.nth(0)).toHaveValue("selected");
+  await expect(selects.nth(1)).toHaveValue("selected");
+  await expect(selects.nth(4)).toHaveValue("selected");
+
+  await page
+    .getByRole("button", { name: "デモの保存対戦を表示", exact: true })
+    .click();
+  const finished = page
+    .getByRole("combobox", { name: "デモの保存対戦", exact: true })
+    .locator("option")
+    .filter({ hasText: "終了済み" });
+  await page
+    .getByRole("combobox", { name: "デモの保存対戦", exact: true })
+    .selectOption(await finished.getAttribute("value"));
+  await page.getByRole("button", { name: "開く", exact: true }).click();
+  await expect(lateScene).toHaveAttribute("aria-pressed", "true");
+  await expect(
+    workspace.getByText("対戦状況: 終了済み", { exact: true }),
+  ).toBeVisible();
+
+  await preparingScene.click();
+  await expect(preparingScene).toHaveAttribute("aria-pressed", "true");
+  await expect(editor).toHaveAttribute("data-phase", "active");
+});
+
 test("開発用デモの仮想条件と計算Workerの未対応・失敗・遅延応答を検証する", async ({
   page,
 }) => {
@@ -1084,6 +1403,12 @@ test("開発用デモで本体の手動操作・仮想比較・保存失敗か�
     exact: true,
   });
   await expect(workspace).toBeVisible();
+  const scene = page.getByRole("group", { name: "デモ場面", exact: true });
+  const preparingScene = scene.getByRole("button", {
+    name: "選出前",
+    exact: true,
+  });
+  const lateScene = scene.getByRole("button", { name: "終盤", exact: true });
   const actual = workspace.getByRole("region", {
     name: "実際の場・計算・手動状態",
     exact: true,
@@ -1242,6 +1567,8 @@ test("開発用デモで本体の手動操作・仮想比較・保存失敗か�
     exact: true,
   });
   await expect(retry).toBeVisible();
+  await expect(preparingScene).toBeDisabled();
+  await expect(lateScene).toBeDisabled();
   await setDemoBattleSaveFailure(page, false);
   await retry.click();
   await expectSaved();
@@ -1249,11 +1576,17 @@ test("開発用デモで本体の手動操作・仮想比較・保存失敗か�
   await expect(failureMessage).toHaveCount(0);
   await expect(actualWeather).toHaveValue("rain");
   await expect(actualWeather).toBeEnabled();
+  await expect(preparingScene).toBeEnabled();
+  await expect(lateScene).toBeEnabled();
   await expect(
     workspace.getByText(
       "メモリ内のデモ記録に保存しました。デモ終了時に破棄されます。",
       { exact: true },
     ),
+  ).toBeVisible();
+  await preparingScene.click();
+  await expect(
+    workspace.getByText("対戦状況: 選出中", { exact: true }),
   ).toBeVisible();
 
   expect(apiRequests).toEqual([]);

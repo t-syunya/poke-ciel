@@ -1,7 +1,5 @@
 import { createElement } from "react";
 import { createRoot } from "react-dom/client";
-import type { SyncSession } from "../../../../packages/sync/src/session.mjs";
-import { BattleWorkspace } from "../BattleWorkspace";
 import {
   type BattleWorkspaceInitialState,
   prepareInitialBattle,
@@ -9,8 +7,8 @@ import {
 import "../styles.css";
 import { createDemoBattleStore } from "./battles";
 import { createDemoBattleCatalog } from "./catalog";
+import { DemoEntry } from "./DemoEntry";
 import { createDemoData } from "./data";
-import { demoBattleSelectionPolicy } from "./selection";
 
 export async function start(root: HTMLElement) {
   if (!import.meta.env.DEV || location.pathname !== "/demo.html") {
@@ -18,24 +16,26 @@ export async function start(root: HTMLElement) {
   }
   await createDemoData();
   const store = await createDemoBattleStore();
+  let battleIds: string[];
   let initialBattle: BattleWorkspaceInitialState;
+  let catalog: Awaited<ReturnType<typeof createDemoBattleCatalog>>;
   try {
-    const [row] = await store.list();
+    const rows = await store.list();
+    const [row] = rows;
     if (!row) throw new Error("Demo battle required");
-    initialBattle = prepareInitialBattle(row, await createDemoBattleCatalog());
+    catalog = await createDemoBattleCatalog();
+    initialBattle = prepareInitialBattle(row, catalog);
+    battleIds = rows.map(({ id }) => id);
   } catch (error) {
     store.close();
     throw error;
   }
   createRoot(root).render(
-    createElement(BattleWorkspace, {
-      session: {} as SyncSession,
-      owner: "demo",
-      onEditing: () => {},
-      onBattleState: () => {},
-      localBattle: store,
+    createElement(DemoEntry, {
+      store,
+      battleIds,
       initialBattle,
-      selectionPolicy: demoBattleSelectionPolicy,
+      catalog,
     }),
   );
 }
