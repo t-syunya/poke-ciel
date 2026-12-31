@@ -27,4 +27,4 @@
 - `make check` は親Runnerが実行する。標準検証を重複実行しない。
 - `make check-browser` と `node --run test:d1` は、ローカルのTCP待受制限があるため実行していない。既存CIの該当検査へ委ね、成功扱いとは記録しない。
 
-差分は比較元 `origin/main`（`5b81766`）に対して、実装・データ57行、試験227行、文書・仕様64行、合計348行（追加・削除を合算）。内訳は実装・データが `battleCalculationModel.ts`、`battles-v1.mjs`、`battles.ts`、`catalog.ts`、試験が `battles.test.ts`、`catalog.test.ts`、文書が `README.md`、本記録、Backlog原文29行である。旧モックの移植や別責務は含まない。
+差分は比較元 `origin/main`（`0aca34d`）に対して、実装・データ83行、試験327行、文書・仕様64行、合計474行（追加・削除を合算）。内訳は実装・データが `battleCalculationModel.ts`、`battles-v1.mjs`、`battles.ts`、`catalog.ts`、試験が `battles.test.ts`、`catalog.test.ts`、文書が `README.md`、本記録、Backlog原文29行である。前回の記録は修正前の比較元 `5b81766` に対する348行の実績であり、最終差分には対戦参照の検証と、版不一致・参照欠損・境界値の回帰試験を各受入条件へ対応づけるための追加分を含む。旧モックの移植や別責務は含まない。
