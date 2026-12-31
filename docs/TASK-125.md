@@ -51,4 +51,4 @@
 - 変更した6ファイルの `biome check`、ルートとWebの `node --run typecheck`、`cd apps/web && node --run build` は成功した。ビルドには既存の500 kB超チャンク警告がある。
 - `playwright test tests/e2e/component-catalog.spec.ts --project=chromium --list` は4件を認識した。実ブラウザ実行はWebサーバー起動時の `listen EPERM: operation not permitted 127.0.0.1` で開始できなかった。Chromium E2Eは未実行であり、`make check-browser` とPRのCIへ委譲する。
 - `make check` は親Runnerが実行する。API・DBを変更しないため、D1試験はこのタスクの対象外とする。
-- 比較元は分岐元のmain相当`49fefe1`。Backlog原文を含む実差分は、実装316行、試験243行、文書・タスク記録84行、合計643行。固定画像6種とスキーマ検証付き合成Battle、操作可能な3状態、独立確認用のE2Eを同じ責務で追加した結果、見積もり245行を超えた。1PRの同一責務として継続する。
+- 比較元は分岐元のmain相当`49fefe1`。Backlog原文を含む実差分は、実装367行、試験264行、文書・タスク記録84行、合計715行。本体の選出要約を共有して表示スタイルを調整し、固定画像6種とスキーマ検証付き合成Battle、操作可能な3状態、独立確認用のE2Eおよび回帰試験を追加した結果、見積もり245行を超えた。1PRの同一責務として継続する。
