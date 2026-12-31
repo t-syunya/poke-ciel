@@ -21,6 +21,10 @@ describe("ComponentCatalog", () => {
       "button",
       "WorkspaceNavigation",
       "PokemonFrame",
+      "PartySelection",
+      "BattlefieldPreview",
+      "BattleDamageDisplay",
+      "BattleStateFields",
     ]);
     const example = exampleNamed("button");
     expect(example.states.map(({ name }) => name)).toEqual(["通常", "無効"]);
@@ -132,5 +136,252 @@ describe("PokemonFrameExample", () => {
     expect(renderState("画像欠損")).toContain(
       `src="${imageRoot}/versions/generation-ix/champions/icons/445.png"`,
     );
+  });
+});
+
+describe("PartySelectionExample", () => {
+  const example = exampleNamed("PartySelection");
+  const renderState = (name: string) => {
+    const state = example.states.find((entry) => entry.name === name);
+    if (!state) throw new Error(`Missing state: ${name}`);
+    return renderToStaticMarkup(
+      <ComponentCatalog examples={[{ name: example.name, states: [state] }]} />,
+    );
+  };
+
+  it("空・選出途中・3体選出を本体の6枠と選出要約で表示する", () => {
+    expect(example.states.map(({ name }) => name)).toEqual([
+      "空",
+      "選出途中",
+      "3体選出",
+    ]);
+    for (const name of ["空", "選出途中", "3体選出"]) {
+      const html = renderState(name);
+      expect(html.match(/<legend>枠[1-6]<\/legend>/g)).toHaveLength(6);
+      expect(html.match(/<div class="pokemon-frame">/g)).toHaveLength(6);
+      expect(html).toContain('class="battle-selection-summary"');
+    }
+
+    const empty = renderState("空");
+    expect(empty).toContain("先発: 未指定 / 選出順: 未指定");
+    expect(empty).not.toContain('aria-pressed="true"');
+    expect(empty.match(/を選出する"/g)).toHaveLength(6);
+
+    const partial = renderState("選出途中");
+    expect(partial.match(/aria-pressed="true"/g)).toHaveLength(2);
+    expect(partial).toMatch(/先発: [^<]+ \/ 選出順: 1\. [^<]+、2\. [^<]+/);
+
+    const complete = renderState("3体選出");
+    expect(complete.match(/aria-pressed="true"/g)).toHaveLength(3);
+    expect(complete).toMatch(
+      /先発: [^<]+ \/ 選出順: 1\. [^<]+、2\. [^<]+、3\. [^<]+/,
+    );
+    expect(complete.match(/を選出する"/g)).toHaveLength(3);
+    expect(
+      complete.match(/<button[^>]*disabled=""[^>]*>[^<]*<\/button>/g),
+    ).toHaveLength(3);
+  });
+
+  it("各状態は操作通知を持ち、固定URLの画像だけを使う", () => {
+    const rendered = example.states.map(({ name }) => renderState(name));
+    for (const html of rendered) {
+      expect(html).toContain('<output aria-live="polite"></output>');
+    }
+    const sources = Array.from(
+      rendered.join("").matchAll(/<img\b[^>]*\bsrc="([^"]+)"/g),
+      (match) => match[1] ?? "",
+    );
+    expect(sources).toHaveLength(18);
+    expect(sources.every((src) => imagePattern.test(src))).toBe(true);
+  });
+});
+
+describe("BattlefieldPreviewExample", () => {
+  const example = exampleNamed("BattlefieldPreview");
+  const renderState = (name: string) => {
+    const state = example.states.find((entry) => entry.name === name);
+    if (!state) throw new Error(`Missing state: ${name}`);
+    return renderToStaticMarkup(
+      <ComponentCatalog examples={[{ name: example.name, states: [state] }]} />,
+    );
+  };
+
+  it("交代後の自分と相手を本体の対面表示と固定画像で描画する", () => {
+    expect(example.states.map(({ name }) => name)).toEqual(["交代後"]);
+    const html = renderState("交代後");
+    expect(html).toContain('aria-label="実際の場"');
+    expect(html).toContain("自分の場");
+    expect(html).toContain("相手の場");
+    expect(html).toMatch(/class="battle-side battle-side-own"/);
+    expect(html).toMatch(/class="battle-side battle-side-opponent"/);
+    expect(html.match(/<div class="pokemon-frame">/g)).toHaveLength(2);
+    expect(html).not.toContain("未知のポケモン");
+    const [own, opponent = ""] = html.split(
+      '<div class="battle-side battle-side-opponent">',
+    );
+    expect(own).toContain("<span>ガブリアス</span>");
+    expect(opponent).toContain("<span>ゴリランダー</span>");
+    const sources = Array.from(
+      html.matchAll(/<img\b[^>]*\bsrc="([^"]+)"/g),
+      (match) => match[1] ?? "",
+    );
+    expect(sources).toHaveLength(2);
+    expect(
+      sources.every((src) => src.includes("/other/official-artwork/")),
+    ).toBe(true);
+    expect(sources.every((src) => imagePattern.test(src))).toBe(true);
+  });
+});
+
+describe("BattleDamageDisplayExample", () => {
+  const example = exampleNamed("BattleDamageDisplay");
+  const title = "表示例: 実際の状態で計算";
+  const renderState = (name: string) => {
+    const state = example.states.find((entry) => entry.name === name);
+    if (!state) throw new Error(`Missing state: ${name}`);
+    return renderToStaticMarkup(
+      <ComponentCatalog examples={[{ name: example.name, states: [state] }]} />,
+    );
+  };
+  const expectDamageRows = (
+    markup: string,
+    ownDamage: string,
+    opponentDamage: string,
+  ) => {
+    expect(markup).toContain(`<section aria-label="${title}">`);
+    expect(markup).toContain(`<h4>${title}</h4>`);
+    expect(markup).toContain(
+      `<tr><td>与ダメージ</td><td>10まんボルト</td><td>通常</td><td>${ownDamage}</td></tr>`,
+    );
+    expect(markup).toContain(
+      `<tr><td>被ダメージ</td><td>フレアドライブ</td><td>急所</td><td>${opponentDamage}</td></tr>`,
+    );
+  };
+
+  it("5状態を契約順に表示する", () => {
+    expect(example.states.map(({ name }) => name)).toEqual([
+      "通常範囲",
+      "計算中",
+      "未対応",
+      "失敗",
+      "未検証警告",
+    ]);
+  });
+
+  it("通常範囲・計算中・未対応・失敗を表示する", () => {
+    const normal = renderState("通常範囲");
+    expectDamageRows(normal, "185–211", "42–56");
+    expect(normal).not.toContain('role="alert"');
+
+    const calculating = renderState("計算中");
+    expectDamageRows(calculating, "—", "—");
+    expect(calculating).toContain("<p>計算中</p>");
+    expect(calculating).not.toMatch(/185–211|42–56/);
+
+    const unsupported = renderState("未対応");
+    expectDamageRows(
+      unsupported,
+      "未対応・候補を除外しません",
+      "未対応・候補を除外しません",
+    );
+    expect(
+      unsupported.match(/<td>未対応・候補を除外しません<\/td>/g),
+    ).toHaveLength(2);
+    expect(unsupported).not.toMatch(/role="alert"|185–211|42–56/);
+
+    const failed = renderState("失敗");
+    expectDamageRows(failed, "—", "—");
+    expect(failed).toContain('<p role="alert">計算できませんでした。');
+    expect(failed).not.toMatch(/185–211|42–56|計算中/);
+  });
+
+  it("未検証の部分結果は範囲と参考値の警告を表示する", () => {
+    const warning = renderState("未検証警告");
+    expectDamageRows(warning, "170–196", "36–48");
+    expect(warning).toContain(
+      '<p role="alert">未検証の条件を含みます。計算結果は参考値です。</p>',
+    );
+    expect(warning).not.toMatch(/185–211|42–56/);
+  });
+});
+
+describe("BattleStateFieldsExample", () => {
+  const example = exampleNamed("BattleStateFields");
+  const renderState = (name: string) => {
+    const state = example.states.find((entry) => entry.name === name);
+    if (!state) throw new Error(`Missing state: ${name}`);
+    return renderToStaticMarkup(
+      <ComponentCatalog examples={[{ name: example.name, states: [state] }]} />,
+    );
+  };
+  const fieldsetFor = (markup: string, legend: string) =>
+    markup.match(
+      new RegExp(
+        `<fieldset[^>]*><legend>[^<]*${legend}[^<]*</legend>([\\s\\S]*?)</fieldset>`,
+      ),
+    )?.[1] ?? "";
+  const inputValue = (markup: string, label: string) =>
+    markup.match(
+      new RegExp(`<label[^>]*>${label}<input[^>]*\\bvalue="([^"]*)"`),
+    )?.[1];
+  const selectedOption = (markup: string, label: string) => {
+    const select =
+      markup.match(
+        new RegExp(`<label[^>]*>${label}<select[^>]*>([\\s\\S]*?)</select>`),
+      )?.[1] ?? "";
+    const option = select.match(
+      /<option value="([^"]+)" selected="">([^<]+)<\/option>/,
+    );
+    return [option?.[1], option?.[2]];
+  };
+
+  it("実際の状態と仮想条件を契約順に表示する", () => {
+    expect(example.states.map(({ name }) => name)).toEqual([
+      "実際の状態",
+      "仮想条件",
+    ]);
+
+    for (const {
+      name,
+      weather,
+      ownReflect,
+      opponentLightScreen,
+      garchompHp,
+      rillaboomHp,
+    } of [
+      {
+        name: "実際の状態",
+        weather: ["sun", "にほんばれ"],
+        ownReflect: ["false", "なし"],
+        opponentLightScreen: ["true", "あり"],
+        garchompHp: ["92", "183"],
+        rillaboomHp: ["168", "205"],
+      },
+      {
+        name: "仮想条件",
+        weather: ["rain", "あまごい"],
+        ownReflect: ["true", "あり"],
+        opponentLightScreen: ["false", "なし"],
+        garchompHp: ["61", "183"],
+        rillaboomHp: ["120", "205"],
+      },
+    ] as const) {
+      const html = renderState(name);
+      expect(selectedOption(html, "天候")).toEqual(weather);
+      expect(
+        selectedOption(fieldsetFor(html, "自分の壁"), "リフレクター"),
+      ).toEqual(ownReflect);
+      expect(
+        selectedOption(fieldsetFor(html, "相手の壁"), "ひかりのかべ"),
+      ).toEqual(opponentLightScreen);
+
+      const garchomp = fieldsetFor(html, "ガブリアス");
+      expect(inputValue(garchomp, "最大HP")).toBe(garchompHp[1]);
+      expect(inputValue(garchomp, "正確HP")).toBe(garchompHp[0]);
+
+      const rillaboom = fieldsetFor(html, "相手の枠2：ゴリランダー");
+      expect(inputValue(rillaboom, "最大HP")).toBe(rillaboomHp[1]);
+      expect(inputValue(rillaboom, "正確HP")).toBe(rillaboomHp[0]);
+    }
   });
 });
