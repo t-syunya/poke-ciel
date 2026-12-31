@@ -14,7 +14,6 @@ import {
   showdownIdSchema,
   uuidSchema,
 } from "../../../../packages/domain/src/index";
-import rawCatalog from "../../../../tests/fixtures/m04-catalog.json";
 import type { BattleLocal } from "../battleLocal";
 import {
   createDemoBattleStore,
@@ -23,6 +22,7 @@ import {
   validateDemoBattles,
 } from "./battles";
 import rawBattles from "./battles-v1.mjs";
+import { createDemoBattleCatalogEnvelope } from "./catalog";
 
 const expectedBattles = cloneFixture(rawBattles);
 const presentBattle = expectedBattles[0];
@@ -50,7 +50,10 @@ expectTypeOf(createDemoBattleStore).returns.toEqualTypeOf<
 
 describe("demo battle store", () => {
   it("provides consistent preparing, active, and endgame scenes", async () => {
-    const battles = await validateDemoBattles(rawBattles, rawCatalog);
+    const battles = await validateDemoBattles(
+      rawBattles,
+      await createDemoBattleCatalogEnvelope(),
+    );
     const [active, preparing, endgame] = battles;
     assert(active && preparing && endgame);
     expect(battles.map(({ status }) => status)).toEqual([
@@ -58,6 +61,15 @@ describe("demo battle store", () => {
       "preparing",
       "active",
     ]);
+    for (const battle of battles) {
+      expect(battle.versions.rulesetId).toBe("syntheticdemo");
+      expect(battle.own).toHaveLength(6);
+      expect(battle.own.every((member) => member !== null)).toBe(true);
+      expect(new Set(battle.own.map((member) => member?.id)).size).toBe(6);
+      expect(
+        new Set(battle.own.map((member) => member?.startBuild?.id)).size,
+      ).toBe(6);
+    }
 
     for (const [battle, selected, activeSlots, hp] of [
       [active, true, true, [155, 155]],
@@ -99,6 +111,7 @@ describe("demo battle store", () => {
   });
 
   it("rejects invalid catalogs, battles, versions, ids, and teams", async () => {
+    const catalog = await createDemoBattleCatalogEnvelope();
     const malformed = Object.assign(fixtureBattle(), { revision: "invalid" });
     const version = fixtureBattle();
     version.versions.dataVersion = "other";
@@ -109,22 +122,23 @@ describe("demo battle store", () => {
     assert(build);
     build.abilityId = "missing" as typeof build.abilityId;
 
-    for (const [battles, catalog] of [
-      [rawBattles, { ...rawCatalog, sha256: "0".repeat(64) }],
-      [[malformed], rawCatalog],
-      [[version], rawCatalog],
-      [[illegal], rawCatalog],
+    for (const [battles, catalogInput] of [
+      [rawBattles, { ...catalog, sha256: "0".repeat(64) }],
+      [[malformed], catalog],
+      [[version], catalog],
+      [[illegal], catalog],
       [
         [duplicate, { ...fixtureBattle(), id: duplicate.id.toUpperCase() }],
-        rawCatalog,
+        catalog,
       ],
     ] as const)
       await expect(
-        validateDemoBattles(battles, catalog),
+        validateDemoBattles(battles, catalogInput),
       ).rejects.toBeInstanceOf(TypeError);
   });
 
   it("rejects unknown or missing opponent catalog references", async () => {
+    const catalog = await createDemoBattleCatalogEnvelope();
     const missingSpecies = fixtureBattle();
     firstOpponent(missingSpecies).speciesId = showdownIdSchema.parse("missing");
 
@@ -147,11 +161,12 @@ describe("demo battle store", () => {
       emptyMoves,
     ])
       await expect(
-        validateDemoBattles([battle], rawCatalog),
+        validateDemoBattles([battle], catalog),
       ).rejects.toBeInstanceOf(TypeError);
   });
 
   it("rejects empty battle lists and missing active slots", async () => {
+    const catalog = await createDemoBattleCatalogEnvelope();
     const missingOwn = fixtureBattle();
     assert(missingOwn.latest);
     missingOwn.latest.activeSlots.own = [];
@@ -182,11 +197,12 @@ describe("demo battle store", () => {
       [preparingWithActive],
     ])
       await expect(
-        validateDemoBattles(battles, rawCatalog),
+        validateDemoBattles(battles, catalog),
       ).rejects.toBeInstanceOf(TypeError);
   });
 
   it("validates known catalog references on both sides", async () => {
+    const catalog = await createDemoBattleCatalogEnvelope();
     const valid = fixtureBattle();
     const abilityId = showdownIdSchema.parse("pressure");
     const itemId = showdownIdSchema.parse("choiceband");
@@ -200,7 +216,7 @@ describe("demo battle store", () => {
       pokemon.state.abilityId = abilityId;
       pokemon.state.itemId = itemId;
     }
-    await expect(validateDemoBattles([valid], rawCatalog)).resolves.toEqual([
+    await expect(validateDemoBattles([valid], catalog)).resolves.toEqual([
       valid,
     ]);
 
@@ -209,7 +225,7 @@ describe("demo battle store", () => {
       if (member) member.revealed.itemId = null;
     assert(noItems.latest);
     for (const pokemon of noItems.latest.pokemon) pokemon.state.itemId = null;
-    await expect(validateDemoBattles([noItems], rawCatalog)).resolves.toEqual([
+    await expect(validateDemoBattles([noItems], catalog)).resolves.toEqual([
       noItems,
     ]);
 
@@ -247,7 +263,7 @@ describe("demo battle store", () => {
 
     for (const battle of cases)
       await expect(
-        validateDemoBattles([battle], rawCatalog),
+        validateDemoBattles([battle], catalog),
       ).rejects.toBeInstanceOf(TypeError);
   });
 
@@ -267,7 +283,7 @@ describe("demo battle store", () => {
     const store = await createDemoBattleStore();
 
     await expect(store.loadCatalog("m04-synthetic")).resolves.toEqual(
-      rawCatalog,
+      await createDemoBattleCatalogEnvelope(),
     );
     await expect(store.loadCatalog("other")).rejects.toThrow(
       "Demo catalog version mismatch",

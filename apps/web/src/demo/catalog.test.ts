@@ -11,7 +11,29 @@ import {
 import { createDemoBattleStore } from "./battles";
 import { createDemoBattleCatalog, validateDemoBattleCatalog } from "./catalog";
 
-const expectedMaster = structuredClone(rawCatalog.master);
+const expectedMaster = {
+  ...structuredClone(rawCatalog.master),
+  rulesets: [
+    ...rawCatalog.master.rulesets,
+    {
+      bannedCombinations: [],
+      evidence: "synthetic demo only",
+      id: "syntheticdemo",
+      itemClause: true,
+      items: ["choiceband"],
+      maxLevel: 50,
+      maxMoves: 4,
+      maxPoints: 66,
+      maxTeam: 6,
+      minLevel: 50,
+      minTeam: 1,
+      species: ["alpha", "beta"],
+      speciesClause: false,
+      unsupported: [],
+      verified: true,
+    },
+  ],
+} as BattleCatalog;
 
 expectTypeOf(validateDemoBattleCatalog).parameter(0).toEqualTypeOf<unknown>();
 expectTypeOf(validateDemoBattleCatalog).returns.toEqualTypeOf<
@@ -26,11 +48,17 @@ describe("demo battle catalog", () => {
     const catalog = await createDemoBattleCatalog();
 
     expect(catalog).toEqual(expectedMaster);
+    expect(rawCatalog.master.rulesets.map(({ id }) => id)).toEqual([
+      "synthetic",
+    ]);
     expect(expectedMaster).toMatchObject({
       dataVersion: "m04-synthetic",
-      rulesets: [{ id: "synthetic" }],
       sources: [{ url: "fixture:m04", license: "synthetic test only" }],
     });
+    expect(catalog.rulesets.map(({ id }) => id)).toEqual([
+      "synthetic",
+      "syntheticdemo",
+    ]);
 
     const names = (entries: { id: string; nameJa?: string }[]) =>
       Object.fromEntries(entries.map(({ id, nameJa }) => [id, nameJa]));
@@ -94,7 +122,6 @@ describe("demo battle catalog", () => {
     firstMove.nameJa = "changed";
 
     expect(input).toEqual(rawCatalog);
-    expect(expectedMaster).toEqual(rawCatalog.master);
     const second = await createDemoBattleCatalog();
     expect(second).toEqual(expectedMaster);
     expect(second).not.toBe(first);

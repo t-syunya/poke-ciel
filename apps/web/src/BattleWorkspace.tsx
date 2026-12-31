@@ -83,6 +83,18 @@ import {
 } from "./freeCalculationPresentation";
 import { TemporaryView } from "./temporaryView";
 
+export type BattleSelectionPolicy = {
+  selectMember: (
+    battle: Battle,
+    pokemonId: string,
+    selected: boolean,
+  ) => Battle;
+  startBlockedReason: (battle: Battle) => string | null;
+  canChange: (battle: Battle, member: BattleMember) => boolean;
+  labels: { unknown: string; notSelected: string };
+  orderSummary: (member: BattleMember) => string;
+};
+
 const battleStatusLabels: Record<Battle["status"], string> = {
   preparing: "選出中",
   active: "対戦中",
@@ -644,6 +656,7 @@ export function BattleEditorView({
   reopenVersion,
   inference,
   onInferenceRetry,
+  selectionPolicy,
 }: {
   editor: BattleEditor;
   change: (editor: BattleEditor) => void;
@@ -655,8 +668,15 @@ export function BattleEditorView({
   reopenVersion?: number;
   inference?: OpponentInferenceState;
   onInferenceRetry?: () => void;
+  selectionPolicy?: BattleSelectionPolicy;
 }) {
   const battle = editor.battle;
+  const preparingSelectionPolicy =
+    battle.status === "preparing" ? selectionPolicy : undefined;
+  const selectionPolicyFor = (side: "own" | "opponent") =>
+    side === "own" ? preparingSelectionPolicy : undefined;
+  const selectionBlockedReason =
+    preparingSelectionPolicy?.startBlockedReason(battle) ?? null;
   const displayedInference =
     inference?.result &&
     (battle.status !== "active" ||
@@ -847,48 +867,65 @@ export function BattleEditorView({
                   選出
                   <select
                     value={member.selection.status}
+                    disabled={
+                      selectionPolicyFor(side)?.canChange(battle, member) ===
+                      false
+                    }
                     onChange={(e) => {
                       const value = e.target.value;
                       apply((editor) =>
                         editBattle(
                           editor,
-                          setSelection(editor.battle, side, member.id, {
-                            status: value as typeof member.selection.status,
-                            order: null,
-                          }),
+                          selectionPolicyFor(side)?.selectMember(
+                            editor.battle,
+                            member.id,
+                            value === "selected",
+                          ) ??
+                            setSelection(editor.battle, side, member.id, {
+                              status: value as typeof member.selection.status,
+                              order: null,
+                            }),
                         ),
                       );
                     }}
                   >
-                    <option value="unknown">不明</option>
+                    <option value="unknown">
+                      {selectionPolicyFor(side)?.labels.unknown ?? "不明"}
+                    </option>
                     <option value="selected">選出</option>
-                    <option value="not-selected">非選出</option>
+                    <option value="not-selected">
+                      {selectionPolicyFor(side)?.labels.notSelected ?? "非選出"}
+                    </option>
                   </select>
                 </label>
-                <label>
-                  選出順
-                  <select
-                    disabled={member.selection.status !== "selected"}
-                    value={member.selection.order ?? ""}
-                    onChange={(e) => {
-                      const value = e.target.value;
-                      apply((editor) =>
-                        editBattle(
-                          editor,
-                          setSelection(editor.battle, side, member.id, {
-                            ...member.selection,
-                            order: value ? Number(value) : null,
-                          }),
-                        ),
-                      );
-                    }}
-                  >
-                    <option value="">未指定</option>
-                    {[1, 2, 3].map((n) => (
-                      <option key={n}>{n}</option>
-                    ))}
-                  </select>
-                </label>
+                {selectionPolicyFor(side) ? (
+                  <p>{selectionPolicyFor(side)?.orderSummary(member)}</p>
+                ) : (
+                  <label>
+                    選出順
+                    <select
+                      disabled={member.selection.status !== "selected"}
+                      value={member.selection.order ?? ""}
+                      onChange={(e) => {
+                        const value = e.target.value;
+                        apply((editor) =>
+                          editBattle(
+                            editor,
+                            setSelection(editor.battle, side, member.id, {
+                              ...member.selection,
+                              order: value ? Number(value) : null,
+                            }),
+                          ),
+                        );
+                      }}
+                    >
+                      <option value="">未指定</option>
+                      {[1, 2, 3].map((n) => (
+                        <option key={n}>{n}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
                 <p>
                   判明技:{" "}
                   {member.revealed.moves
@@ -1083,11 +1120,18 @@ export function BattleEditorView({
           </button>
           <button
             type="button"
-            disabled={battle.status === "active"}
+            disabled={
+              battle.status === "active" ||
+              (preparingSelectionPolicy !== undefined &&
+                selectionBlockedReason !== null)
+            }
             onClick={startBattle}
           >
             対戦開始
           </button>
+          {preparingSelectionPolicy && selectionBlockedReason && (
+            <output>{selectionBlockedReason}</output>
+          )}
           <BattleRegionNavigation battle={battle} workspaceId={workspaceId} />
           <BattleColumns persistLayout={persistLayout}>
             {ownSection}
@@ -1336,6 +1380,7 @@ export function BattleWorkspace({
   visible = true,
   localBattle,
   initialBattle,
+  selectionPolicy,
 }: {
   session: SyncSession;
   owner: string;
@@ -1344,6 +1389,7 @@ export function BattleWorkspace({
   visible?: boolean;
   localBattle?: LocalBattleStore;
   initialBattle?: BattleWorkspaceInitialState;
+  selectionPolicy?: BattleSelectionPolicy;
 }) {
   const [openedDb, setOpenedDb] = useState<BattleLocal | null>(null);
   const db = localBattle ?? openedDb;
@@ -2415,6 +2461,7 @@ export function BattleWorkspace({
             {...(facts ? { facts } : {})}
             inference={displayedInference}
             onInferenceRetry={retryInference}
+            {...(selectionPolicy ? { selectionPolicy } : {})}
             change={(editor) => dispatchEdit(() => editor)}
             dispatch={dispatchEdit}
           />

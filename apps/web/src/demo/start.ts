@@ -10,6 +10,7 @@ import "../styles.css";
 import { createDemoBattleStore } from "./battles";
 import { createDemoBattleCatalog } from "./catalog";
 import { createDemoData } from "./data";
+import { demoBattleSelectionPolicy } from "./selection";
 
 export async function start(root: HTMLElement) {
   if (!import.meta.env.DEV || location.pathname !== "/demo.html") {
@@ -34,6 +35,7 @@ export async function start(root: HTMLElement) {
       onBattleState: () => {},
       localBattle: store,
       initialBattle,
+      selectionPolicy: demoBattleSelectionPolicy,
     }),
   );
 }
