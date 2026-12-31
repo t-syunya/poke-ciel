@@ -133,6 +133,11 @@ test("開発用デモは画像通信失敗時も名前と代替表示を残す",
   });
   await expect(workspace).toContainText("ガブリアス");
   await expect(workspace).toContainText("ウォッシュロトム");
+  await workspace
+    .getByRole("region", { name: "相手の6枠", exact: true })
+    .locator(".pokemon-frame")
+    .first()
+    .scrollIntoViewIfNeeded();
   await expect(
     workspace.getByText("画像を表示できません", { exact: true }),
   ).toHaveCount(4);
