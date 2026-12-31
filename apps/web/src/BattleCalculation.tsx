@@ -265,16 +265,20 @@ export function BattleCalculation({
   master,
   targets,
   change,
+  enableCalculation = true,
 }: {
   editor: BattleEditor;
   master: BattleCatalog;
   targets: CalculationTargets;
   change: (targets: CalculationTargets, side: "own" | "opponent") => void;
+  enableCalculation?: boolean;
 }) {
   // View-only targets never change actual active slots or persisted selections.
   const resolved = resolveCalculationTargets(editor.battle, targets);
   let comparison: ReactNode;
-  if (!resolved.own || !resolved.opponent) {
+  if (!enableCalculation) {
+    comparison = <p>この表示例では計算を実行しません。</p>;
+  } else if (!resolved.own || !resolved.opponent) {
     comparison = <p>計算対象を選んでください。準備中も計算できます。</p>;
   } else {
     try {
