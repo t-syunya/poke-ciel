@@ -76,6 +76,7 @@ type Element = ReactElement<{
   onBattleState: (id: string, active: boolean) => void;
   onBattleOpened?: (id: string) => void;
   onEditing: (editing: boolean) => void;
+  onNextBattle?: () => void;
 }>;
 
 const catalog = { dataVersion: "test" } as BattleCatalog;
@@ -414,4 +415,28 @@ it("リセットで停止した場面の遅延した成功・失敗応答を採�
   expect(
     elements(afterLate).some((element) => element.props.role === "alert"),
   ).toBe(false);
+});
+
+it("終了後は選出前の対戦を初期化し、次の対戦として読み込む", async () => {
+  const finished = row("a", "finished");
+  const preparing = row("b", "preparing");
+  const reset = vi.fn(async () => preparing);
+  const { store: battleStore, load } = store({ a: finished }, reset);
+  const tree = render(battleStore, initial(finished));
+  const inference = inferenceRuns[0];
+  if (!inference) throw new Error("Missing inference run");
+
+  workspace(tree).props.onNextBattle?.();
+  expect(inference.stop).toHaveBeenCalledTimes(1);
+  await settle();
+  const next = render(battleStore, initial(finished));
+
+  expect(reset).toHaveBeenCalledWith("b");
+  expect(load).not.toHaveBeenCalled();
+  expect(sceneButton(next, "選出前").props["aria-pressed"]).toBe(true);
+  expect(workspace(next).props.initialBattle?.saved.editor).toEqual(
+    preparing.editor,
+  );
+  expect(workspace(next).key).toBe("1");
+  expect(runDemoInference).toHaveBeenCalledTimes(2);
 });
