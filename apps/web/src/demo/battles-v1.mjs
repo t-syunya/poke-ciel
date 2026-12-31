@@ -66,7 +66,7 @@ export default [
       activeSlots: { own: [ownId], opponent: [opponentId] },
       pokemon: [ownId, opponentId].map((pokemonId) => ({
         pokemonId,
-        maxHp: null,
+        maxHp: 155,
         state: unknownState(),
       })),
       weather: null,

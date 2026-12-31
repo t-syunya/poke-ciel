@@ -3,11 +3,65 @@ import {
   prepareBattle,
 } from "../../../packages/domain/src/battle";
 import {
+  type BattleEditor,
+  parseBattleEditor,
+} from "../../../packages/domain/src/battle-editor";
+import {
   individualSchema,
   partySchema,
+  uuidSchema,
 } from "../../../packages/domain/src/index";
 import { checkTeam } from "../../../packages/master/src/catalog.mjs";
 import type { SyncSession } from "../../../packages/sync/src/session.mjs";
+import type { BattleCatalog } from "./BattleCalculation";
+import { battleCalculations, opponentBaseline } from "./battleCalculationModel";
+
+export type BattleWorkspaceInitialState = {
+  saved: {
+    id: string;
+    sequence: number;
+    editor: BattleEditor;
+  };
+  catalog: BattleCatalog;
+};
+
+export function prepareInitialBattle(
+  input: unknown,
+  catalog: BattleCatalog,
+): BattleWorkspaceInitialState {
+  if (!input || typeof input !== "object" || Array.isArray(input))
+    throw new TypeError("Invalid saved battle");
+  const row = input as Record<string, unknown>;
+  if (
+    Object.keys(row).sort().join(",") !== "editor,id,sequence" ||
+    typeof row.sequence !== "number" ||
+    !Number.isSafeInteger(row.sequence) ||
+    row.sequence < 0
+  )
+    throw new TypeError("Invalid saved battle");
+  const id = uuidSchema.parse(row.id);
+  const editor = parseBattleEditor(row.editor);
+  if (editor.battle.id !== id) throw new TypeError("Battle identity mismatch");
+  const saved = { id, sequence: row.sequence, editor };
+  const battle = saved.editor.battle;
+  const latest = battle.latest;
+  if (!latest) throw new TypeError("Battle state unavailable");
+  if (catalog.dataVersion !== battle.versions.dataVersion)
+    throw new TypeError("Catalog version mismatch");
+  const ownTarget = latest.pokemon.find(
+    (target) => target.pokemonId === latest.activeSlots.own[0],
+  );
+  const opponentTarget = latest.pokemon.find(
+    (target) => target.pokemonId === latest.activeSlots.opponent[0],
+  );
+  if (ownTarget?.maxHp == null || opponentTarget?.maxHp == null)
+    throw new TypeError("Battle target HP unavailable");
+  const opponentId = opponentTarget.pokemonId;
+  const baseline = opponentBaseline(catalog, battle, opponentId);
+  if (!battleCalculations(catalog, battle, baseline, false).length)
+    throw new TypeError("Battle target unavailable");
+  return { saved, catalog: structuredClone(catalog) };
+}
 
 /** Read through the authenticated session and pin all data before capturing.
  * Confirm the start copy before exposing an editable battle. */

@@ -14,7 +14,12 @@ import { checkTeam } from "../../../packages/master/src/catalog.mjs";
 import { SyncSession } from "../../../packages/sync/src/session.mjs";
 import rawBuild from "../../../tests/fixtures/domain/build-v1.json";
 import fixture from "../../../tests/fixtures/m04-catalog.json";
-import { prepareSessionBattle } from "./battlePreparation";
+import {
+  prepareInitialBattle,
+  prepareSessionBattle,
+} from "./battlePreparation";
+import { createDemoBattleStore } from "./demo/battles";
+import { createDemoBattleCatalog } from "./demo/catalog";
 
 beforeEach(() => {
   const rows = new Map<string, string>();
@@ -509,3 +514,151 @@ it("開始競合を取り下げると開始キャッシュを解除し、最新�
   });
   expect(api.loadCollection).toHaveBeenCalledTimes(4);
 });
+
+it("合成対戦の先頭行と版一致カタログから独立した初期状態を返す", async () => {
+  const { row, catalog } = await demoBattleInputs();
+  const expectedSaved = structuredClone(row);
+  const expectedCatalog = structuredClone(catalog);
+  const result = await prepareInitialBattle(row, catalog);
+
+  expect(result.saved).toEqual(expectedSaved);
+  expect(
+    row.editor.battle.latest?.pokemon.map(({ maxHp }) => maxHp),
+  ).not.toContain(null);
+  expect(result.saved.id).toBe(row.id);
+  expect(result.saved.sequence).toBe(row.sequence);
+  expect(result.saved.editor).toEqual(row.editor);
+  expect(result.catalog).toEqual(expectedCatalog);
+  expect(result.catalog.dataVersion).toBe(
+    row.editor.battle.versions.dataVersion,
+  );
+  expect(result.saved).not.toBe(row);
+  expect(result.catalog).not.toBe(catalog);
+
+  row.sequence += 1;
+  row.editor.battle.own.length = 0;
+  catalog.species.length = 0;
+  catalog.moves.length = 0;
+  expect(result.saved).toEqual(expectedSaved);
+  expect(result.catalog).toEqual(expectedCatalog);
+});
+
+it("カタログ版が対戦と一致しない場合は初期状態を作らない", async () => {
+  const { row, catalog } = await demoBattleInputs();
+  catalog.dataVersion = "other-version";
+
+  await expectInitialRejected(row, catalog);
+});
+
+it.each([
+  "own",
+  "opponent",
+] as const)("%s側の対象種族がカタログにない場合は初期状態を作らない", async (side) => {
+  const { row, catalog } = await demoBattleInputs();
+  const battle = row.editor.battle;
+  const targetId = battle.latest?.activeSlots[side][0];
+  const target = (side === "own" ? battle.own : battle.opponent).find(
+    (member) => member?.id === targetId,
+  );
+  if (!target) throw new Error("Target member required");
+  catalog.species = catalog.species.filter(({ id }) => id !== target.speciesId);
+
+  await expectInitialRejected(row, catalog);
+});
+
+it.each([
+  "own",
+  "opponent",
+] as const)("%s側の入力最大HPが計算用構築と一致しない場合は初期状態を作らない", async (side) => {
+  const { row, catalog } = await demoBattleInputs();
+  const battle = row.editor.battle;
+  const targetId = battle.latest?.activeSlots[side][0];
+  const target = battle.latest?.pokemon.find(
+    ({ pokemonId }) => pokemonId === targetId,
+  );
+  if (!target) throw new Error("Target HP required");
+  target.maxHp = 9999;
+
+  await expectInitialRejected(row, catalog);
+});
+
+it.each([
+  "own",
+  "opponent",
+] as const)("%s側の現在HPが未入力・割合表示でも最大HPが欠ける場合は初期状態を作らない", async (side) => {
+  const { row, catalog } = await demoBattleInputs();
+  const battle = row.editor.battle;
+  const targetId = battle.latest?.activeSlots[side][0];
+  const target = battle.latest?.pokemon.find(
+    ({ pokemonId }) => pokemonId === targetId,
+  );
+  if (!target) throw new Error("Target HP required");
+
+  target.maxHp = null;
+  target.state.currentHp = null;
+  await expectInitialRejected(row, catalog);
+  target.state.currentHp = {
+    kind: "rounded-percent",
+    value: 50,
+    full: null,
+    fainted: null,
+  };
+  await expectInitialRejected(row, catalog);
+});
+
+it("最新状態がない場合は初期状態を作らない", async () => {
+  const { row, catalog } = await demoBattleInputs();
+  row.editor.battle.latest = null;
+
+  await expectInitialRejected(row, catalog);
+});
+
+it.each([
+  "own",
+  "opponent",
+] as const)("%s側のactiveSlotsが欠けている場合は初期状態を作らない", async (side) => {
+  const { row, catalog } = await demoBattleInputs();
+  const latest = row.editor.battle.latest;
+  if (!latest) throw new Error("Latest state required");
+  latest.activeSlots[side] = [];
+
+  await expectInitialRejected(row, catalog);
+});
+
+it.each([
+  "own",
+  "opponent",
+] as const)("%s側の対象HP行がlatest.pokemonにない場合は初期状態を作らない", async (side) => {
+  const { row, catalog } = await demoBattleInputs();
+  const latest = row.editor.battle.latest;
+  if (!latest) throw new Error("Latest state required");
+  const targetId = latest.activeSlots[side][0];
+  if (!targetId) throw new Error("Target required");
+  latest.pokemon = latest.pokemon.filter(
+    ({ pokemonId }) => pokemonId !== targetId,
+  );
+
+  await expectInitialRejected(row, catalog);
+});
+
+type InitialBattleArgs = Parameters<typeof prepareInitialBattle>;
+
+async function demoBattleInputs() {
+  const store = await createDemoBattleStore();
+  try {
+    const [row] = await store.list();
+    if (!row) throw new Error("Demo battle required");
+    return {
+      row,
+      catalog: await createDemoBattleCatalog(),
+    };
+  } finally {
+    store.close();
+  }
+}
+
+async function expectInitialRejected(...args: InitialBattleArgs) {
+  await expect(
+    (async () => prepareInitialBattle(...args))(),
+  ).rejects.toBeInstanceOf(TypeError);
+}

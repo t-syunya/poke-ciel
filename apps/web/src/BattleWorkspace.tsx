@@ -60,7 +60,10 @@ import {
   type LocalBattle,
   openBattleLocal,
 } from "./battleLocal";
-import { prepareSessionBattle } from "./battlePreparation";
+import {
+  type BattleWorkspaceInitialState,
+  prepareSessionBattle,
+} from "./battlePreparation";
 import {
   battleConflictActions,
   canRecoverBattleConflict,
@@ -1332,6 +1335,7 @@ export function BattleWorkspace({
   onBattleState,
   visible = true,
   localBattle,
+  initialBattle,
 }: {
   session: SyncSession;
   owner: string;
@@ -1339,6 +1343,7 @@ export function BattleWorkspace({
   onBattleState: (id: string, active: boolean) => void;
   visible?: boolean;
   localBattle?: LocalBattleStore;
+  initialBattle?: BattleWorkspaceInitialState;
 }) {
   const [openedDb, setOpenedDb] = useState<BattleLocal | null>(null);
   const db = localBattle ?? openedDb;
@@ -1346,19 +1351,36 @@ export function BattleWorkspace({
     localBattle
       ? localBattle.loadCatalog(version)
       : session.loadCatalog(version);
-  const [saved, setSaved] = useState<LocalBattle | null>(null);
+  const [saved, setSaved] = useState<LocalBattle | null>(
+    initialBattle?.saved ?? null,
+  );
   const [partyId, setPartyId] = useState("");
   const [parties, setParties] = useState<Party[]>([]);
   const [partyCursor, setPartyCursor] = useState<string | null>(null);
   const [listedParties, setListedParties] = useState(false);
   const [battleId, setBattleId] = useState("");
-  const [species, setSpecies] = useState<NamedEntry[]>([]);
-  const [master, setMaster] = useState<BattleCatalog>();
-  const [facts, setFacts] = useState<{
-    moves: NamedEntry[];
-    abilities: NamedEntry[];
-    items: NamedEntry[];
-  }>();
+  const [species, setSpecies] = useState<NamedEntry[]>(
+    initialBattle?.catalog.species ?? [],
+  );
+  const [master, setMaster] = useState<BattleCatalog | undefined>(
+    initialBattle?.catalog,
+  );
+  const [facts, setFacts] = useState<
+    | {
+        moves: NamedEntry[];
+        abilities: NamedEntry[];
+        items: NamedEntry[];
+      }
+    | undefined
+  >(
+    initialBattle
+      ? {
+          moves: initialBattle.catalog.moves,
+          abilities: initialBattle.catalog.abilities,
+          items: initialBattle.catalog.items,
+        }
+      : undefined,
+  );
   const [message, setMessageState] = useState({ text: "", version: 0 });
   const setMessage = (text: string) =>
     setMessageState((current) => ({ text, version: current.version + 1 }));
@@ -1396,7 +1418,7 @@ export function BattleWorkspace({
   const [inferenceAttempt, setInferenceAttempt] = useState(0);
   const inferenceGeneration = useRef(0);
   useEffect(() => {
-    if (localBattle) return;
+    if (localBattle || initialBattle) return;
     let active = true;
     let opened: BattleLocal | null = null;
     void openBattleLocal(owner)
@@ -1417,7 +1439,7 @@ export function BattleWorkspace({
       generation.current++;
       opened?.close();
     };
-  }, [owner, localBattle]);
+  }, [owner, localBattle, initialBattle]);
   useEffect(() => {
     const battle = saved?.editor.battle;
     if (!battle || !saved) return;
@@ -1432,7 +1454,7 @@ export function BattleWorkspace({
     return () => onEditing(false);
   }, [busy, candidate, onEditing]);
   useEffect(() => {
-    if (localBattle || !saved || !db) return;
+    if (localBattle || initialBattle || !saved || !db) return;
     let active = true;
     let running = false;
     const sync = async () => {
@@ -1468,10 +1490,11 @@ export function BattleWorkspace({
       active = false;
       clearInterval(timer);
     };
-  }, [saved, session, db, localBattle]);
+  }, [saved, session, db, localBattle, initialBattle]);
   const activeInferenceBattle =
     visible &&
     !localBattle &&
+    !initialBattle &&
     saved &&
     !saved.recoveredAs &&
     displayedEditor.current?.battle.status === "active"
@@ -1694,6 +1717,7 @@ export function BattleWorkspace({
     );
   }
   function dispatchEdit(action: (editor: BattleEditor) => BattleEditor) {
+    if (!db || (initialBattle && !localBattle)) return;
     const token = generation.current;
     const id = latestSaved.current?.id;
     if (!id || (locked.current && pendingEdits.current === 0)) return;
@@ -1739,8 +1763,11 @@ export function BattleWorkspace({
     : partyId
       ? "対戦を準備できませんでした。構築ID・構築内容・接続状態を確認してください。未保存の入力は保持しています。"
       : "保存した対戦を復元できませんでした。保存対戦ID・接続状態を確認してください。保存済みのデータと未保存の入力は保持しています。";
+  const readOnlyInitial = !!initialBattle && !localBattle;
   const manualDisabled =
-    (!savingEdits && (busy || candidate !== null)) || !!saved?.recoveredAs;
+    readOnlyInitial ||
+    (!savingEdits && (busy || candidate !== null)) ||
+    !!saved?.recoveredAs;
   const cloudConflictReview = battleConflictComparisonIsCurrentForSaved(
     saved,
     review,
@@ -1765,12 +1792,18 @@ export function BattleWorkspace({
   return (
     <section aria-label="対戦ワークスペース">
       <h2>対戦ワークスペース</h2>
-      <p>
-        {localBattle
-          ? "手動編集をメモリ内のデモ記録へ保存します。デモ終了時に破棄されます。"
-          : "手動編集を端末へ保存し、認証後にクラウドへ非同期送信します。"}
-      </p>
-      <p>手動状態の文字・数値入力は、入力欄を離れると保存します。</p>
+      {readOnlyInitial ? (
+        <p>この対戦は保存・同期しない初期表示です。手動操作はできません。</p>
+      ) : (
+        <>
+          <p>
+            {localBattle
+              ? "手動編集をメモリ内のデモ記録へ保存します。デモ終了時に破棄されます。"
+              : "手動編集を端末へ保存し、認証後にクラウドへ非同期送信します。"}
+          </p>
+          <p>手動状態の文字・数値入力は、入力欄を離れると保存します。</p>
+        </>
+      )}
       {preparationStep && preparationCopy && (
         <section
           className="ui-card battle-preparation-guide"
@@ -2376,7 +2409,7 @@ export function BattleWorkspace({
             key={`${(candidate ?? saved?.editor)?.battle.id}:${viewVersion}`}
             reopenVersion={reopenVersion}
             editor={(candidate ?? saved?.editor) as BattleEditor}
-            persistLayout={!localBattle}
+            persistLayout={!localBattle && !initialBattle}
             species={species}
             {...(master ? { master } : {})}
             {...(facts ? { facts } : {})}
