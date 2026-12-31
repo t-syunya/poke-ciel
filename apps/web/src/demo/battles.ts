@@ -26,6 +26,7 @@ export type DemoLocalBattle = {
 export type DemoBattleStore = {
   list(): Promise<DemoLocalBattle[]>;
   load(id: string): Promise<DemoLocalBattle | null>;
+  reset(id: string): Promise<DemoLocalBattle>;
   loadCatalog(
     version: string,
   ): Promise<Awaited<ReturnType<typeof createDemoBattleCatalogEnvelope>>>;
@@ -120,11 +121,14 @@ export async function createDemoBattleStore(): Promise<DemoBattleStore> {
     battleFixture,
     catalog.master as Awaited<ReturnType<typeof validateDemoBattleCatalog>>,
   );
-  const rows = new Map<string, DemoLocalBattle>(
+  const initialRows = new Map<string, DemoLocalBattle>(
     battles.map((battle) => [
       battle.id,
       { id: battle.id, sequence: 0, editor: createBattleEditor(battle) },
     ]),
+  );
+  const rows = new Map(
+    [...initialRows].map(([id, row]) => [id, structuredClone(row)]),
   );
   let closed = false;
   const assertOpen = () => {
@@ -140,6 +144,14 @@ export async function createDemoBattleStore(): Promise<DemoBattleStore> {
       assertOpen();
       const row = rows.get(battleId);
       return row ? structuredClone(row) : null;
+    },
+    async reset(id) {
+      const battleId = uuidSchema.parse(id);
+      assertOpen();
+      const row = initialRows.get(battleId);
+      if (!row) throw new TypeError("Demo battle required");
+      rows.set(battleId, structuredClone(row));
+      return structuredClone(row);
     },
     async loadCatalog(version) {
       assertOpen();

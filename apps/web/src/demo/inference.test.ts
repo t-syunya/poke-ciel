@@ -3,6 +3,7 @@ import { calculateDamage } from "../../../../packages/battle-engine/src/calculat
 import {
   type InferenceResult,
   inferenceVersionsSchema,
+  type WorkerResponse,
 } from "../../../../packages/domain/src/index";
 import { observedSpeedConstraints } from "../../../../packages/inference/src/observed-speed";
 import { supplyProductCandidates } from "../../../../packages/inference/src/product-supply";
@@ -172,6 +173,41 @@ describe("runDemoInference", () => {
     } finally {
       stop();
       fetch.mockRestore();
+    }
+  });
+
+  it("停止後に遅延した成功・失敗応答を通知しない", async () => {
+    const store = await createDemoBattleStore();
+    try {
+      let callbacks:
+        | {
+            receive: (response: WorkerResponse) => void;
+            failed: (code: "WORKER_CRASHED") => void;
+          }
+        | undefined;
+      const dispose = vi.fn();
+      const start: Start = (_snapshot, receive, failed) => {
+        callbacks = { receive, failed };
+        return {
+          submit: () => true,
+          cancel: () => false,
+          dispose,
+        };
+      };
+      const receive = vi.fn();
+      const failed = vi.fn();
+      const stop = runDemoInference(store, receive, failed, Date.now, start);
+      await vi.waitFor(() => expect(callbacks).toBeDefined());
+
+      stop();
+      expect(dispose).toHaveBeenCalledTimes(1);
+      callbacks?.receive({ kind: "result" } as unknown as WorkerResponse);
+      callbacks?.failed("WORKER_CRASHED");
+
+      expect(receive).not.toHaveBeenCalled();
+      expect(failed).not.toHaveBeenCalled();
+    } finally {
+      store.close();
     }
   });
 });

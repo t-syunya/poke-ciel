@@ -4,10 +4,12 @@ import type { BattleCatalog } from "../BattleCalculation";
 import { BattleWorkspace } from "../BattleWorkspace";
 import type { BattleWorkspaceInitialState } from "../battlePreparation";
 import type { DemoBattleStore, DemoLocalBattle } from "./battles";
+import { runDemoInference } from "./inference";
 import { demoBattleSelectionPolicy } from "./selection";
 
 const sceneLabels = ["対戦中", "選出前", "終盤"] as const;
 const ignoreBattleState = () => {};
+const ignoreInference = () => {};
 
 function prepareLoadedBattle(
   row: DemoLocalBattle,
@@ -42,6 +44,7 @@ export function DemoEntry({
   const loadingRef = useRef(false);
   const editingRef = useRef(false);
   const request = useRef(0);
+  const stopInference = useRef<() => void>(() => {});
 
   useEffect(() => {
     mounted.current = true;
@@ -49,6 +52,15 @@ export function DemoEntry({
       mounted.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    stopInference.current = runDemoInference(
+      store,
+      ignoreInference,
+      ignoreInference,
+    );
+    return () => stopInference.current();
+  }, [store]);
 
   const reportEditing = useCallback((value: boolean) => {
     if (!mounted.current || loadingRef.current) return;
@@ -60,14 +72,23 @@ export function DemoEntry({
     (id: string) => {
       if (!mounted.current || loadingRef.current) return;
       const index = battleIds.indexOf(id);
-      if (index >= 0) setSelected(index);
+      if (index < 0 || index === selected) return;
+      stopInference.current();
+      setSelected(index);
+      stopInference.current = runDemoInference(
+        store,
+        ignoreInference,
+        ignoreInference,
+      );
     },
-    [battleIds],
+    [battleIds, selected, store],
   );
 
-  const selectScene = async (index: number) => {
-    if (editingRef.current) return;
-    if (index === selected && !failed) return;
+  const loadScene = async (
+    index: number,
+    load: (id: string) => Promise<DemoLocalBattle | null>,
+  ) => {
+    stopInference.current();
     setSelected(index);
     setBattle(null);
     setView((value) => value + 1);
@@ -77,19 +98,38 @@ export function DemoEntry({
     const current = ++request.current;
     try {
       const id = battleIds[index];
-      const row = id ? await store.load(id) : null;
+      const row = id ? await load(id) : null;
       if (!row) throw new Error("Demo battle required");
       const next = prepareLoadedBattle(row, catalog);
       if (request.current !== current) return;
       loadingRef.current = false;
       setBattle(next);
       setLoading(false);
+      if (mounted.current) {
+        stopInference.current = runDemoInference(
+          store,
+          ignoreInference,
+          ignoreInference,
+        );
+      }
     } catch {
       if (request.current !== current) return;
       loadingRef.current = false;
       setLoading(false);
       setFailed(true);
     }
+  };
+
+  const selectScene = (index: number) => {
+    if (editingRef.current) return;
+    if (index === selected && !failed) return;
+    return loadScene(index, (id) => store.load(id));
+  };
+
+  const resetScene = () => {
+    editingRef.current = false;
+    setEditing(false);
+    return loadScene(selected, (id) => store.reset(id));
   };
 
   return (
@@ -108,6 +148,9 @@ export function DemoEntry({
           </button>
         ))}
       </fieldset>
+      <button type="button" onClick={() => void resetScene()}>
+        リセット
+      </button>
       {failed ? (
         <p role="alert">デモの場面を切り替えられませんでした。</p>
       ) : loading ? (

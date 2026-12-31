@@ -1,7 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
-import type { WorkerResponse } from "../../packages/domain/src/index.ts";
 
 const label = "開発用デモ・合成データ";
 const battleId = "00000000-0000-4000-8000-000000000101";
@@ -43,6 +42,20 @@ type DemoBattleSaveTestApi = {
   saves: string[];
 };
 
+type DemoInferenceWorker = {
+  terminated: boolean;
+  observations: string[];
+  results: number;
+  errors: number;
+  resultObservationIds: string[] | null;
+  candidates: number | null;
+  retainedEvidence: boolean;
+};
+
+type DemoInferenceTestApi = {
+  workers: DemoInferenceWorker[];
+};
+
 const damageRanges = (count: number) =>
   Array.from({ length: count }, () => /\d+–\d+/);
 
@@ -76,7 +89,11 @@ async function installDemoCalculationWorker(page: Page) {
     class ControlledWorker extends NativeWorker {
       constructor(url: string | URL, options?: WorkerOptions) {
         super(url, options);
-        if (!String(url).includes("worker-entry")) return;
+        if (
+          !String(url).includes("worker-entry") ||
+          String(url).includes("inference")
+        )
+          return;
         const listeners = new Set<EventListenerOrEventListenerObject>();
         const add = this.addEventListener.bind(this);
         const remove = this.removeEventListener.bind(this);
@@ -202,6 +219,87 @@ async function setDemoCalculationWorkerMode(
       window as unknown as { __demoCalculation: DemoCalculationTestApi }
     ).__demoCalculation.mode = nextMode;
   }, mode);
+}
+
+async function installDemoInferenceWorker(page: Page) {
+  await page.addInitScript(() => {
+    const NativeWorker = window.Worker;
+    const api: DemoInferenceTestApi = { workers: [] };
+    Object.defineProperty(window, "__demoInference", { value: api });
+    class ObservedWorker extends NativeWorker {
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super(url, options);
+        if (!String(url).includes("inference")) return;
+        const worker: DemoInferenceWorker = {
+          terminated: false,
+          observations: [],
+          results: 0,
+          errors: 0,
+          resultObservationIds: null,
+          candidates: null,
+          retainedEvidence: false,
+        };
+        api.workers.push(worker);
+        const post = this.postMessage.bind(this);
+        const terminate = this.terminate.bind(this);
+        this.postMessage = ((message: unknown) => {
+          const request = message as {
+            kind?: string;
+            payload?: { observations?: { id?: string }[] };
+          };
+          if (request?.kind === "infer") {
+            worker.observations.push(
+              ...(request.payload?.observations ?? []).map(
+                (observation) => observation.id ?? "",
+              ),
+            );
+          }
+          return post(message);
+        }) as Worker["postMessage"];
+        this.terminate = () => {
+          worker.terminated = true;
+          return terminate();
+        };
+        this.addEventListener("message", (event) => {
+          const data = (event as MessageEvent).data as {
+            kind?: string;
+            payload?: {
+              observationIds?: string[];
+              candidates?: unknown[];
+              evidence?: { observationId?: string; reason?: string }[];
+            };
+          };
+          if (data?.kind === "result") {
+            worker.results += 1;
+            worker.resultObservationIds = data.payload?.observationIds ?? null;
+            worker.candidates = data.payload?.candidates?.length ?? null;
+            worker.retainedEvidence =
+              data.payload?.evidence?.some(
+                (entry) =>
+                  entry.observationId ===
+                    "11111111-1111-4111-8111-111111111111" &&
+                  entry.reason === "unverified-observation",
+              ) ?? false;
+          } else if (data?.kind === "error") {
+            worker.errors += 1;
+          }
+        });
+      }
+    }
+    Object.defineProperty(window, "Worker", {
+      value: ObservedWorker,
+      configurable: true,
+      writable: true,
+    });
+  });
+}
+
+async function demoInferenceWorkers(page: Page) {
+  return page.evaluate(
+    () =>
+      (window as unknown as { __demoInference: DemoInferenceTestApi })
+        .__demoInference.workers,
+  );
 }
 
 async function demoCalculationMessages(page: Page) {
@@ -625,7 +723,10 @@ test("開発用デモの選出を保って開始し、開始保存の連打と�
   ).toEqual({ localStorage: 0, indexedDB: 0 });
 });
 
-test("開発用デモの合成観測を既定の推定Workerへ渡す", async ({ page }) => {
+test("開発用デモの合成観測を既定の推定Workerへ渡し、リセットで旧Workerを停止する", async ({
+  page,
+}) => {
+  await installDemoInferenceWorker(page);
   await mockPokemonImages(page);
   const apiRequests: string[] = [];
   page.on("request", (request) => {
@@ -637,53 +738,32 @@ test("開発用デモの合成観測を既定の推定Workerへ渡す", async ({
   await expect(
     page.getByRole("region", { name: "対戦ワークスペース", exact: true }),
   ).toBeVisible();
-  const report = await page.evaluate(async () => {
-    const battlesPath = "/src/demo/battles.ts";
-    const inferencePath = "/src/demo/inference.ts";
-    const { createDemoBattleStore } = await import(battlesPath);
-    const { runDemoInference } = await import(inferencePath);
-    const store = await createDemoBattleStore();
-    let stop = () => {};
-    try {
-      return await new Promise<{
-        observationIds: string[];
-        candidates: number;
-        retainedEvidence: boolean;
-      }>((resolve, reject) => {
-        stop = runDemoInference(
-          store,
-          (response: WorkerResponse) => {
-            if (
-              response.kind === "result" &&
-              "targetPokemonId" in response.payload
-            )
-              resolve({
-                observationIds: response.payload.observationIds,
-                candidates: response.payload.candidates.length,
-                retainedEvidence:
-                  response.payload.evidence?.some(
-                    (entry) =>
-                      entry.observationId ===
-                        "11111111-1111-4111-8111-111111111111" &&
-                      entry.reason === "unverified-observation",
-                  ) ?? false,
-              });
-            else if (response.kind === "error")
-              reject(new Error(response.payload.code));
-          },
-          () => reject(new Error("Inference failed")),
-        );
-      });
-    } finally {
-      stop();
-      store.close();
-    }
-  });
-  expect(report.observationIds).toEqual([
-    "11111111-1111-4111-8111-111111111111",
-  ]);
-  expect(report.candidates).toBeGreaterThan(0);
-  expect(report.retainedEvidence).toBe(true);
+  await expect
+    .poll(
+      async () => (await demoInferenceWorkers(page))[0]?.resultObservationIds,
+    )
+    .toEqual(["11111111-1111-4111-8111-111111111111"]);
+  const first = (await demoInferenceWorkers(page))[0];
+  if (!first) throw new Error("Missing first inference worker");
+  expect(first.observations).toEqual(["11111111-1111-4111-8111-111111111111"]);
+  expect(first.results).toBeGreaterThan(0);
+  expect(first.errors).toBe(0);
+  expect(first.candidates).toBeGreaterThan(0);
+  expect(first.retainedEvidence).toBe(true);
+
+  await page.getByRole("button", { name: "リセット", exact: true }).click();
+  await expect
+    .poll(async () => (await demoInferenceWorkers(page)).length)
+    .toBe(2);
+  expect((await demoInferenceWorkers(page))[0]?.terminated).toBe(true);
+  await expect
+    .poll(
+      async () => (await demoInferenceWorkers(page))[1]?.resultObservationIds,
+    )
+    .toEqual(["11111111-1111-4111-8111-111111111111"]);
+  const second = (await demoInferenceWorkers(page))[1];
+  if (!second) throw new Error("Missing second inference worker");
+  expect(second.observations).toEqual(["11111111-1111-4111-8111-111111111111"]);
   expect(apiRequests).toEqual([]);
 });
 
@@ -710,7 +790,9 @@ test("開発用デモの双方の技と対象を既定の計算Workerで再計�
   const names = rows.locator("td:nth-child(2)");
   const damages = rows.locator("td:last-child");
   const calculationWorkers = () =>
-    workers.filter((url) => url.includes("worker-entry")).length;
+    workers.filter(
+      (url) => url.includes("worker-entry") && !url.includes("inference"),
+    ).length;
 
   await expect(rows).toHaveCount(8);
   await expect(damages).toHaveText(damageRanges(8));
@@ -1596,4 +1678,272 @@ test("開発用デモで本体の手動操作・仮想比較・保存失敗か�
       indexedDB: (await indexedDB.databases()).length,
     })),
   ).toEqual({ localStorage: 0, indexedDB: 0 });
+});
+
+test("開発用デモのリセットは現在の状態・履歴・仮想条件・計算結果を初期化する", async ({
+  page,
+}) => {
+  await mockPokemonImages(page);
+  await installDemoCalculationWorker(page);
+  await installDemoBattleSaveController(page);
+  await page.goto(new URL("demo.html", process.env.PC_DEV_URL).href);
+
+  const scene = page.getByRole("group", { name: "デモ場面", exact: true });
+  const activeScene = scene.getByRole("button", {
+    name: "対戦中",
+    exact: true,
+  });
+  const workspace = page.getByRole("region", {
+    name: "対戦ワークスペース",
+    exact: true,
+  });
+  const center = workspace.getByRole("region", {
+    name: "実際の場・計算・手動状態",
+    exact: true,
+  });
+  const actual = center.getByRole("region", {
+    name: "実際の状態で計算",
+    exact: true,
+  });
+  const damages = actual.locator("tbody tr td:last-child");
+  const ownHp = center
+    .getByRole("group", { name: "自分の枠1：ガブリアス", exact: true })
+    .getByLabel("正確HP", { exact: true });
+  const actualWeather = center.getByRole("combobox", {
+    name: "天候",
+    exact: true,
+  });
+  const undo = workspace.getByRole("button", {
+    name: "元に戻す",
+    exact: true,
+  });
+  const redo = workspace.getByRole("button", {
+    name: "やり直す",
+    exact: true,
+  });
+  const reset = page.getByRole("button", { name: "リセット", exact: true });
+  const virtual = workspace.getByRole("region", {
+    name: "仮想条件",
+    exact: true,
+  });
+  const virtualResults = center.getByRole("region", {
+    name: "仮想の状態で計算",
+    exact: true,
+  });
+  const virtualDamages = virtualResults.locator("tbody tr td:last-child");
+  const virtualClose = virtual.getByRole("button", {
+    name: "仮想を閉じる",
+    exact: true,
+  });
+  const pending = actual.getByText("計算中", { exact: true });
+
+  await expect(reset).toBeVisible();
+  await expect(activeScene).toHaveAttribute("aria-pressed", "true");
+  await expect(ownHp).toHaveValue("155");
+  await expect(damages).toHaveText(damageRanges(8));
+  await expect(undo).toBeDisabled();
+  await expect(redo).toBeDisabled();
+  await expect(virtualClose).toBeDisabled();
+  const initialDamages = await damages.allTextContents();
+
+  await actualWeather.selectOption("rain");
+  await expect(actualWeather).toHaveValue("rain");
+  await expect(undo).toBeEnabled();
+  await expect.poll(() => demoBattleSaveCount(page)).toBe(1);
+  await expect
+    .poll(async () => (await demoCalculationMessages(page)).length)
+    .toBe(16);
+  await expect(damages).toHaveText(damageRanges(8));
+  await expect(pending).toHaveCount(0);
+
+  await virtual
+    .getByRole("button", { name: "実際から仮想を作成", exact: true })
+    .click();
+  await expect.poll(() => demoBattleSaveCount(page)).toBe(2);
+  await expect
+    .poll(async () => (await demoCalculationMessages(page)).length)
+    .toBe(24);
+  const virtualWeather = virtual.getByRole("combobox", {
+    name: "天候",
+    exact: true,
+  });
+  await virtualWeather.selectOption("sun");
+  await expect(virtualWeather).toHaveValue("sun");
+  await expect.poll(() => demoBattleSaveCount(page)).toBe(3);
+  await expect
+    .poll(async () => (await demoCalculationMessages(page)).length)
+    .toBe(32);
+  await expect(virtualDamages).toHaveText(damageRanges(8));
+  await expect(virtualResults.getByText("計算中", { exact: true })).toHaveCount(
+    0,
+  );
+  await expect(virtualClose).toBeEnabled();
+
+  await setDemoCalculationWorkerMode(page, "delay");
+  await actualWeather.selectOption("sun");
+  await expect(pending).toBeVisible();
+  await expect.poll(() => demoBattleSaveCount(page)).toBe(4);
+  await expect
+    .poll(async () => (await delayedDemoCalculationRanges(page)).length)
+    .toBe(1);
+  expect(await delayedDemoCalculationBlockers(page)).toEqual([null]);
+
+  await setDemoCalculationWorkerMode(page, "pass");
+  await reset.evaluate((button) => {
+    (button as HTMLButtonElement).click();
+    (button as HTMLButtonElement).click();
+  });
+
+  await expect(ownHp).toHaveValue("155");
+  await expect(actualWeather).toHaveValue("");
+  await expect(damages).toHaveText(initialDamages);
+  await expect(undo).toBeDisabled();
+  await expect(redo).toBeDisabled();
+  await expect(virtualClose).toBeDisabled();
+  await expect(pending).toHaveCount(0);
+  await expect
+    .poll(async () =>
+      (await delayedDemoCalculationBlockers(page)).every(
+        (blocker) => blocker !== null,
+      ),
+    )
+    .toBe(true);
+  expect((await delayedDemoCalculationBlockers(page))[0]).toMatch(
+    /^(terminated|detached)$/,
+  );
+
+  await releaseDemoCalculationResults(page);
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() => resolve());
+      }),
+  );
+  await expect(damages).toHaveText(initialDamages);
+  await expect(actualWeather).toHaveValue("");
+  await expect(virtualClose).toBeDisabled();
+});
+
+test("開発用デモの再読込は既定の対戦中場面を初期値へ戻す", async ({ page }) => {
+  await mockPokemonImages(page);
+  await installDemoCalculationWorker(page);
+  await installDemoBattleSaveController(page);
+  await page.goto(new URL("demo.html", process.env.PC_DEV_URL).href);
+
+  const scene = page.getByRole("group", { name: "デモ場面", exact: true });
+  const activeScene = scene.getByRole("button", {
+    name: "対戦中",
+    exact: true,
+  });
+  const lateScene = scene.getByRole("button", { name: "終盤", exact: true });
+  const workspace = page.getByRole("region", {
+    name: "対戦ワークスペース",
+    exact: true,
+  });
+  const editor = workspace.getByRole("region", {
+    name: "対戦編集",
+    exact: true,
+  });
+  const center = workspace.getByRole("region", {
+    name: "実際の場・計算・手動状態",
+    exact: true,
+  });
+  const ownHp = center
+    .getByRole("group", { name: "自分の枠1：ガブリアス", exact: true })
+    .getByLabel("正確HP", { exact: true });
+  const opponentHp = center
+    .getByRole("group", { name: "相手の枠1：ウォッシュロトム", exact: true })
+    .getByLabel("正確HP", { exact: true });
+  const actualWeather = center.getByRole("combobox", {
+    name: "天候",
+    exact: true,
+  });
+  const actual = center.getByRole("region", {
+    name: "実際の状態で計算",
+    exact: true,
+  });
+  const damages = actual.locator("tbody tr td:last-child");
+  const defensePoints = center.getByLabel("防御配分", { exact: true });
+  const pending = actual.getByText("計算中", { exact: true });
+
+  await expect(activeScene).toHaveAttribute("aria-pressed", "true");
+  await expect(damages).toHaveText(damageRanges(8));
+  const initialDamages = await damages.allTextContents();
+  await actualWeather.selectOption("rain");
+  await expect.poll(() => demoBattleSaveCount(page)).toBe(1);
+  await lateScene.click();
+  await expect(ownHp).toHaveValue("31");
+  await ownHp.fill("50");
+  await ownHp.blur();
+  await expect.poll(() => demoBattleSaveCount(page)).toBe(2);
+  await expect(ownHp).toHaveValue("50");
+  await expect(damages).toHaveText(damageRanges(8));
+  await expect(pending).toHaveCount(0);
+
+  await setDemoCalculationWorkerMode(page, "delay");
+  await defensePoints.fill("32");
+  await defensePoints.blur();
+  await expect(pending).toBeVisible();
+  await expect
+    .poll(async () => (await delayedDemoCalculationRanges(page)).length)
+    .toBe(1);
+  const delayedRange = (await delayedDemoCalculationRanges(page))[0];
+  if (!delayedRange) throw new Error("Missing delayed damage range");
+  expect(delayedRange).not.toBe(initialDamages[0]);
+
+  await page.reload();
+  await expect(activeScene).toHaveAttribute("aria-pressed", "true");
+  await expect(lateScene).toHaveAttribute("aria-pressed", "false");
+  await expect(editor).toHaveAttribute("data-phase", "active");
+  await expect(ownHp).toHaveValue("155");
+  await expect(opponentHp).toHaveValue("155");
+  await expect(actualWeather).toHaveValue("");
+  await expect(
+    workspace.getByRole("button", { name: "元に戻す", exact: true }),
+  ).toBeDisabled();
+  await expect(pending).toHaveCount(0);
+  await expect(damages).toHaveText(initialDamages);
+  expect(await damages.nth(0).textContent()).not.toBe(delayedRange);
+
+  await lateScene.click();
+  await expect(lateScene).toHaveAttribute("aria-pressed", "true");
+  await expect(ownHp).toHaveValue("31");
+  await expect(opponentHp).toHaveValue("47");
+});
+
+test("開発用デモのリセットは別タブの状態を変更しない", async ({ page }) => {
+  const other = await page.context().newPage();
+  await mockPokemonImages(page);
+  await mockPokemonImages(other);
+  await installDemoBattleSaveController(page);
+  await installDemoBattleSaveController(other);
+  await page.goto(new URL("demo.html", process.env.PC_DEV_URL).href);
+  await other.goto(new URL("demo.html", process.env.PC_DEV_URL).href);
+
+  const weather = (target: Page) =>
+    target.getByRole("combobox", { name: "天候", exact: true });
+  const ownHp = (target: Page) =>
+    target
+      .getByRole("group", { name: "自分の枠1：ガブリアス", exact: true })
+      .getByLabel("正確HP", { exact: true });
+  const undo = (target: Page) =>
+    target.getByRole("button", { name: "元に戻す", exact: true });
+
+  await weather(page).selectOption("rain");
+  await expect.poll(() => demoBattleSaveCount(page)).toBe(1);
+  await expect(weather(page)).toHaveValue("rain");
+
+  await ownHp(other).fill("0");
+  await ownHp(other).blur();
+  await expect.poll(() => demoBattleSaveCount(other)).toBe(1);
+  await expect(ownHp(other)).toHaveValue("0");
+
+  await other.getByRole("button", { name: "リセット", exact: true }).click();
+  await expect(ownHp(other)).toHaveValue("155");
+  await expect(weather(other)).toHaveValue("");
+  await expect(undo(other)).toBeDisabled();
+
+  await expect(weather(page)).toHaveValue("rain");
+  await expect(undo(page)).toBeEnabled();
+  await other.close();
 });
