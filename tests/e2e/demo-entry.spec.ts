@@ -821,6 +821,16 @@ test("開発用デモの場面を切り替え、対象と計算結果を混在�
     name: "相手の枠1：ウォッシュロトム",
     exact: true,
   });
+  const preparingOwnState = workspace.getByRole("group", {
+    name: "自分の枠1：ガブリアス",
+    exact: true,
+    includeHidden: true,
+  });
+  const preparingOpponentState = workspace.getByRole("group", {
+    name: "相手の枠1：ウォッシュロトム",
+    exact: true,
+    includeHidden: true,
+  });
   const targets = workspace.getByRole("region", {
     name: "計算対象",
     exact: true,
@@ -881,14 +891,18 @@ test("開発用デモの場面を切り替え、対象と計算結果を混在�
   await expect(
     workspace.getByText("対戦状況: 選出中", { exact: true }),
   ).toBeVisible();
-  await expect(ownState.getByLabel("最大HP", { exact: true })).toHaveValue("");
-  await expect(ownState.getByLabel("正確HP", { exact: true })).toHaveValue("");
-  await expect(opponentState.getByLabel("最大HP", { exact: true })).toHaveValue(
-    "",
-  );
-  await expect(opponentState.getByLabel("正確HP", { exact: true })).toHaveValue(
-    "",
-  );
+  await expect(
+    preparingOwnState.getByLabel("最大HP", { exact: true }),
+  ).toHaveValue("");
+  await expect(
+    preparingOwnState.getByLabel("正確HP", { exact: true }),
+  ).toHaveValue("");
+  await expect(
+    preparingOpponentState.getByLabel("最大HP", { exact: true }),
+  ).toHaveValue("");
+  await expect(
+    preparingOpponentState.getByLabel("正確HP", { exact: true }),
+  ).toHaveValue("");
   await expect(targets.locator('button[aria-pressed="true"]')).toHaveCount(0);
   await expect(actual).toBeHidden();
 
@@ -961,10 +975,12 @@ test("開発用デモの場面を切り替え、対象と計算結果を混在�
   await expect(
     workspace.getByText("対戦状況: 選出中", { exact: true }),
   ).toBeVisible();
-  await expect(ownState.getByLabel("正確HP", { exact: true })).toHaveValue("");
-  await expect(opponentState.getByLabel("正確HP", { exact: true })).toHaveValue(
-    "",
-  );
+  await expect(
+    preparingOwnState.getByLabel("正確HP", { exact: true }),
+  ).toHaveValue("");
+  await expect(
+    preparingOpponentState.getByLabel("正確HP", { exact: true }),
+  ).toHaveValue("");
   await expect(targets.locator('button[aria-pressed="true"]')).toHaveCount(0);
   await expect(actual).toBeHidden();
   expect(apiRequests).toEqual([]);
