@@ -10,11 +10,12 @@ import {
   parseBattleEditor,
 } from "../../../../packages/domain/src/battle-editor";
 import { uuidSchema } from "../../../../packages/domain/src/index";
-import { verifyCatalog } from "../../../../packages/master/src/browser.mjs";
 import { checkTeam } from "../../../../packages/master/src/catalog.mjs";
-import catalogFixture from "../../../../tests/fixtures/m04-catalog.json";
 import battleFixture from "./battles-v1.mjs";
-import { validateDemoBattleCatalog } from "./catalog";
+import {
+  createDemoCatalogEnvelope,
+  validateDemoBattleCatalog,
+} from "./catalog";
 
 export type DemoLocalBattle = {
   id: string;
@@ -27,7 +28,7 @@ export type DemoBattleStore = {
   load(id: string): Promise<DemoLocalBattle | null>;
   loadCatalog(
     version: string,
-  ): Promise<Awaited<ReturnType<typeof verifyCatalog>>>;
+  ): Promise<Awaited<ReturnType<typeof createDemoCatalogEnvelope>>>;
   save(
     id: string,
     expectedSequence: number | null,
@@ -41,6 +42,13 @@ export async function validateDemoBattles(
   catalogInput: unknown,
 ): Promise<Battle[]> {
   const catalog = await validateDemoBattleCatalog(catalogInput);
+  return validateBattleList(inputs, catalog);
+}
+
+async function validateBattleList(
+  inputs: unknown,
+  catalog: Awaited<ReturnType<typeof validateDemoBattleCatalog>>,
+): Promise<Battle[]> {
   const abilityIds = new Set(catalog.abilities.map(({ id }) => id));
   const itemIds = new Set(catalog.items.map(({ id }) => id));
   if (!Array.isArray(inputs) || inputs.length === 0)
@@ -105,10 +113,11 @@ export async function validateDemoBattles(
 }
 
 export async function createDemoBattleStore(): Promise<DemoBattleStore> {
-  const catalog = await verifyCatalog(catalogFixture).catch(() => {
-    throw new TypeError("Invalid demo battle data");
-  });
-  const battles = await validateDemoBattles(battleFixture, catalog);
+  const catalog = await createDemoCatalogEnvelope();
+  const battles = await validateBattleList(
+    battleFixture,
+    catalog.master as Awaited<ReturnType<typeof validateDemoBattleCatalog>>,
+  );
   const rows = new Map<string, DemoLocalBattle>(
     battles.map((battle) => [
       battle.id,

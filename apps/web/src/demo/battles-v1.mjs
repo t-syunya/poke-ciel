@@ -58,8 +58,11 @@ function battle({
   opponentHp,
   switchTargets = false,
 }) {
-  const own = member(ownId, "alpha", individual.build);
-  const opponent = member(opponentId, "beta", null);
+  const own = member(ownId, "garchomp", {
+    ...individual.build,
+    speciesId: "garchomp",
+  });
+  const opponent = member(opponentId, "rotomwash", null);
   if (status === "active") {
     own.selection = { status: "selected", order: 1 };
     opponent.selection = { status: "selected", order: 1 };
@@ -81,10 +84,10 @@ function battle({
   if (switchTargets) {
     const ownSecondId = "00000000-0000-4000-8000-000000000105";
     const opponentSecondId = "00000000-0000-4000-8000-000000000106";
-    const ownSecond = member(ownSecondId, "beta", {
+    const ownSecond = member(ownSecondId, "rotomwash", {
       ...individual.build,
       id: "00000000-0000-4000-8000-000000000007",
-      speciesId: "beta",
+      speciesId: "rotomwash",
       itemId: null,
       moves: ["bodyslam"],
       statPoints: {
@@ -97,7 +100,7 @@ function battle({
       },
     });
     ownSecond.revealed.moves = ["bodyslam"];
-    const opponentSecond = member(opponentSecondId, "alpha", null);
+    const opponentSecond = member(opponentSecondId, "garchomp", null);
     opponentSecond.revealed.moves = ["bodyslam"];
     opponentSecond.revealed.itemId = "choiceband";
     ownMembers.push(ownSecond);
