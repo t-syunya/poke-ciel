@@ -3,10 +3,12 @@ import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 
 const label = "開発用デモ・合成データ";
+const battleId = "00000000-0000-4000-8000-000000000101";
 const cases = [
   ["成功", null, "デモの準備ができました。"],
   ["読み込み失敗", "start", "デモを開始できませんでした。"],
   ["初期化失敗", "data", "デモを開始できませんでした。"],
+  ["対戦データ初期化失敗", "battles", "デモを開始できませんでした。"],
 ] as const;
 
 for (const [name, fail, status] of cases) {
@@ -24,10 +26,18 @@ for (const [name, fail, status] of cases) {
           body: 'export const createDemoData = () => Promise.reject(new Error("invalid demo data"));',
         }),
       );
+    if (fail === "battles")
+      await page.route("**/src/demo/battles.ts*", (route) =>
+        route.fulfill({
+          contentType: "text/javascript",
+          body: 'export const createDemoBattleStore = () => Promise.reject(new Error("invalid demo battles"));',
+        }),
+      );
     await page.goto(new URL("demo.html", process.env.PC_DEV_URL).href);
     await expect(page.getByRole("heading", { name: label })).toBeVisible();
     await expect(page.getByRole("status")).toHaveText(status);
     if (fail !== "start") expect(requests).toContain("/src/demo/start.ts");
+    if (fail === "battles") expect(requests).toContain("/src/demo/battles.ts");
     expect(
       requests.filter((path) =>
         /^\/(api\/|src\/(main|shellGate)\.|sw\.js)/.test(path),
@@ -55,7 +65,8 @@ test("通常起動と本番の配信物にデモを含めない", async ({ page 
       expect(
         content.includes(label) ||
           content.includes("demo.html") ||
-          content.includes("src/demo/"),
+          content.includes("src/demo/") ||
+          content.includes(battleId),
         file,
       ).toBe(false);
     }
