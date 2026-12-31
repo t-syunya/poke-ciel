@@ -1,0 +1,30 @@
+.component-catalog {
+  display: grid;
+  gap: 1rem;
+}
+.component-catalog > h2,
+.component-catalog-entry h3,
+.component-catalog-state h4 {
+  margin: 0;
+}
+.component-catalog-entry {
+  display: grid;
+  gap: 0.75rem;
+  border-top: 1px solid var(--ui-line);
+  padding-top: 1rem;
+}
+.component-catalog-states {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: 0.75rem;
+}
+.component-catalog-state {
+  display: grid;
+  align-content: start;
+  gap: 0.5rem;
+  min-width: 0;
+}
+.component-catalog-preview {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
