@@ -633,6 +633,7 @@ function battleInferenceResult(
 export function BattleEditorView({
   editor,
   change,
+  persistLayout = true,
   species,
   facts,
   master,
@@ -643,6 +644,7 @@ export function BattleEditorView({
 }: {
   editor: BattleEditor;
   change: (editor: BattleEditor) => void;
+  persistLayout?: boolean;
   dispatch?: (action: (editor: BattleEditor) => BattleEditor) => void;
   species: NamedEntry[];
   facts?: { moves: NamedEntry[]; abilities: NamedEntry[]; items: NamedEntry[] };
@@ -1084,7 +1086,7 @@ export function BattleEditorView({
             対戦開始
           </button>
           <BattleRegionNavigation battle={battle} workspaceId={workspaceId} />
-          <BattleColumns>
+          <BattleColumns persistLayout={persistLayout}>
             {ownSection}
             <section
               id={`${workspaceId}-center`}
@@ -1317,6 +1319,11 @@ const battlePreparationCopy: Record<
   },
 };
 
+type LocalBattleStore = Pick<BattleLocal, "list" | "load" | "save" | "close"> &
+  Partial<Pick<BattleLocal, "adopt" | "recover">> & {
+    loadCatalog: (version: string) => ReturnType<SyncSession["loadCatalog"]>;
+  };
+
 /** IndexedDB completion is explicitly separate from cloud synchronization. */
 export function BattleWorkspace({
   session,
@@ -1324,14 +1331,21 @@ export function BattleWorkspace({
   onEditing,
   onBattleState,
   visible = true,
+  localBattle,
 }: {
   session: SyncSession;
   owner: string;
   onEditing: (value: boolean) => void;
   onBattleState: (id: string, active: boolean) => void;
   visible?: boolean;
+  localBattle?: LocalBattleStore;
 }) {
-  const [db, setDb] = useState<BattleLocal | null>(null);
+  const [openedDb, setOpenedDb] = useState<BattleLocal | null>(null);
+  const db = localBattle ?? openedDb;
+  const loadCatalog = (version: string) =>
+    localBattle
+      ? localBattle.loadCatalog(version)
+      : session.loadCatalog(version);
   const [saved, setSaved] = useState<LocalBattle | null>(null);
   const [partyId, setPartyId] = useState("");
   const [parties, setParties] = useState<Party[]>([]);
@@ -1382,12 +1396,13 @@ export function BattleWorkspace({
   const [inferenceAttempt, setInferenceAttempt] = useState(0);
   const inferenceGeneration = useRef(0);
   useEffect(() => {
+    if (localBattle) return;
     let active = true;
     let opened: BattleLocal | null = null;
     void openBattleLocal(owner)
       .then((value) => {
         opened = value;
-        if (active) setDb(value);
+        if (active) setOpenedDb(value);
         else value.close();
       })
       .catch(() => {
@@ -1402,7 +1417,7 @@ export function BattleWorkspace({
       generation.current++;
       opened?.close();
     };
-  }, [owner]);
+  }, [owner, localBattle]);
   useEffect(() => {
     const battle = saved?.editor.battle;
     if (!battle || !saved) return;
@@ -1417,7 +1432,7 @@ export function BattleWorkspace({
     return () => onEditing(false);
   }, [busy, candidate, onEditing]);
   useEffect(() => {
-    if (!saved || !db) return;
+    if (localBattle || !saved || !db) return;
     let active = true;
     let running = false;
     const sync = async () => {
@@ -1453,9 +1468,10 @@ export function BattleWorkspace({
       active = false;
       clearInterval(timer);
     };
-  }, [saved, session, db]);
+  }, [saved, session, db, localBattle]);
   const activeInferenceBattle =
     visible &&
+    !localBattle &&
     saved &&
     !saved.recoveredAs &&
     displayedEditor.current?.battle.status === "active"
@@ -1610,7 +1626,9 @@ export function BattleWorkspace({
     : { status: "idle", result: null };
   async function perform(
     action: (active: () => boolean) => Promise<void>,
-    failureMessage = "操作・保存に失敗しました。未保存の入力は画面に保持しています。ID・合法性・接続・別タブとの競合を確認してください。",
+    failureMessage = localBattle
+      ? "操作・保存に失敗しました。未保存の入力は画面に保持しています。保存対戦ID・合法性・デモ記録の競合を確認してください。"
+      : "操作・保存に失敗しました。未保存の入力は画面に保持しています。ID・合法性・接続・別タブとの競合を確認してください。",
   ) {
     if (locked.current || !db) return;
     locked.current = true;
@@ -1641,9 +1659,12 @@ export function BattleWorkspace({
     if (!adoption && pendingEdits.current === 0) setCandidate(editor);
     let row: LocalBattle;
     try {
-      row = adoption
-        ? await db.adopt(editor.battle.id, expected as number, editor)
-        : await db.save(editor.battle.id, expected, editor);
+      if (adoption) {
+        if (!db.adopt) throw new Error("Local adoption unavailable");
+        row = await db.adopt(editor.battle.id, expected as number, editor);
+      } else {
+        row = await db.save(editor.battle.id, expected, editor);
+      }
     } catch (error) {
       if (
         !adoption &&
@@ -1666,7 +1687,11 @@ export function BattleWorkspace({
     if (pendingEdits.current === 0) setCandidate(null);
     setLocalConflict(false);
     setLocalReview(null);
-    setMessage("端末に保存しました。");
+    setMessage(
+      localBattle
+        ? "メモリ内のデモ記録に保存しました。デモ終了時に破棄されます。"
+        : "端末に保存しました。",
+    );
   }
   function dispatchEdit(action: (editor: BattleEditor) => BattleEditor) {
     const token = generation.current;
@@ -1709,9 +1734,11 @@ export function BattleWorkspace({
     saved && review
       ? battleConflictActions(saved.editor, review.comparison)
       : null;
-  const openFailureMessage = partyId
-    ? "対戦を準備できませんでした。構築ID・構築内容・接続状態を確認してください。未保存の入力は保持しています。"
-    : "保存した対戦を復元できませんでした。保存対戦ID・接続状態を確認してください。保存済みのデータと未保存の入力は保持しています。";
+  const openFailureMessage = localBattle
+    ? "保存した対戦をデモ記録から復元できませんでした。保存対戦IDを確認してください。保存済みのデータと未保存の入力は保持しています。"
+    : partyId
+      ? "対戦を準備できませんでした。構築ID・構築内容・接続状態を確認してください。未保存の入力は保持しています。"
+      : "保存した対戦を復元できませんでした。保存対戦ID・接続状態を確認してください。保存済みのデータと未保存の入力は保持しています。";
   const manualDisabled =
     (!savingEdits && (busy || candidate !== null)) || !!saved?.recoveredAs;
   const cloudConflictReview = battleConflictComparisonIsCurrentForSaved(
@@ -1726,21 +1753,34 @@ export function BattleWorkspace({
     !(saved && !master)
       ? battlePreparationStep(candidate ?? saved?.editor)
       : null;
+  const preparationCopy = preparationStep
+    ? localBattle && preparationStep === "build-unselected"
+      ? {
+          heading: "対戦未選択",
+          description: "開くデモの保存対戦がまだ選ばれていません。",
+          next: "保存対戦を選び、「開く」を押します。",
+        }
+      : battlePreparationCopy[preparationStep]
+    : null;
   return (
     <section aria-label="対戦ワークスペース">
       <h2>対戦ワークスペース</h2>
-      <p>手動編集を端末へ保存し、認証後にクラウドへ非同期送信します。</p>
+      <p>
+        {localBattle
+          ? "手動編集をメモリ内のデモ記録へ保存します。デモ終了時に破棄されます。"
+          : "手動編集を端末へ保存し、認証後にクラウドへ非同期送信します。"}
+      </p>
       <p>手動状態の文字・数値入力は、入力欄を離れると保存します。</p>
-      {preparationStep && (
+      {preparationStep && preparationCopy && (
         <section
           className="ui-card battle-preparation-guide"
           data-step={preparationStep}
           aria-label="対戦準備の状態"
           aria-live="polite"
         >
-          <h3>{battlePreparationCopy[preparationStep].heading}</h3>
-          <p>{battlePreparationCopy[preparationStep].description}</p>
-          <p>次の操作: {battlePreparationCopy[preparationStep].next}</p>
+          <h3>{preparationCopy.heading}</h3>
+          <p>{preparationCopy.description}</p>
+          <p>次の操作: {preparationCopy.next}</p>
         </section>
       )}
       <output aria-live="polite">{cloudMessage}</output>
@@ -1751,7 +1791,7 @@ export function BattleWorkspace({
           。競合解消が途中で失敗した場合は再比較し、同じ復旧先への保存を再試行してください。
         </output>
       )}
-      {saved && (
+      {saved && !localBattle && (
         <fieldset disabled={!db || busy || candidate !== null}>
           <legend>対戦の編集競合</legend>
           <button
@@ -1889,6 +1929,8 @@ export function BattleWorkspace({
                         id,
                         async () => {
                           if (!active()) throw new Error("Session changed");
+                          if (!db.recover)
+                            throw new Error("Local recovery unavailable");
                           const source = await db.recover(
                             latest.id,
                             latest.sequence,
@@ -1933,15 +1975,19 @@ export function BattleWorkspace({
                 ),
               );
               setListedLocalBattles(true);
-              setMessage("このアカウントの端末保存対戦を読み込みました。");
+              setMessage(
+                localBattle
+                  ? "デモの保存対戦を読み込みました。"
+                  : "このアカウントの端末保存対戦を読み込みました。",
+              );
             })
           }
         >
-          端末の保存対戦を表示
+          {localBattle ? "デモの保存対戦を表示" : "端末の保存対戦を表示"}
         </button>
         {listedLocalBattles && (
           <label>
-            端末の保存対戦
+            {localBattle ? "デモの保存対戦" : "端末の保存対戦"}
             <select
               value={battleId}
               onChange={(e) => {
@@ -1963,101 +2009,115 @@ export function BattleWorkspace({
           </label>
         )}
         {listedLocalBattles && !localBattles.length && (
-          <p>このアカウントの端末保存対戦はありません。</p>
+          <p>
+            {localBattle
+              ? "デモの保存対戦はありません。"
+              : "このアカウントの端末保存対戦はありません。"}
+          </p>
         )}
-        <button
-          type="button"
-          onClick={() =>
-            void perform(async (active) => {
-              const page = await session.listCollection("party");
-              const rows = page.items.map((row) =>
-                partySchema.parse(row.payload),
-              );
-              if (!active()) return;
-              setParties(rows);
-              setPartyCursor(page.nextCursor);
-              setListedParties(true);
-              setMessage(
-                "構築一覧を読み込みました。開始時に合法性と最新版を確認します。",
-              );
-            })
-          }
-        >
-          構築一覧を更新
-        </button>
-        {listedParties && (
-          <label>
-            保存済み構築
-            <select
-              value={partyId}
-              onChange={(e) => setPartyId(e.target.value)}
-            >
-              <option value="">構築を選択</option>
-              {partyId && !parties.some((party) => party.id === partyId) && (
-                <option value={partyId}>一覧外の構築</option>
-              )}
-              {parties.map((party, index) => (
-                <option key={party.id} value={party.id}>
-                  {index + 1}. {party.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-        {partyCursor && (
-          <button
-            type="button"
-            onClick={() =>
-              void perform(async (active) => {
-                const page = await session.listCollection(
-                  "party",
-                  partyCursor,
-                  undefined,
-                  () => {
-                    if (active()) {
-                      if (parties.some((party) => party.id === partyId))
-                        setPartyId("");
-                      setParties([]);
-                      setPartyCursor(null);
-                    }
-                  },
-                );
-                const rows = page.items.map((row) =>
-                  partySchema.parse(row.payload),
-                );
-                if (!active()) return;
-                if (page.restarted) {
-                  setParties(rows);
-                } else {
-                  const merged = new Map(
-                    parties.map((party) => [party.id, party]),
+        {!localBattle && (
+          <>
+            <button
+              type="button"
+              onClick={() =>
+                void perform(async (active) => {
+                  const page = await session.listCollection("party");
+                  const rows = page.items.map((row) =>
+                    partySchema.parse(row.payload),
                   );
-                  for (const party of rows) merged.set(party.id, party);
-                  setParties([...merged.values()]);
+                  if (!active()) return;
+                  setParties(rows);
+                  setPartyCursor(page.nextCursor);
+                  setListedParties(true);
+                  setMessage(
+                    "構築一覧を読み込みました。開始時に合法性と最新版を確認します。",
+                  );
+                })
+              }
+            >
+              構築一覧を更新
+            </button>
+            {listedParties && (
+              <label>
+                保存済み構築
+                <select
+                  value={partyId}
+                  onChange={(e) => setPartyId(e.target.value)}
+                >
+                  <option value="">構築を選択</option>
+                  {partyId &&
+                    !parties.some((party) => party.id === partyId) && (
+                      <option value={partyId}>一覧外の構築</option>
+                    )}
+                  {parties.map((party, index) => (
+                    <option key={party.id} value={party.id}>
+                      {index + 1}. {party.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {partyCursor && (
+              <button
+                type="button"
+                onClick={() =>
+                  void perform(async (active) => {
+                    const page = await session.listCollection(
+                      "party",
+                      partyCursor,
+                      undefined,
+                      () => {
+                        if (active()) {
+                          if (parties.some((party) => party.id === partyId))
+                            setPartyId("");
+                          setParties([]);
+                          setPartyCursor(null);
+                        }
+                      },
+                    );
+                    const rows = page.items.map((row) =>
+                      partySchema.parse(row.payload),
+                    );
+                    if (!active()) return;
+                    if (page.restarted) {
+                      setParties(rows);
+                    } else {
+                      const merged = new Map(
+                        parties.map((party) => [party.id, party]),
+                      );
+                      for (const party of rows) merged.set(party.id, party);
+                      setParties([...merged.values()]);
+                    }
+                    setPartyCursor(page.nextCursor);
+                  })
                 }
-                setPartyCursor(page.nextCursor);
-              })
-            }
-          >
-            次の構築を表示
-          </button>
+              >
+                次の構築を表示
+              </button>
+            )}
+          </>
         )}
         <details>
-          <summary>IDを確認・入力する</summary>
-          {parties
-            .filter((party) => party.id === partyId)
-            .map((party) => (
-              <p key={party.id}>
-                ルールID: {party.rulesetId} / データ版: {party.dataVersion}
-              </p>
-            ))}
-          <label>
-            構築ID（空欄なら保存対戦を復元）
-            <input
-              value={partyId}
-              onChange={(e) => setPartyId(e.target.value)}
-            />
-          </label>
+          <summary>
+            {localBattle ? "保存対戦IDを確認・入力する" : "IDを確認・入力する"}
+          </summary>
+          {!localBattle &&
+            parties
+              .filter((party) => party.id === partyId)
+              .map((party) => (
+                <p key={party.id}>
+                  ルールID: {party.rulesetId} / データ版: {party.dataVersion}
+                </p>
+              ))}
+          {!localBattle && (
+            <label>
+              構築ID（空欄なら保存対戦を復元）
+              <input
+                value={partyId}
+                onChange={(e) => setPartyId(e.target.value)}
+              />
+            </label>
+          )}
           <label>
             保存対戦ID
             <input
@@ -2070,12 +2130,16 @@ export function BattleWorkspace({
           type="button"
           onClick={() =>
             void perform(async (active) => {
-              if (!partyId && !battleId) {
+              if (!battleId && (localBattle || !partyId)) {
                 if (active())
-                  setMessage("構築IDまたは保存対戦IDを入力してください。");
+                  setMessage(
+                    localBattle
+                      ? "保存対戦IDを入力してください。"
+                      : "構築IDまたは保存対戦IDを入力してください。",
+                  );
                 return;
               }
-              if (partyId) {
+              if (partyId && !localBattle) {
                 let prepared: Awaited<ReturnType<typeof prepareSessionBattle>>;
                 try {
                   prepared = await prepareSessionBattle(session, partyId, {
@@ -2110,6 +2174,11 @@ export function BattleWorkspace({
                 }
               } else {
                 let row = await db?.load(battleId);
+                if (!active()) return;
+                if (!row && localBattle) {
+                  setMessage("このデモ記録に登録されていない保存対戦IDです。");
+                  return;
+                }
                 if (!row) {
                   let cloud: Awaited<
                     ReturnType<typeof session.restoreCloudBattle>
@@ -2140,11 +2209,13 @@ export function BattleWorkspace({
                   setMaster(undefined);
                 }
                 setMessage(
-                  "保存内容を復元しました。端末に記録がない対戦はクラウドから取得します。",
+                  localBattle
+                    ? "保存内容をメモリ内のデモ記録から復元しました。デモ終了時に破棄されます。"
+                    : "保存内容を復元しました。端末に記録がない対戦はクラウドから取得します。",
                 );
                 if (!catalogCurrent) {
                   try {
-                    const catalog = await session.loadCatalog(
+                    const catalog = await loadCatalog(
                       row.editor.battle.versions.dataVersion,
                     );
                     if (
@@ -2161,7 +2232,9 @@ export function BattleWorkspace({
                   } catch {
                     if (active())
                       setMessage(
-                        "端末の保存内容を復元しました。記録された版のカタログを取得・検証できません。入力は保持しています。接続・ログインを確認し、「記録版のカタログ取得を再試行」を押してください。最新版への置換は行いません。日本語検索・判明情報入力・計算は利用できません。",
+                        localBattle
+                          ? "デモの保存内容を復元しました。記録された版のカタログを取得・検証できません。入力は保持しています。「記録版のカタログ取得を再試行」を押してください。最新版への置換は行いません。日本語検索・判明情報入力・計算は利用できません。"
+                          : "端末の保存内容を復元しました。記録された版のカタログを取得・検証できません。入力は保持しています。接続・ログインを確認し、「記録版のカタログ取得を再試行」を押してください。最新版への置換は行いません。日本語検索・判明情報入力・計算は利用できません。",
                       );
                   }
                 }
@@ -2177,7 +2250,7 @@ export function BattleWorkspace({
             onClick={() =>
               void perform(async (active) => {
                 const version = saved.editor.battle.versions.dataVersion;
-                const catalog = await session.loadCatalog(version);
+                const catalog = await loadCatalog(version);
                 if (catalog.dataVersion !== version)
                   throw new Error("Version mismatch");
                 if (!active()) return;
@@ -2200,9 +2273,13 @@ export function BattleWorkspace({
         <span key={message.version}>{message.text}</span>
       </output>
       {candidate && localConflict && !busy && (
-        <section aria-label="別タブとの保存競合">
+        <section
+          aria-label={localBattle ? "デモ記録の保存競合" : "別タブとの保存競合"}
+        >
           <p>
-            別タブの保存と競合しました。未保存入力を保持しています。最新版を比較して再適用するか、入力を明示的に破棄してください。
+            {localBattle
+              ? "デモ記録の保存と競合しました。未保存入力を保持しています。最新版を比較して再適用するか、入力を明示的に破棄してください。"
+              : "別タブの保存と競合しました。未保存入力を保持しています。最新版を比較して再適用するか、入力を明示的に破棄してください。"}
           </p>
           <button
             type="button"
@@ -2214,7 +2291,7 @@ export function BattleWorkspace({
               })
             }
           >
-            最新の端末記録と比較
+            {localBattle ? "最新のデモ記録と比較" : "最新の端末記録と比較"}
           </button>
           {localReview && (
             <>
@@ -2223,7 +2300,7 @@ export function BattleWorkspace({
                 <summary>記録の詳細</summary>
                 <pre>{JSON.stringify(candidate, null, 2)}</pre>
               </details>
-              <h4>最新の端末記録</h4>
+              <h4>{localBattle ? "最新のデモ記録" : "最新の端末記録"}</h4>
               <details>
                 <summary>記録の詳細</summary>
                 <pre>{JSON.stringify(localReview.editor, null, 2)}</pre>
@@ -2271,7 +2348,9 @@ export function BattleWorkspace({
                     setLocalReview(null);
                     setReview(null);
                     setMessage(
-                      "未保存入力を破棄し、最新の端末記録を開きました。",
+                      localBattle
+                        ? "未保存入力を破棄し、最新のデモ記録を開きました。"
+                        : "未保存入力を破棄し、最新の端末記録を開きました。",
                     );
                   })
                 }
@@ -2287,7 +2366,7 @@ export function BattleWorkspace({
           type="button"
           onClick={() => void perform((active) => save(candidate, active))}
         >
-          端末保存を再試行
+          {localBattle ? "デモ記録の保存を再試行" : "端末保存を再試行"}
         </button>
       )}
       {(candidate ?? saved?.editor) && (
@@ -2297,6 +2376,7 @@ export function BattleWorkspace({
             key={`${(candidate ?? saved?.editor)?.battle.id}:${viewVersion}`}
             reopenVersion={reopenVersion}
             editor={(candidate ?? saved?.editor) as BattleEditor}
+            persistLayout={!localBattle}
             species={species}
             {...(master ? { master } : {})}
             {...(facts ? { facts } : {})}
