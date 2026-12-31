@@ -534,14 +534,20 @@ test("開発用デモの仮想条件と計算Workerの未対応・失敗・遅�
     name: "相手の枠1：試験乙",
     exact: true,
   });
-  const actualWeather = center.getByLabel("天候", { exact: true });
+  const actualWeather = center.getByRole("combobox", {
+    name: "天候",
+    exact: true,
+  });
   const actualOwnReflect = center
     .getByRole("group", { name: "自分の壁", exact: true })
-    .getByLabel("リフレクター", { exact: true });
+    .getByRole("combobox", { name: "リフレクター", exact: true });
   const actualReflect = center
     .getByRole("group", { name: "相手の壁", exact: true })
-    .getByLabel("リフレクター", { exact: true });
-  const actualTerrain = center.getByLabel("フィールド", { exact: true });
+    .getByRole("combobox", { name: "リフレクター", exact: true });
+  const actualTerrain = center.getByRole("combobox", {
+    name: "フィールド",
+    exact: true,
+  });
   const item = center.getByLabel("仮定の持ち物", { exact: true });
   const defensePoints = center.getByLabel("防御配分", { exact: true });
   const commonWarning = center.getByText(
@@ -609,13 +615,16 @@ test("開発用デモの仮想条件と計算Workerの未対応・失敗・遅�
   const virtualOpponentExactHp = virtualOpponent.getByLabel("正確HP", {
     exact: true,
   });
-  const virtualWeather = virtual.getByLabel("天候", { exact: true });
+  const virtualWeather = virtual.getByRole("combobox", {
+    name: "天候",
+    exact: true,
+  });
   const virtualOwnReflect = virtual
     .getByRole("group", { name: "自分の壁", exact: true })
-    .getByLabel("リフレクター", { exact: true });
+    .getByRole("combobox", { name: "リフレクター", exact: true });
   const virtualOpponentReflect = virtual
     .getByRole("group", { name: "相手の壁", exact: true })
-    .getByLabel("リフレクター", { exact: true });
+    .getByRole("combobox", { name: "リフレクター", exact: true });
   await virtualExactHp.fill("75");
   await expect(virtualExactHp).toHaveValue("75");
   await expect
