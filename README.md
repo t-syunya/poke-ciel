@@ -29,16 +29,18 @@
 
 ### 開発用部品一覧
 
-`pnpm dev` の起動先で `/components.html` を直接開く。開発用の合成データを使って、本体の共通部品を表示する。
-部品名と状態の一覧に、本体と同じスタイルの `button` の通常・無効を表示する。
+`pnpm install` の後、`pnpm dev` を実行し、表示されたローカルURLの `/components.html` を開く。開発用の合成データを使って、本体の共通部品を表示する。
+部品名と状態の一覧に、本体と同じスタイルの `button` の通常・無効と、`WorkspaceNavigation` の画面切り替えを表示する。
 個体カード `PokemonFrame` は、満タン・残り1・瀕死・HP不明・長い名前・画像欠損の6状態を表示する。
 `PartySelection` は空・選出途中・3体選出、`BattlefieldPreview` は交代後の対面を表示する。
 `BattleDamageDisplay` は通常範囲・計算中・未対応・失敗・未検証警告の5状態を合成入力で表示する。
 `BattleStateFields` は実際の状態・仮想条件・未観測の天候・壁・HPを本体の入力部品で比較する。
+`BattleWorkspace` は読み取り専用とメモリ内保存の2状態を、計算対象を選択・保存対戦を再読込しても計算Workerを起動しない合成入力で表示する。
 `OpponentInference` は判明情報・未観測・推定中・候補あり・候補なしを合成入力で表示する。
-例は `apps/web/src/components/examples/` の独立ファイルに追加し、`examples/index.ts` に登録する。
+例を追加するときは、`apps/web/src/components/examples/` の独立ファイルに `ComponentExample` を定義し、`examples/index.ts` の `componentExamples` に登録する。登録順と状態名の期待値を `ComponentCatalog.test.tsx` と `tests/e2e/component-catalog.spec.ts` に合わせて更新し、合成入力と本体の固定画像URLだけを使う。
 通常画面からこのページへの導線は置かない。本番ビルドとPWAには含めない。
 読み込みに失敗した場合は「部品一覧を開始できませんでした。」と表示し、通常画面には切り替えない。
+全例の1440px・390px表示、キーボード操作、長文の折り返し、横溢れは `make check-browser` の Chromium 試験で確認する。
 
 calcとShowdown Champions Modの比較結果・対応範囲・再現手順は[P00-04](docs/P00-04.md)を参照。
 

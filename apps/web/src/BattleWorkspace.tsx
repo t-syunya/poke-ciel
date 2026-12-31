@@ -649,6 +649,7 @@ export function BattleEditorView({
   editor,
   change,
   persistLayout = true,
+  enableCalculation = true,
   species,
   facts,
   master,
@@ -661,6 +662,7 @@ export function BattleEditorView({
   editor: BattleEditor;
   change: (editor: BattleEditor) => void;
   persistLayout?: boolean;
+  enableCalculation?: boolean;
   dispatch?: (action: (editor: BattleEditor) => BattleEditor) => void;
   species: NamedEntry[];
   facts?: { moves: NamedEntry[]; abilities: NamedEntry[]; items: NamedEntry[] };
@@ -1155,6 +1157,7 @@ export function BattleEditorView({
                   editor={editor}
                   master={master}
                   targets={targets}
+                  enableCalculation={enableCalculation}
                   change={(next, side) =>
                     setCalculationTargets({
                       values: next,
@@ -1381,6 +1384,7 @@ export function BattleWorkspace({
   localBattle,
   initialBattle,
   selectionPolicy,
+  enableCalculation = true,
 }: {
   session: SyncSession;
   owner: string;
@@ -1390,6 +1394,7 @@ export function BattleWorkspace({
   localBattle?: LocalBattleStore;
   initialBattle?: BattleWorkspaceInitialState;
   selectionPolicy?: BattleSelectionPolicy;
+  enableCalculation?: boolean;
 }) {
   const [openedDb, setOpenedDb] = useState<BattleLocal | null>(null);
   const db = localBattle ?? openedDb;
@@ -2454,6 +2459,7 @@ export function BattleWorkspace({
           <BattleEditorView
             key={`${(candidate ?? saved?.editor)?.battle.id}:${viewVersion}`}
             reopenVersion={reopenVersion}
+            enableCalculation={enableCalculation}
             editor={(candidate ?? saved?.editor) as BattleEditor}
             persistLayout={!localBattle && !initialBattle}
             species={species}

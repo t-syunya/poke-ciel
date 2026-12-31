@@ -54,6 +54,7 @@ function BattleWorkspaceExample({ memory }: { memory: boolean }) {
       {...(preview.store && { localBattle: preview.store })}
       initialBattle={preview.initialBattle}
       selectionPolicy={demoBattleSelectionPolicy}
+      enableCalculation={false}
     />
   );
 }
