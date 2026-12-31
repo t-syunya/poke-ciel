@@ -3,22 +3,31 @@ import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 
 const label = "開発用デモ・合成データ";
+const cases = [
+  ["成功", null, "デモの準備ができました。"],
+  ["読み込み失敗", "start", "デモを開始できませんでした。"],
+  ["初期化失敗", "data", "デモを開始できませんでした。"],
+] as const;
 
-for (const fail of [false, true]) {
-  test(`開発用デモは通常起動から独立する（${fail ? "読み込み失敗" : "成功"}）`, async ({
-    page,
-  }) => {
+for (const [name, fail, status] of cases) {
+  test(`開発用デモは通常起動から独立する（${name}）`, async ({ page }) => {
     const requests: string[] = [];
     page.on("request", (request) =>
       requests.push(new URL(request.url()).pathname),
     );
-    if (fail)
+    if (fail === "start")
       await page.route("**/src/demo/start.ts*", (route) => route.abort());
+    if (fail === "data")
+      await page.route("**/src/demo/data.ts*", (route) =>
+        route.fulfill({
+          contentType: "text/javascript",
+          body: 'export const createDemoData = () => Promise.reject(new Error("invalid demo data"));',
+        }),
+      );
     await page.goto(new URL("demo.html", process.env.PC_DEV_URL).href);
     await expect(page.getByRole("heading", { name: label })).toBeVisible();
-    await expect(page.getByRole("status")).toHaveText(
-      fail ? "デモを開始できませんでした。" : "デモの準備ができました。",
-    );
+    await expect(page.getByRole("status")).toHaveText(status);
+    if (fail !== "start") expect(requests).toContain("/src/demo/start.ts");
     expect(
       requests.filter((path) =>
         /^\/(api\/|src\/(main|shellGate)\.|sw\.js)/.test(path),
