@@ -96,8 +96,8 @@ for (const [name, fail] of cases) {
           .evaluateAll((images) =>
             images.map((image) => image.getAttribute("src")),
           );
-      expect(await sources("自分の6枠")).toEqual([garchompIcon]);
-      expect(await sources("相手の6枠")).toEqual([rotomWashIcon]);
+      expect(await sources("自分の6枠")).toEqual([garchompIcon, rotomWashIcon]);
+      expect(await sources("相手の6枠")).toEqual([rotomWashIcon, garchompIcon]);
       expect(await sources("実際の場")).toEqual([
         garchompArtwork,
         rotomWashArtwork,
@@ -136,11 +136,11 @@ test("開発用デモは画像通信失敗時も名前と代替表示を残す",
   await workspace
     .getByRole("region", { name: "相手の6枠", exact: true })
     .locator(".pokemon-frame")
-    .first()
+    .nth(1)
     .scrollIntoViewIfNeeded();
   await expect(
     workspace.getByText("画像を表示できません", { exact: true }),
-  ).toHaveCount(4);
+  ).toHaveCount(6);
   await expect(workspace.locator("img")).toHaveCount(0);
 });
 
@@ -239,4 +239,101 @@ test("開発用デモの合成観測を既定の推定Workerへ渡す", async ({
   expect(report.candidates).toBeGreaterThan(0);
   expect(report.retainedEvidence).toBe(true);
   expect(apiRequests).toEqual([]);
+});
+
+test("開発用デモの双方の技と対象を既定の計算Workerで再計算する", async ({
+  page,
+}) => {
+  const workers: string[] = [];
+  page.on("worker", (worker) => workers.push(worker.url()));
+  await page.goto(new URL("demo.html", process.env.PC_DEV_URL).href);
+  const workspace = page.getByRole("region", {
+    name: "対戦ワークスペース",
+    exact: true,
+  });
+  const targets = workspace.getByRole("region", {
+    name: "計算対象",
+    exact: true,
+  });
+  const actual = targets.getByRole("region", {
+    name: "実際の状態で計算",
+    exact: true,
+  });
+  const rows = actual.locator("tbody tr");
+  const names = rows.locator("td:nth-child(2)");
+  const damages = rows.locator("td:last-child");
+  const ranges = (count: number) =>
+    Array.from({ length: count }, () => /\d+–\d+/);
+  const calculationWorkers = () =>
+    workers.filter((url) => url.includes("worker-entry")).length;
+
+  await expect(rows).toHaveCount(8);
+  await expect(damages).toHaveText(ranges(8));
+  await expect.poll(calculationWorkers).toBe(1);
+  await expect(names).toHaveText([
+    "試験技一",
+    "試験技一",
+    "試験技二",
+    "試験技二",
+    "試験技一",
+    "試験技一",
+    "試験技二",
+    "試験技二",
+  ]);
+  expect(await damages.nth(0).textContent()).not.toBe(
+    await damages.nth(2).textContent(),
+  );
+  expect(await damages.nth(4).textContent()).not.toBe(
+    await damages.nth(6).textContent(),
+  );
+  const initialOwn = await damages.nth(2).textContent();
+  const initialOpponent = await damages.nth(6).textContent();
+
+  await targets
+    .getByRole("button", { name: "2: ウォッシュロトム", exact: true })
+    .click();
+  await expect(rows).toHaveCount(6);
+  await expect(names).toHaveText([
+    "試験技二",
+    "試験技二",
+    "試験技一",
+    "試験技一",
+    "試験技二",
+    "試験技二",
+  ]);
+  await expect(damages).toHaveText(ranges(6));
+  await expect.poll(calculationWorkers).toBe(2);
+  await expect(damages.nth(0)).not.toHaveText(initialOwn ?? "");
+  await expect(damages.nth(4)).not.toHaveText(initialOpponent ?? "");
+
+  const switchedOpponent = await damages.nth(4).textContent();
+  await targets
+    .getByRole("button", { name: "2: ガブリアス", exact: true })
+    .click();
+  await expect(rows).toHaveCount(4);
+  await expect(names).toHaveText([
+    "試験技二",
+    "試験技二",
+    "試験技二",
+    "試験技二",
+  ]);
+  await expect(damages).toHaveText(ranges(4));
+  await expect.poll(calculationWorkers).toBe(3);
+  await expect(damages.nth(2)).not.toHaveText(switchedOpponent ?? "");
+
+  await targets.getByLabel("相手の全習得技を展開（未対応技も表示）").check();
+  await expect(rows).toHaveCount(6);
+  await expect(names).toHaveText([
+    "試験技二",
+    "試験技二",
+    "試験技二",
+    "試験技二",
+    "試験技一",
+    "試験技一",
+  ]);
+  await expect(damages).toHaveText(ranges(6));
+  await expect.poll(calculationWorkers).toBe(4);
+  expect(await damages.nth(2).textContent()).not.toBe(
+    await damages.nth(4).textContent(),
+  );
 });
