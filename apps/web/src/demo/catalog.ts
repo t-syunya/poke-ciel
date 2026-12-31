@@ -21,6 +21,33 @@ const demoRuleset = {
   unsupported: [],
   verified: true,
 };
+const ledgerSpecies = {
+  alpha: { id: "garchomp", nameJa: "ガブリアス" },
+  beta: { id: "rotomwash", nameJa: "ウォッシュロトム" },
+} as const;
+
+export function mapDemoSpeciesId(id: string) {
+  return Object.hasOwn(ledgerSpecies, id)
+    ? ledgerSpecies[id as keyof typeof ledgerSpecies].id
+    : id;
+}
+
+function mapCatalog(master: BattleCatalog): BattleCatalog {
+  return {
+    ...master,
+    species: master.species.map((entry) => {
+      if (!Object.hasOwn(ledgerSpecies, entry.id)) return entry;
+      return {
+        ...entry,
+        ...ledgerSpecies[entry.id as keyof typeof ledgerSpecies],
+      };
+    }),
+    rulesets: master.rulesets.map((ruleset) => ({
+      ...ruleset,
+      species: ruleset.species.map(mapDemoSpeciesId),
+    })),
+  } as BattleCatalog;
+}
 
 export async function validateDemoBattleCatalog(
   input: unknown,
@@ -41,10 +68,10 @@ export async function createDemoBattleCatalogEnvelope() {
   const source = await verifyCatalog(catalogFixture).catch(() => {
     throw new TypeError("Invalid demo battle catalog");
   });
-  const master = {
+  const master = mapCatalog({
     ...source.master,
     rulesets: [...source.master.rulesets, demoRuleset],
-  };
+  } as BattleCatalog);
   const input = {
     ...source,
     master,

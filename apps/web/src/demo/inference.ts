@@ -1,4 +1,5 @@
 import {
+  observationSchema,
   temporaryEnvelopeSchema,
   type WorkerResponse,
 } from "../../../../packages/domain/src/index";
@@ -6,6 +7,7 @@ import { startInferenceWorker } from "../../../../packages/inference/src/browser
 import { createSyntheticInference } from "../../../../tests/fixtures/inference";
 import { runObservationInference } from "../observationInferenceModel";
 import type { DemoBattleStore } from "./battles";
+import { mapDemoSpeciesId } from "./catalog";
 
 type Start = Parameters<typeof runObservationInference>[2];
 
@@ -17,9 +19,28 @@ export function runDemoInference(
   start: Start = startInferenceWorker,
 ) {
   const generatedAt = now();
-  const { observation, revealedInfo } = createSyntheticInference({
+  const synthetic = createSyntheticInference({
     now: generatedAt,
   });
+  const observation = observationSchema.parse({
+    ...synthetic.observation,
+    context: {
+      ...synthetic.observation.context,
+      attacker: {
+        ...synthetic.observation.context.attacker,
+        speciesId: mapDemoSpeciesId(
+          synthetic.observation.context.attacker.speciesId,
+        ),
+      },
+      defender: {
+        ...synthetic.observation.context.defender,
+        speciesId: mapDemoSpeciesId(
+          synthetic.observation.context.defender.speciesId,
+        ),
+      },
+    },
+  });
+  const { revealedInfo } = synthetic;
   const envelope = temporaryEnvelopeSchema.parse({
     schemaVersion: 1,
     battleId: observation.battleId,

@@ -78,6 +78,9 @@ describe("demo battle store", () => {
       expect(
         new Set(battle.own.map((member) => member?.startBuild?.id)).size,
       ).toBe(6);
+      expect(firstOwn(battle).speciesId).toBe("garchomp");
+      expect(firstOwn(battle).startBuild?.speciesId).toBe("garchomp");
+      expect(firstOpponent(battle).speciesId).toBe("rotomwash");
     }
 
     for (const [battle, selected, activeSlots, hp] of [
@@ -145,7 +148,7 @@ describe("demo battle store", () => {
       order: null,
     });
     expect(ownSecond.startBuild).toMatchObject({
-      speciesId: "beta",
+      speciesId: "rotomwash",
       itemId: null,
       moves: ["bodyslam"],
       statPoints: { atk: 30, def: 30 },

@@ -42,6 +42,13 @@ export async function validateDemoBattles(
   catalogInput: unknown,
 ): Promise<Battle[]> {
   const catalog = await validateDemoBattleCatalog(catalogInput);
+  return validateBattleList(inputs, catalog);
+}
+
+async function validateBattleList(
+  inputs: unknown,
+  catalog: Awaited<ReturnType<typeof validateDemoBattleCatalog>>,
+): Promise<Battle[]> {
   const abilityIds = new Set(catalog.abilities.map(({ id }) => id));
   const itemIds = new Set(catalog.items.map(({ id }) => id));
   if (!Array.isArray(inputs) || inputs.length === 0)
@@ -109,7 +116,10 @@ export async function createDemoBattleStore(): Promise<DemoBattleStore> {
   const catalog = await createDemoBattleCatalogEnvelope().catch(() => {
     throw new TypeError("Invalid demo battle data");
   });
-  const battles = await validateDemoBattles(battleFixture, catalog);
+  const battles = await validateBattleList(
+    battleFixture,
+    catalog.master as Awaited<ReturnType<typeof validateDemoBattleCatalog>>,
+  );
   const rows = new Map<string, DemoLocalBattle>(
     battles.map((battle) => [
       battle.id,

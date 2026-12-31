@@ -9,7 +9,14 @@ const versions = () => ({
 });
 const uuid = (value) =>
   `00000000-0000-4000-8000-${String(value).padStart(12, "0")}`;
-const ownSpecies = ["alpha", "beta", "alpha", "beta", "alpha", "beta"];
+const ownSpecies = [
+  "garchomp",
+  "rotomwash",
+  "garchomp",
+  "rotomwash",
+  "garchomp",
+  "rotomwash",
+];
 const state = (value) => ({
   currentHp:
     value === null
@@ -77,7 +84,7 @@ function battle({
 }) {
   const own = ownParty(scene);
   const firstOwn = own[0];
-  const opponent = member(opponentId, "beta", null);
+  const opponent = member(opponentId, "rotomwash", null);
   if (status === "active") {
     firstOwn.selection = { status: "selected", order: 1 };
     opponent.selection = { status: "selected", order: 1 };
@@ -98,10 +105,10 @@ function battle({
   if (switchTargets) {
     const ownSecondId = "00000000-0000-4000-8000-000000000105";
     const opponentSecondId = "00000000-0000-4000-8000-000000000106";
-    const ownSecond = member(ownSecondId, "beta", {
+    const ownSecond = member(ownSecondId, "rotomwash", {
       ...individual.build,
       id: "00000000-0000-4000-8000-000000000007",
-      speciesId: "beta",
+      speciesId: "rotomwash",
       itemId: null,
       moves: ["bodyslam"],
       statPoints: {
@@ -114,7 +121,7 @@ function battle({
       },
     });
     ownSecond.revealed.moves = ["bodyslam"];
-    const opponentSecond = member(opponentSecondId, "alpha", null);
+    const opponentSecond = member(opponentSecondId, "garchomp", null);
     opponentSecond.revealed.moves = ["bodyslam"];
     opponentSecond.revealed.itemId = "choiceband";
     own[1] = ownSecond;

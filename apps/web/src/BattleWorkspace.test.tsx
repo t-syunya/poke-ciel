@@ -5299,8 +5299,8 @@ it("合成対戦の初期状態を渡すと復元・同期・認証を使わず�
   expect(editor(readonlyTree)).toEqual(initialBattle.saved.editor);
   expect(text(readonlyTree)).not.toContain("端末保存を再試行");
   const battleView = text(renderedEditor(readonlyTree));
-  expect(battleView).toContain("試験甲");
-  expect(battleView).toContain("試験乙");
+  expect(battleView).toContain("ガブリアス");
+  expect(battleView).toContain("ウォッシュロトム");
   expect(battleView).toContain("相手の判明情報");
   for (const effect of hooks.effects) effect?.();
 
