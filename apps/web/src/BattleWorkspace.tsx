@@ -662,6 +662,7 @@ function battleInferenceResult(
 export function BattleEditorView({
   editor,
   change,
+  persistLayout = true,
   species,
   facts,
   master,
@@ -672,6 +673,7 @@ export function BattleEditorView({
 }: {
   editor: BattleEditor;
   change: (editor: BattleEditor) => void;
+  persistLayout?: boolean;
   dispatch?: (action: (editor: BattleEditor) => BattleEditor) => void;
   species: NamedEntry[];
   facts?: { moves: NamedEntry[]; abilities: NamedEntry[]; items: NamedEntry[] };
@@ -1115,7 +1117,7 @@ export function BattleEditorView({
             対戦開始
           </button>
           <BattleRegionNavigation battle={battle} workspaceId={workspaceId} />
-          <BattleColumns>
+          <BattleColumns persistLayout={persistLayout}>
             {ownSection}
             <section
               id={`${workspaceId}-center`}
@@ -2405,6 +2407,7 @@ export function BattleWorkspace({
             key={`${(candidate ?? saved?.editor)?.battle.id}:${viewVersion}`}
             reopenVersion={reopenVersion}
             editor={(candidate ?? saved?.editor) as BattleEditor}
+            persistLayout={!localBattle}
             species={species}
             {...(master ? { master } : {})}
             {...(facts ? { facts } : {})}

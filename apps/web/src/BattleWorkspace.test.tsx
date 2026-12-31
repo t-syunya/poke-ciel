@@ -35,6 +35,7 @@ import type { SyncSession } from "../../../packages/sync/src/session.mjs";
 import build from "../../../tests/fixtures/domain/build-v1.json";
 import catalogFixture from "../../../tests/fixtures/m04-catalog.json";
 import { BattleCalculation, type BattleCatalog } from "./BattleCalculation";
+import { BattleColumns } from "./BattleColumns";
 import { BattleDamageDisplay } from "./BattleDamageDisplay";
 import {
   BattlefieldPreview,
@@ -111,6 +112,7 @@ type Node = ReactElement<{
   "aria-label"?: string;
   "aria-live"?: string;
   role?: string;
+  style?: { display: string; gridTemplateColumns: string; gap: string };
   "data-step"?: string;
 }>;
 function renderWorkspace(
@@ -5248,6 +5250,7 @@ it("デモ保存先で読込・連続編集・競合後の未保存入力を保�
   const retryBattleConflict = vi.fn();
   const recoverBattleConflict = vi.fn();
   const localStorageGetItem = vi.fn();
+  const localStorageSetItem = vi.fn();
   const session = {
     owner: "owner",
     generation: 1,
@@ -5263,11 +5266,13 @@ it("デモ保存先で読込・連続編集・競合後の未保存入力を保�
   } as unknown as SyncSession;
   vi.stubGlobal("fetch", fetchSpy);
   vi.stubGlobal("indexedDB", { open: indexedDBOpen });
-  vi.stubGlobal("localStorage", {
+  const localStorage = {
     getItem: localStorageGetItem,
-    setItem: vi.fn(),
+    setItem: localStorageSetItem,
     removeItem: vi.fn(),
-  });
+  };
+  vi.stubGlobal("localStorage", localStorage);
+  vi.stubGlobal("window", { localStorage });
 
   try {
     const initial = (await store.list())[0];
@@ -5345,6 +5350,46 @@ it("デモ保存先で読込・連続編集・競合後の未保存入力を保�
     expect(loadCatalog).not.toHaveBeenCalled();
     expect(restoreCloudBattle).not.toHaveBeenCalled();
 
+    const columns = elements(renderedEditor(render())).find(
+      (element) => element.type === BattleColumns,
+    );
+    if (!columns) throw new Error("Missing battle columns");
+    const workspaceHooks = {
+      values: hooks.values,
+      cursor: hooks.cursor,
+      effects: hooks.effects,
+    };
+    hooks.values = [];
+    hooks.cursor = 0;
+    hooks.effects = [];
+    try {
+      const renderColumns = () => {
+        hooks.cursor = 0;
+        return elements(
+          BattleColumns(columns.props as Parameters<typeof BattleColumns>[0]),
+        );
+      };
+      renderColumns();
+      hooks.effects[0]?.();
+      const sliders = renderColumns().filter(
+        (element) => element.type === "input",
+      );
+      sliders[0]?.props.onChange?.({ target: { value: "30" } });
+      expect(
+        renderColumns().find((element) => element.type === "div")?.props.style,
+      ).toEqual({
+        display: "grid",
+        gridTemplateColumns: "minmax(0, 30fr) minmax(0, 45fr) minmax(0, 25fr)",
+        gap: "1rem",
+      });
+    } finally {
+      hooks.values = workspaceHooks.values;
+      hooks.cursor = workspaceHooks.cursor;
+      hooks.effects = workspaceHooks.effects;
+    }
+    expect(localStorageGetItem).not.toHaveBeenCalled();
+    expect(localStorageSetItem).not.toHaveBeenCalled();
+
     const missingId = "00000000-0000-4000-8000-000000000999";
     field(render(), "保存対戦ID").props.onChange?.({
       target: { value: missingId },
@@ -5405,7 +5450,23 @@ it("デモ保存先で読込・連続編集・競合後の未保存入力を保�
     );
     expect(text(render())).toContain("デモ記録の保存と競合しました。");
     button(render(), "最新のデモ記録と比較").props.onClick?.();
-    await vi.waitFor(() => expect(text(render())).toContain("最新のデモ記録"));
+    await vi.waitFor(() => {
+      const rendered = render();
+      expect(
+        elements(rendered).find(
+          (element) =>
+            element.type === "h4" &&
+            text(element.props.children) === "最新のデモ記録",
+        ),
+      ).toBeDefined();
+      expect(
+        elements(rendered).some(
+          (element) =>
+            element.type === "pre" &&
+            element.props.children === JSON.stringify(otherTab.editor, null, 2),
+        ),
+      ).toBe(true);
+    });
 
     const displayed = elements(render()).find(
       (element) => element.type === BattleEditorView,
@@ -5428,6 +5489,7 @@ it("デモ保存先で読込・連続編集・競合後の未保存入力を保�
     expect(retryBattleConflict).not.toHaveBeenCalled();
     expect(recoverBattleConflict).not.toHaveBeenCalled();
     expect(localStorageGetItem).not.toHaveBeenCalled();
+    expect(localStorageSetItem).not.toHaveBeenCalled();
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(indexedDBOpen).not.toHaveBeenCalled();
   } finally {
