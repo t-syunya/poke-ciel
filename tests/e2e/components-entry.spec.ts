@@ -69,7 +69,7 @@ test("通常起動と本番の配信物に部品一覧を含めない", async ({
   expect(files).toContain(join(dist, "index.html"));
   for (const file of files) {
     expect(file).not.toMatch(/components\.html$/);
-    if (/\.(js|html|json|webmanifest)$/.test(file)) {
+    if (/\.(js|html|json|webmanifest|css)$/.test(file)) {
       const content = readFileSync(file, "utf8");
       expect(
         content.includes(heading) ||
@@ -77,6 +77,8 @@ test("通常起動と本番の配信物に部品一覧を含めない", async ({
           content.includes("src/components/"),
         file,
       ).toBe(false);
+      if (file.endsWith(".css"))
+        expect(content.includes(".component-catalog"), file).toBe(false);
     }
   }
 });
