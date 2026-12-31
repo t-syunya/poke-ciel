@@ -10,6 +10,8 @@ export const workspaceStyles = `
 .battle-side-column { grid-column: 3; grid-row: 1; }
 .battle-columns h3 { margin: 0 0 12px; font-size: 1.1rem; }
 .battle-section-hint { margin: 0 0 12px; color: #405870; font-size: .9rem; line-height: 1.6; }
+.battle-selection-summary { margin: 0 0 12px; padding: 8px 10px; border-left: 3px solid #5750c7; border-radius: 6px; background: #eef1fa; color: #27324a; font-size: .9rem; line-height: 1.6; overflow-wrap: anywhere; }
+.battle-known > .battle-selection-summary { flex-basis: 100%; margin: 0; }
 .battle-own { grid-column: 1; grid-row: 1; }
 .battle-center { grid-column: 2; grid-row: 1; }
 .battle-known { grid-column: 1 / 3; grid-row: 2; display: flex; flex-wrap: wrap; gap: 12px; }
