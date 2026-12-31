@@ -552,6 +552,7 @@ test("開発用デモの双方の技と対象を既定の計算Workerで再計�
 test("開発用デモの仮想条件と計算Workerの未対応・失敗・遅延応答を検証する", async ({
   page,
 }) => {
+  await mockPokemonImages(page);
   const apiRequests: string[] = [];
   await page.route("**/api/**", (route) => {
     const url = new URL(route.request().url());
