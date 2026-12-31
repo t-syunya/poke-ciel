@@ -33,6 +33,7 @@
 `PartySelection` は空・選出途中・3体選出、`BattlefieldPreview` は交代後の対面を表示する。
 `BattleDamageDisplay` は通常範囲・計算中・未対応・失敗・未検証警告の5状態を合成入力で表示する。
 `BattleStateFields` は実際の状態・仮想条件・未観測の天候・壁・HPを本体の入力部品で比較する。
+`BattleWorkspace` は読み取り専用とメモリ内保存の2状態を、計算Workerを起動しない合成入力で表示する。
 `OpponentInference` は判明情報・未観測・推定中・候補あり・候補なしを合成入力で表示する。
 例を追加するときは、`apps/web/src/components/examples/` の独立ファイルに `ComponentExample` を定義し、`examples/index.ts` の `componentExamples` に登録する。登録順と状態名の期待値を `ComponentCatalog.test.tsx` と `tests/e2e/component-catalog.spec.ts` に合わせて更新し、合成入力と本体の固定画像URLだけを使う。
 通常画面からこのページへの導線は置かない。本番ビルドとPWAには含めない。

@@ -5,6 +5,17 @@ const imageRoot =
 const imagePattern = new RegExp(
   `^${imageRoot.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/(?:versions/generation-ix/champions/icons|other/official-artwork)/[0-9]+[.]png$`,
 );
+const exampleNames = [
+  "button",
+  "WorkspaceNavigation",
+  "PokemonFrame",
+  "PartySelection",
+  "BattlefieldPreview",
+  "BattleDamageDisplay",
+  "BattleStateFields",
+  "BattleWorkspace",
+  "OpponentInference",
+] as const;
 
 async function mockPokemonImages(page: Page) {
   const pixel = Buffer.from(
@@ -18,25 +29,17 @@ async function mockPokemonImages(page: Page) {
   );
 }
 
-test("部品一覧に9例を契約順に表示する", async ({ page }) => {
+test(`部品一覧に${exampleNames.length}例を契約順に表示する`, async ({
+  page,
+}) => {
   await mockPokemonImages(page);
   await page.goto(new URL("/components.html", process.env.PC_DEV_URL).href);
 
   const catalog = page.getByRole("region", { name: "部品名・状態" });
   await expect(catalog).toBeVisible();
   const entries = catalog.locator(":scope > .component-catalog-entry");
-  await expect(entries).toHaveCount(9);
-  await expect(entries.locator(":scope > h3")).toHaveText([
-    "button",
-    "WorkspaceNavigation",
-    "PokemonFrame",
-    "PartySelection",
-    "BattlefieldPreview",
-    "BattleDamageDisplay",
-    "BattleStateFields",
-    "BattleWorkspace",
-    "OpponentInference",
-  ]);
+  await expect(entries).toHaveCount(exampleNames.length);
+  await expect(entries.locator(":scope > h3")).toHaveText([...exampleNames]);
 
   const buttonEntry = entries.nth(0);
   await expect(buttonEntry.getByRole("heading", { level: 4 })).toHaveText([
@@ -180,37 +183,47 @@ function catalogState(entry: ReturnType<typeof catalogEntry>, name: string) {
     .locator("..");
 }
 
+async function waitForCatalogBattleWorkspaces(page: Page) {
+  const entry = catalogEntry(page, "BattleWorkspace");
+  const readonly = catalogState(entry, "読み取り専用").getByRole("region", {
+    name: "対戦ワークスペース",
+    exact: true,
+  });
+  await expect(readonly).toBeVisible();
+  await expect(readonly).toContainText(
+    "この対戦は保存・同期しない初期表示です。手動操作はできません。",
+  );
+  await expect(
+    readonly.getByLabel("最大HP", { exact: true }).first(),
+  ).toBeDisabled();
+
+  const editable = catalogState(entry, "メモリ内保存").getByRole("region", {
+    name: "対戦ワークスペース",
+    exact: true,
+  });
+  await expect(editable).toBeVisible();
+  await expect(editable).toContainText(
+    "手動編集をメモリ内のデモ記録へ保存します。デモ終了時に破棄されます。",
+  );
+  await expect(
+    editable.getByLabel("最大HP", { exact: true }).first(),
+  ).toBeEnabled();
+  return { readonly, editable };
+}
+
 test("BattleWorkspaceは合成初期状態を表示し、状態に応じて編集を制御する", async ({
   page,
 }) => {
   await mockPokemonImages(page);
   await page.goto(new URL("/components.html", process.env.PC_DEV_URL).href);
 
-  const entry = catalogEntry(page, "BattleWorkspace");
-  const readonly = catalogState(entry, "読み取り専用");
-  const readonlyWorkspace = readonly.getByRole("region", {
-    name: "対戦ワークスペース",
-    exact: true,
-  });
-  await expect(readonlyWorkspace).toContainText(
-    "この対戦は保存・同期しない初期表示です。手動操作はできません。",
-  );
+  const { readonly, editable } = await waitForCatalogBattleWorkspaces(page);
+  const readonlyWorkspace = readonly;
   await expect(readonlyWorkspace).toContainText("試験甲");
   await expect(readonlyWorkspace).toContainText("試験乙");
-  await expect(
-    readonlyWorkspace.getByLabel("最大HP", { exact: true }).first(),
-  ).toBeDisabled();
 
-  const editable = catalogState(entry, "メモリ内保存");
-  const editableWorkspace = editable.getByRole("region", {
-    name: "対戦ワークスペース",
-    exact: true,
-  });
-  await expect(editableWorkspace).toContainText(
-    "手動編集をメモリ内のデモ記録へ保存します。デモ終了時に破棄されます。",
-  );
+  const editableWorkspace = editable;
   const maxHp = editableWorkspace.getByLabel("最大HP", { exact: true }).first();
-  await expect(maxHp).toBeEnabled();
   await maxHp.fill("156");
   await editableWorkspace
     .getByRole("heading", {
@@ -617,25 +630,48 @@ test("OpponentInferenceの5状態と判明・未観測・候補の表示差を�
 
 const focusableSelector = [
   "a[href]",
-  "button:not([disabled])",
-  'input:not([disabled]):not([type="hidden"])',
-  "select:not([disabled])",
-  "textarea:not([disabled])",
-  '[tabindex]:not([tabindex="-1"])',
+  "button",
+  'input:not([type="hidden"])',
+  "select",
+  "textarea",
+  "details > summary:first-of-type",
+  "[tabindex]",
 ].join(", ");
 
 for (const viewport of [
   { width: 1440, height: 900 },
   { width: 390, height: 844 },
 ] as const) {
-  test(`部品一覧の8例を${viewport.width}pxで回帰確認する`, async ({ page }) => {
+  test(`部品一覧の${exampleNames.length}例を${viewport.width}pxで回帰確認する`, async ({
+    page,
+  }) => {
     const apiRequests: string[] = [];
-    const startedWorkers: string[] = [];
+    await page.addInitScript(() => {
+      const started: string[] = [];
+      (
+        window as unknown as { __task130StartedWorkers: string[] }
+      ).__task130StartedWorkers = started;
+      class BlockedWorker {
+        constructor(url: string | URL) {
+          started.push(String(url));
+        }
+        postMessage() {}
+        terminate() {}
+        addEventListener() {}
+        removeEventListener() {}
+        dispatchEvent() {
+          return false;
+        }
+      }
+      Object.defineProperty(window, "Worker", {
+        configurable: true,
+        value: BlockedWorker,
+      });
+    });
     await page.route("**/api/**", (route) => {
       apiRequests.push(route.request().url());
       return route.abort();
     });
-    page.on("worker", (worker) => startedWorkers.push(worker.url()));
     await page.setViewportSize(viewport);
     await mockPokemonImages(page);
     await page.goto(new URL("/components.html", process.env.PC_DEV_URL).href);
@@ -643,7 +679,8 @@ for (const viewport of [
     const catalog = page.getByRole("region", { name: "部品名・状態" });
     const entries = catalog.locator(":scope > .component-catalog-entry");
     await expect(catalog).toBeVisible();
-    await expect(entries).toHaveCount(8);
+    await expect(entries).toHaveCount(exampleNames.length);
+    await waitForCatalogBattleWorkspaces(page);
     for (const entry of await entries.all()) {
       await expect(entry).toBeVisible();
       const states = await entry.locator(".component-catalog-state").all();
@@ -733,6 +770,8 @@ for (const viewport of [
           const rect = element.getBoundingClientRect();
           const style = getComputedStyle(element);
           return (
+            !element.matches(":disabled") &&
+            (element as HTMLElement).tabIndex >= 0 &&
             rect.width > 0 &&
             rect.height > 0 &&
             style.display !== "none" &&
@@ -747,7 +786,8 @@ for (const viewport of [
     expect(controls.length).toBeGreaterThan(0);
 
     const visited = new Set<number>();
-    for (let attempt = 0; attempt <= controls.length; attempt += 1) {
+    let firstVisited: number | null = null;
+    for (let attempt = 0; attempt <= controls.length * 2 + 2; attempt += 1) {
       await page.keyboard.press("Tab");
       const activeIndex = await page.evaluate(() => {
         const value = document.activeElement?.getAttribute(
@@ -755,7 +795,11 @@ for (const viewport of [
         );
         return value === null || value === undefined ? null : Number(value);
       });
-      if (activeIndex !== null) visited.add(activeIndex);
+      if (activeIndex === null) continue;
+      if (firstVisited === null) firstVisited = activeIndex;
+      else if (activeIndex === firstVisited && visited.size > 0) break;
+      visited.add(activeIndex);
+      if (visited.size === controls.length) break;
     }
     expect(Array.from(visited).sort((left, right) => left - right)).toEqual(
       controls,
@@ -792,7 +836,13 @@ for (const viewport of [
     ).toBeVisible();
 
     expect(apiRequests).toEqual([]);
-    expect(startedWorkers).toEqual([]);
+    expect(
+      await page.evaluate(
+        () =>
+          (window as unknown as { __task130StartedWorkers: string[] })
+            .__task130StartedWorkers,
+      ),
+    ).toEqual([]);
     const storageSizes = await page.evaluate(async () => ({
       localStorage: localStorage.length,
       sessionStorage: sessionStorage.length,
