@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, expect, expectTypeOf, it } from "vitest";
+import { calculateDamage } from "../../../../packages/battle-engine/src/calculation";
 import {
   type Battle,
   finishBattle,
@@ -15,6 +16,11 @@ import {
   uuidSchema,
 } from "../../../../packages/domain/src/index";
 import rawCatalog from "../../../../tests/fixtures/m04-catalog.json";
+import type { BattleCatalog } from "../BattleCalculation";
+import {
+  battleCalculations,
+  opponentBaseline,
+} from "../battleCalculationModel";
 import type { BattleLocal } from "../battleLocal";
 import {
   createDemoBattleStore,
@@ -23,6 +29,7 @@ import {
   validateDemoBattles,
 } from "./battles";
 import rawBattles from "./battles-v1.mjs";
+import { createDemoBattleCatalog } from "./catalog";
 
 const expectedBattles = cloneFixture(rawBattles);
 const presentBattle = expectedBattles[0];
@@ -96,6 +103,112 @@ describe("demo battle store", () => {
         );
       }
     }
+  });
+
+  it("provides two switch targets and four HP rows in the first scene", async () => {
+    const [battle] = await validateDemoBattles(rawBattles, rawCatalog);
+    assert(battle?.latest);
+
+    expect(battle.own.filter(Boolean)).toHaveLength(2);
+    expect(battle.opponent.filter(Boolean)).toHaveLength(2);
+    expect(battle.latest.activeSlots).toEqual({
+      own: ["00000000-0000-4000-8000-000000000103"],
+      opponent: ["00000000-0000-4000-8000-000000000104"],
+    });
+
+    const ownSecond = battle.own.find(
+      (member) => member?.id === "00000000-0000-4000-8000-000000000105",
+    );
+    const opponentSecond = battle.opponent.find(
+      (member) => member?.id === "00000000-0000-4000-8000-000000000106",
+    );
+    assert(ownSecond?.startBuild && opponentSecond);
+    expect(ownSecond.selection).toEqual({ status: "unknown", order: null });
+    expect(opponentSecond.selection).toEqual({
+      status: "unknown",
+      order: null,
+    });
+    expect(ownSecond.startBuild).toMatchObject({
+      speciesId: "beta",
+      itemId: null,
+      moves: ["bodyslam"],
+      statPoints: { atk: 30, def: 30 },
+    });
+    expect(ownSecond.revealed.moves).toEqual(["bodyslam"]);
+    expect(opponentSecond.revealed.moves).toEqual(["bodyslam"]);
+
+    expect(battle.latest.pokemon).toHaveLength(4);
+    for (const row of battle.latest.pokemon) {
+      expect(row.maxHp).toBe(155);
+      expect(row.state.currentHp).toEqual({
+        kind: "exact",
+        value: 155,
+        full: true,
+        fainted: false,
+      });
+    }
+  });
+
+  it("recalculates both sides for switched targets with the battle engine", async () => {
+    const [entry] = await (await createDemoBattleStore()).list();
+    const catalog = await createDemoBattleCatalog();
+    assert(entry);
+    const battle = entry.editor.battle;
+    const ownFirst = "00000000-0000-4000-8000-000000000103";
+    const ownSecond = "00000000-0000-4000-8000-000000000105";
+    const opponentFirst = "00000000-0000-4000-8000-000000000104";
+    const opponentSecond = "00000000-0000-4000-8000-000000000106";
+
+    const initial = calculateTargets(
+      catalog,
+      battle,
+      ownFirst,
+      opponentFirst,
+      ["tackle", "bodyslam"],
+      ["tackle", "bodyslam"],
+    );
+    expect(initial.own.ranges.tackle).not.toEqual(initial.own.ranges.bodyslam);
+    expect(initial.opponent.ranges.tackle).not.toEqual(
+      initial.opponent.ranges.bodyslam,
+    );
+    const ownSwitched = calculateTargets(
+      catalog,
+      battle,
+      ownSecond,
+      opponentFirst,
+      ["bodyslam"],
+      ["tackle", "bodyslam"],
+    );
+    const opponentSwitched = calculateTargets(
+      catalog,
+      battle,
+      ownFirst,
+      opponentSecond,
+      ["tackle", "bodyslam"],
+      ["bodyslam"],
+    );
+
+    expect(ownSwitched.own.moves).not.toEqual(initial.own.moves);
+    expect(ownSwitched.own.attackerIds).not.toEqual(initial.own.attackerIds);
+    expect(ownSwitched.opponent.defenderIds).not.toEqual(
+      initial.opponent.defenderIds,
+    );
+    expect(opponentSwitched.opponent.moves).not.toEqual(initial.opponent.moves);
+    expect(opponentSwitched.opponent.attackerIds).not.toEqual(
+      initial.opponent.attackerIds,
+    );
+    expect(opponentSwitched.own.defenderIds).not.toEqual(
+      initial.own.defenderIds,
+    );
+
+    for (const side of ["own", "opponent"] as const) {
+      expect(ownSwitched[side].ranges.bodyslam).not.toEqual(
+        initial[side].ranges.bodyslam,
+      );
+    }
+    expect(opponentSwitched.opponent.ranges.bodyslam).not.toEqual(
+      initial.opponent.ranges.bodyslam,
+    );
   });
 
   it("rejects invalid catalogs, battles, versions, ids, and teams", async () => {
@@ -533,4 +646,59 @@ function firstPokemon(battle: Battle, index: number) {
 
 function rowFromBattle(battle: Battle): DemoLocalBattle {
   return { id: battle.id, sequence: 0, editor: createBattleEditor(battle) };
+}
+
+function calculateTargets(
+  catalog: BattleCatalog,
+  battle: Battle,
+  ownId: string,
+  opponentId: string,
+  ownMoves: string[],
+  opponentMoves: string[],
+) {
+  const assumption = opponentBaseline(catalog, battle, opponentId);
+  const rows = battleCalculations(catalog, battle, assumption, false, {
+    own: ownId,
+    opponent: opponentId,
+  });
+  const summarize = (side: "own" | "opponent") => {
+    const sideRows = rows.filter((row) => row.side === side);
+    const ranges = Object.fromEntries(
+      [...new Set(sideRows.map(({ moveId }) => moveId))].map((moveId) => {
+        const damages = sideRows
+          .filter((row) => row.moveId === moveId && !row.critical)
+          .flatMap((row) => {
+            const result = calculateDamage(
+              catalog,
+              battle.versions,
+              row.context,
+            );
+            if (!("distribution" in result))
+              throw new Error(`Unsupported calculation for ${moveId}`);
+            return result.distribution.outcomes.map(({ damage }) => damage);
+          });
+        return [moveId, [Math.min(...damages), Math.max(...damages)]] as const;
+      }),
+    );
+    return {
+      moves: [...(ranges ? Object.keys(ranges) : [])].sort(),
+      attackerIds: [
+        ...new Set(sideRows.map(({ context }) => context.attacker.id)),
+      ],
+      defenderIds: [
+        ...new Set(sideRows.map(({ context }) => context.defender.id)),
+      ],
+      ranges,
+    };
+  };
+
+  const own = summarize("own");
+  const opponent = summarize("opponent");
+  expect(own.moves).toEqual([...ownMoves].sort());
+  expect(opponent.moves).toEqual([...opponentMoves].sort());
+  expect(own.attackerIds).toEqual([ownId]);
+  expect(own.defenderIds).toEqual([opponentId]);
+  expect(opponent.attackerIds).toEqual([opponentId]);
+  expect(opponent.defenderIds).toEqual([ownId]);
+  return { own, opponent };
 }
