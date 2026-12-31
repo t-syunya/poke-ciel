@@ -14,6 +14,7 @@ import { verifyCatalog } from "../../../../packages/master/src/browser.mjs";
 import { checkTeam } from "../../../../packages/master/src/catalog.mjs";
 import catalogFixture from "../../../../tests/fixtures/m04-catalog.json";
 import battleFixture from "./battles-v1.mjs";
+import { validateDemoBattleCatalog } from "./catalog";
 
 export type DemoLocalBattle = {
   id: string;
@@ -39,10 +40,11 @@ export async function validateDemoBattles(
   inputs: unknown,
   catalogInput: unknown,
 ): Promise<Battle[]> {
-  const catalog = await verifyCatalog(catalogInput).catch(() => {
+  const catalog = await validateDemoBattleCatalog(catalogInput);
+  const abilityIds = new Set(catalog.abilities.map(({ id }) => id));
+  const itemIds = new Set(catalog.items.map(({ id }) => id));
+  if (!Array.isArray(inputs) || inputs.length === 0)
     throw new TypeError("Invalid demo battle data");
-  });
-  if (!Array.isArray(inputs)) throw new TypeError("Invalid demo battle data");
   const battles = inputs.map((input) => battleSchema.parse(input));
   if (
     new Set(battles.map((battle) => battle.id.toLowerCase())).size !==
@@ -52,11 +54,50 @@ export async function validateDemoBattles(
   for (const battle of battles) {
     if (battle.versions.dataVersion !== catalog.dataVersion)
       throw new TypeError("Invalid demo battle data");
+    if (
+      !battle.latest ||
+      battle.latest.activeSlots.own.length === 0 ||
+      battle.latest.activeSlots.opponent.length === 0
+    )
+      throw new TypeError("Invalid demo battle data");
     const legal = checkBattleStart(battle, (rulesetId, builds) =>
-      checkTeam(catalog.master, rulesetId, builds),
+      checkTeam(catalog, rulesetId, builds),
     );
     if (legal.status !== "legal")
       throw new TypeError("Invalid demo battle data");
+    for (const [side, members] of [
+      ["own", battle.own],
+      ["opponent", battle.opponent],
+    ] as const) {
+      for (const member of members) {
+        if (!member) continue;
+        const species = catalog.species.find(
+          (candidate) => candidate.id === member.speciesId,
+        );
+        if (
+          !species ||
+          member.revealed.moves.some(
+            (moveId) => !species.learnset.includes(moveId),
+          ) ||
+          (side === "opponent" && member.revealed.moves.length === 0) ||
+          (member.revealed.abilityId !== null &&
+            (!species.abilities.includes(member.revealed.abilityId) ||
+              !abilityIds.has(member.revealed.abilityId))) ||
+          (typeof member.revealed.itemId === "string" &&
+            !itemIds.has(member.revealed.itemId))
+        )
+          throw new TypeError("Invalid demo battle data");
+      }
+    }
+    for (const pokemon of battle.latest.pokemon) {
+      if (
+        (pokemon.state.abilityId !== null &&
+          !abilityIds.has(pokemon.state.abilityId)) ||
+        (typeof pokemon.state.itemId === "string" &&
+          !itemIds.has(pokemon.state.itemId))
+      )
+        throw new TypeError("Invalid demo battle data");
+    }
   }
   return battles;
 }

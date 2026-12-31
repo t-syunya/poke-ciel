@@ -36,7 +36,7 @@ function member(id, speciesId, startBuild) {
       schemaVersion: 1,
       revision: 0,
       pokemonId: id,
-      moves: [],
+      moves: ["tackle", "bodyslam"],
       abilityId: null,
       itemId: { kind: "unknown" },
     },
@@ -66,7 +66,7 @@ export default [
       activeSlots: { own: [ownId], opponent: [opponentId] },
       pokemon: [ownId, opponentId].map((pokemonId) => ({
         pokemonId,
-        maxHp: null,
+        maxHp: 155,
         state: unknownState(),
       })),
       weather: null,

@@ -18,14 +18,14 @@ async function mockPokemonImages(page: Page) {
   );
 }
 
-test("部品一覧に8例を契約順に表示する", async ({ page }) => {
+test("部品一覧に9例を契約順に表示する", async ({ page }) => {
   await mockPokemonImages(page);
   await page.goto(new URL("/components.html", process.env.PC_DEV_URL).href);
 
   const catalog = page.getByRole("region", { name: "部品名・状態" });
   await expect(catalog).toBeVisible();
   const entries = catalog.locator(":scope > .component-catalog-entry");
-  await expect(entries).toHaveCount(8);
+  await expect(entries).toHaveCount(9);
   await expect(entries.locator(":scope > h3")).toHaveText([
     "button",
     "WorkspaceNavigation",
@@ -34,6 +34,7 @@ test("部品一覧に8例を契約順に表示する", async ({ page }) => {
     "BattlefieldPreview",
     "BattleDamageDisplay",
     "BattleStateFields",
+    "BattleWorkspace",
     "OpponentInference",
   ]);
 
@@ -178,6 +179,49 @@ function catalogState(entry: ReturnType<typeof catalogEntry>, name: string) {
     .getByRole("heading", { level: 4, name, exact: true })
     .locator("..");
 }
+
+test("BattleWorkspaceは合成初期状態を表示し、状態に応じて編集を制御する", async ({
+  page,
+}) => {
+  await mockPokemonImages(page);
+  await page.goto(new URL("/components.html", process.env.PC_DEV_URL).href);
+
+  const entry = catalogEntry(page, "BattleWorkspace");
+  const readonly = catalogState(entry, "読み取り専用");
+  const readonlyWorkspace = readonly.getByRole("region", {
+    name: "対戦ワークスペース",
+    exact: true,
+  });
+  await expect(readonlyWorkspace).toContainText(
+    "この対戦は保存・同期しない初期表示です。手動操作はできません。",
+  );
+  await expect(readonlyWorkspace).toContainText("試験甲");
+  await expect(readonlyWorkspace).toContainText("試験乙");
+  await expect(
+    readonlyWorkspace.getByLabel("最大HP", { exact: true }).first(),
+  ).toBeDisabled();
+
+  const editable = catalogState(entry, "メモリ内保存");
+  const editableWorkspace = editable.getByRole("region", {
+    name: "対戦ワークスペース",
+    exact: true,
+  });
+  await expect(editableWorkspace).toContainText(
+    "手動編集をメモリ内のデモ記録へ保存します。デモ終了時に破棄されます。",
+  );
+  const maxHp = editableWorkspace.getByLabel("最大HP", { exact: true }).first();
+  await expect(maxHp).toBeEnabled();
+  await maxHp.fill("156");
+  await editableWorkspace
+    .getByRole("heading", {
+      name: "対戦ワークスペース",
+      exact: true,
+    })
+    .click();
+  await expect(editableWorkspace).toContainText(
+    "メモリ内のデモ記録に保存しました。デモ終了時に破棄されます。",
+  );
+});
 
 test("PartySelectionの選出・解除・選出順を各状態内だけで更新し通知する", async ({
   page,

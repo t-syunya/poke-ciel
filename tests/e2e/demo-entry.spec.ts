@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
+import type { WorkerResponse } from "../../packages/domain/src/index.ts";
 
 const label = "開発用デモ・合成データ";
 const battleId = "00000000-0000-4000-8000-000000000101";
@@ -71,4 +72,63 @@ test("通常起動と本番の配信物にデモを含めない", async ({ page 
       ).toBe(false);
     }
   }
+});
+
+test("開発用デモの合成観測を既定の推定Workerへ渡す", async ({ page }) => {
+  const apiRequests: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname.startsWith("/api/"))
+      apiRequests.push(`${url.pathname}${url.search}`);
+  });
+  await page.goto(new URL("demo.html", process.env.PC_DEV_URL).href);
+  await expect(page.getByRole("status")).toHaveText("デモの準備ができました。");
+  const report = await page.evaluate(async () => {
+    const battlesPath = "/src/demo/battles.ts";
+    const inferencePath = "/src/demo/inference.ts";
+    const { createDemoBattleStore } = await import(battlesPath);
+    const { runDemoInference } = await import(inferencePath);
+    const store = await createDemoBattleStore();
+    let stop = () => {};
+    try {
+      return await new Promise<{
+        observationIds: string[];
+        candidates: number;
+        retainedEvidence: boolean;
+      }>((resolve, reject) => {
+        stop = runDemoInference(
+          store,
+          (response: WorkerResponse) => {
+            if (
+              response.kind === "result" &&
+              "targetPokemonId" in response.payload
+            )
+              resolve({
+                observationIds: response.payload.observationIds,
+                candidates: response.payload.candidates.length,
+                retainedEvidence:
+                  response.payload.evidence?.some(
+                    (entry) =>
+                      entry.observationId ===
+                        "11111111-1111-4111-8111-111111111111" &&
+                      entry.reason === "unverified-observation",
+                  ) ?? false,
+              });
+            else if (response.kind === "error")
+              reject(new Error(response.payload.code));
+          },
+          () => reject(new Error("Inference failed")),
+        );
+      });
+    } finally {
+      stop();
+      store.close();
+    }
+  });
+  expect(report.observationIds).toEqual([
+    "11111111-1111-4111-8111-111111111111",
+  ]);
+  expect(report.candidates).toBeGreaterThan(0);
+  expect(report.retainedEvidence).toBe(true);
+  expect(apiRequests).toEqual([]);
 });

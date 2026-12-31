@@ -52,8 +52,10 @@ import {
 } from "./BattleWorkspace";
 import { battleCalculations, opponentBaseline } from "./battleCalculationModel";
 import { openBattleLocal } from "./battleLocal";
+import { prepareInitialBattle } from "./battlePreparation";
 import { CatalogChoice } from "./CatalogChoice";
 import { createDemoBattleStore } from "./demo/battles";
+import { createDemoBattleCatalog } from "./demo/catalog";
 
 const hooks = vi.hoisted(() => ({
   values: [] as unknown[],
@@ -118,6 +120,7 @@ type Node = ReactElement<{
 function renderWorkspace(
   session = {} as SyncSession,
   localBattle?: Parameters<typeof BattleWorkspace>[0]["localBattle"],
+  initialBattle?: Parameters<typeof BattleWorkspace>[0]["initialBattle"],
 ) {
   hooks.cursor = 0;
   return BattleWorkspace({
@@ -126,6 +129,7 @@ function renderWorkspace(
     onEditing: vi.fn(),
     onBattleState: vi.fn(),
     ...(localBattle && { localBattle }),
+    ...(initialBattle && { initialBattle }),
   });
 }
 
@@ -5233,6 +5237,86 @@ it("同じ相手種族の再確定は編集も仮想状態の削除も行わな�
   ) as unknown as ReactElement<{ onChange: (value: string) => void }>;
   node.props.onChange(editor.battle.opponent[0]?.speciesId ?? "");
   expect(change).not.toHaveBeenCalled();
+});
+
+it("合成対戦の初期状態を渡すと復元・同期・認証を使わず即座に表示する", async () => {
+  const store = await createDemoBattleStore();
+  const row = (await store.list())[0];
+  if (!row) throw new Error("Missing demo battle");
+  const catalog = await createDemoBattleCatalog();
+  const initialBattle = prepareInitialBattle(row, catalog);
+  const listLocalBattles = vi.fn();
+  const loadCatalog = vi.fn();
+  const loadTemporary = vi.fn();
+  const restoreCloudBattle = vi.fn();
+  const listCollection = vi.fn();
+  const session = {
+    owner: "owner",
+    generation: 1,
+    listLocalBattles,
+    loadCatalog,
+    loadTemporary,
+    restoreCloudBattle,
+    listCollection,
+  } as unknown as SyncSession;
+  vi.mocked(openBattleLocal).mockClear();
+
+  const tree = renderWorkspace(session, undefined, initialBattle);
+  expect(editor(tree)).toEqual(initialBattle.saved.editor);
+  expect(text(tree)).toContain(
+    "この対戦は保存・同期しない初期表示です。手動操作はできません。",
+  );
+  expect(text(tree)).not.toContain("手動編集を端末へ保存");
+  expect(text(tree)).not.toContain("入力欄を離れると保存します。");
+  const manual = elements(tree).find(
+    (element) =>
+      element.type === "fieldset" &&
+      elements(element).some((child) => child.type === BattleEditorView),
+  );
+  expect(manual?.props.disabled).toBe(true);
+  const own = initialBattle.saved.editor.battle.own[0];
+  if (!own) throw new Error("Missing own member");
+  const view = elements(tree).find(
+    (element) => element.type === BattleEditorView,
+  ) as ReactElement<{
+    dispatch: (action: (editor: BattleEditor) => BattleEditor) => void;
+  }>;
+  view.props.dispatch((value) =>
+    editBattle(
+      value,
+      setSelection(value.battle, "own", own.id, {
+        status: "unknown",
+        order: null,
+      }),
+    ),
+  );
+  const readonlyTree = renderWorkspace(session, undefined, initialBattle);
+  expect(editor(readonlyTree)).toEqual(initialBattle.saved.editor);
+  expect(text(readonlyTree)).not.toContain("端末保存を再試行");
+  const battleView = text(renderedEditor(readonlyTree));
+  expect(battleView).toContain("試験甲");
+  expect(battleView).toContain("試験乙");
+  expect(battleView).toContain("相手の判明情報");
+  for (const effect of hooks.effects) effect?.();
+
+  expect(openBattleLocal).not.toHaveBeenCalled();
+  expect(listLocalBattles).not.toHaveBeenCalled();
+  expect(loadCatalog).not.toHaveBeenCalled();
+  expect(loadTemporary).not.toHaveBeenCalled();
+  expect(restoreCloudBattle).not.toHaveBeenCalled();
+  expect(listCollection).not.toHaveBeenCalled();
+
+  const editableTree = renderWorkspace(session, store, initialBattle);
+  expect(text(editableTree)).toContain(
+    "手動編集をメモリ内のデモ記録へ保存します。デモ終了時に破棄されます。",
+  );
+  const editableManual = elements(editableTree).find(
+    (element) =>
+      element.type === "fieldset" &&
+      elements(element).some((child) => child.type === BattleEditorView),
+  );
+  expect(editableManual?.props.disabled).toBe(false);
+  store.close();
 });
 
 it("デモ保存先で読込・連続編集・競合後の未保存入力を保持する", async () => {

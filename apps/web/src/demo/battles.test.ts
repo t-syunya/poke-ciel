@@ -10,7 +10,10 @@ import {
   createBattleEditor,
   editBattle,
 } from "../../../../packages/domain/src/battle-editor";
-import { uuidSchema } from "../../../../packages/domain/src/index";
+import {
+  showdownIdSchema,
+  uuidSchema,
+} from "../../../../packages/domain/src/index";
 import rawCatalog from "../../../../tests/fixtures/m04-catalog.json";
 import type { BattleLocal } from "../battleLocal";
 import {
@@ -69,6 +72,121 @@ describe("demo battle store", () => {
     ] as const)
       await expect(
         validateDemoBattles(battles, catalog),
+      ).rejects.toBeInstanceOf(TypeError);
+  });
+
+  it("rejects unknown or missing opponent catalog references", async () => {
+    const missingSpecies = fixtureBattle();
+    firstOpponent(missingSpecies).speciesId = showdownIdSchema.parse("missing");
+
+    const missingMove = fixtureBattle();
+    firstOpponent(missingMove).revealed.moves = [
+      showdownIdSchema.parse("missing"),
+    ];
+
+    const missingAbility = fixtureBattle();
+    firstOpponent(missingAbility).revealed.abilityId =
+      showdownIdSchema.parse("missing");
+
+    const emptyMoves = fixtureBattle();
+    firstOpponent(emptyMoves).revealed.moves = [];
+
+    for (const battle of [
+      missingSpecies,
+      missingMove,
+      missingAbility,
+      emptyMoves,
+    ])
+      await expect(
+        validateDemoBattles([battle], rawCatalog),
+      ).rejects.toBeInstanceOf(TypeError);
+  });
+
+  it("rejects empty battle lists and missing active slots", async () => {
+    const missingOwn = fixtureBattle();
+    assert(missingOwn.latest);
+    missingOwn.latest.activeSlots.own = [];
+
+    const missingOpponent = fixtureBattle();
+    assert(missingOpponent.latest);
+    missingOpponent.latest.activeSlots.opponent = [];
+
+    const finished = finishBattle(fixtureBattle(), {
+      outcome: "unknown",
+      reason: "",
+      tags: [],
+      memo: "",
+      finishedAt: "2026-12-30T09:00:00.000Z",
+    });
+
+    for (const battles of [[], [missingOwn], [missingOpponent], [finished]])
+      await expect(
+        validateDemoBattles(battles, rawCatalog),
+      ).rejects.toBeInstanceOf(TypeError);
+  });
+
+  it("validates known catalog references on both sides", async () => {
+    const valid = fixtureBattle();
+    const abilityId = showdownIdSchema.parse("pressure");
+    const itemId = showdownIdSchema.parse("choiceband");
+    for (const member of [...valid.own, ...valid.opponent]) {
+      if (!member) continue;
+      member.revealed.abilityId = abilityId;
+      member.revealed.itemId = itemId;
+    }
+    assert(valid.latest);
+    for (const pokemon of valid.latest.pokemon) {
+      pokemon.state.abilityId = abilityId;
+      pokemon.state.itemId = itemId;
+    }
+    await expect(validateDemoBattles([valid], rawCatalog)).resolves.toEqual([
+      valid,
+    ]);
+
+    const noItems = fixtureBattle();
+    for (const member of [...noItems.own, ...noItems.opponent])
+      if (member) member.revealed.itemId = null;
+    assert(noItems.latest);
+    for (const pokemon of noItems.latest.pokemon) pokemon.state.itemId = null;
+    await expect(validateDemoBattles([noItems], rawCatalog)).resolves.toEqual([
+      noItems,
+    ]);
+
+    const missing = showdownIdSchema.parse("missing");
+    const cases: Battle[] = [];
+    const reject = (patch: (battle: Battle) => void) => {
+      const battle = fixtureBattle();
+      patch(battle);
+      cases.push(battle);
+    };
+    reject((battle) => {
+      firstOwn(battle).revealed.moves = [missing];
+    });
+    reject((battle) => {
+      firstOwn(battle).revealed.abilityId = missing;
+    });
+    reject((battle) => {
+      firstOwn(battle).revealed.itemId = missing;
+    });
+    reject((battle) => {
+      firstOpponent(battle).revealed.itemId = missing;
+    });
+    reject((battle) => {
+      firstPokemon(battle, 0).abilityId = missing;
+    });
+    reject((battle) => {
+      firstPokemon(battle, 0).itemId = missing;
+    });
+    reject((battle) => {
+      firstPokemon(battle, 1).abilityId = missing;
+    });
+    reject((battle) => {
+      firstPokemon(battle, 1).itemId = missing;
+    });
+
+    for (const battle of cases)
+      await expect(
+        validateDemoBattles([battle], rawCatalog),
       ).rejects.toBeInstanceOf(TypeError);
   });
 
@@ -310,6 +428,24 @@ function cloneFixture(value: unknown): Battle[] {
 function fixtureBattle(): Battle {
   assert(presentBattle);
   return structuredClone(presentBattle);
+}
+
+function firstOpponent(battle: Battle) {
+  const opponent = battle.opponent[0];
+  assert(opponent);
+  return opponent;
+}
+
+function firstOwn(battle: Battle) {
+  const own = battle.own[0];
+  assert(own);
+  return own;
+}
+
+function firstPokemon(battle: Battle, index: number) {
+  const pokemon = battle.latest?.pokemon[index];
+  assert(pokemon);
+  return pokemon.state;
 }
 
 function rowFromBattle(battle: Battle): DemoLocalBattle {
