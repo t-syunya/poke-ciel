@@ -617,9 +617,39 @@ test("開発用デモの仮想条件と計算Workerの未対応・失敗・遅�
     .getByRole("group", { name: "相手の壁", exact: true })
     .getByLabel("リフレクター", { exact: true });
   await virtualExactHp.fill("75");
-  await virtualOpponentExactHp.fill("50");
   await expect(virtualExactHp).toHaveValue("75");
+  await expect
+    .poll(async () => {
+      const messages = await demoCalculationMessages(page);
+      return messages
+        .slice(initialMessages.length)
+        .filter(
+          (message) =>
+            message.weather === "none" &&
+            ((message.attackerHp === 75 && message.defenderHp === 155) ||
+              (message.attackerHp === 155 && message.defenderHp === 75)) &&
+            message.attackerReflect === false &&
+            message.defenderReflect === false,
+        ).length;
+    })
+    .toBe(8);
+  await virtualOpponentExactHp.fill("50");
   await expect(virtualOpponentExactHp).toHaveValue("50");
+  await expect
+    .poll(async () => {
+      const messages = await demoCalculationMessages(page);
+      return messages
+        .slice(initialMessages.length)
+        .filter(
+          (message) =>
+            message.weather === "none" &&
+            ((message.attackerHp === 75 && message.defenderHp === 50) ||
+              (message.attackerHp === 50 && message.defenderHp === 75)) &&
+            message.attackerReflect === false &&
+            message.defenderReflect === false,
+        ).length;
+    })
+    .toBe(8);
   await virtualWeather.selectOption("sun");
   await expect(virtualWeather).toHaveValue("sun");
   await virtualOwnReflect.selectOption("true");
