@@ -54,10 +54,12 @@ export async function validateDemoBattles(
   for (const battle of battles) {
     if (battle.versions.dataVersion !== catalog.dataVersion)
       throw new TypeError("Invalid demo battle data");
+    const activeSize = battle.status === "active" ? 1 : 0;
     if (
       !battle.latest ||
-      battle.latest.activeSlots.own.length === 0 ||
-      battle.latest.activeSlots.opponent.length === 0
+      battle.status === "finished" ||
+      battle.latest.activeSlots.own.length !== activeSize ||
+      battle.latest.activeSlots.opponent.length !== activeSize
     )
       throw new TypeError("Invalid demo battle data");
     const legal = checkBattleStart(battle, (rulesetId, builds) =>
