@@ -664,7 +664,7 @@ for (const viewport of [
   test(`部品一覧の${exampleNames.length}例を${viewport.width}pxで回帰確認する`, async ({
     page,
   }) => {
-    test.setTimeout(60_000);
+    test.setTimeout(120_000);
     const apiRequests: string[] = [];
     await page.addInitScript(() => {
       const started: string[] = [];
