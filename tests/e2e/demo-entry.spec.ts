@@ -575,11 +575,11 @@ test("開発用デモの仮想条件と計算Workerの未対応・失敗・遅�
   });
   const damages = actual.locator("tbody tr td:last-child");
   const actualOwn = center.getByRole("group", {
-    name: "自分の枠1：試験甲",
+    name: "自分の枠1：ガブリアス",
     exact: true,
   });
   const actualOpponent = center.getByRole("group", {
-    name: "相手の枠1：試験乙",
+    name: "相手の枠1：ウォッシュロトム",
     exact: true,
   });
   const actualWeather = center.getByRole("combobox", {
@@ -652,11 +652,11 @@ test("開発用デモの仮想条件と計算Workerの未対応・失敗・遅�
   const virtualDamages = virtualResults.locator("tbody tr td:last-child");
   await expect(virtualDamages).toHaveText(damageRanges(8));
   const virtualOwn = virtual.getByRole("group", {
-    name: "自分の枠1：試験甲",
+    name: "自分の枠1：ガブリアス",
     exact: true,
   });
   const virtualOpponent = virtual.getByRole("group", {
-    name: "相手の枠1：試験乙",
+    name: "相手の枠1：ウォッシュロトム",
     exact: true,
   });
   const virtualExactHp = virtualOwn.getByLabel("正確HP", { exact: true });
