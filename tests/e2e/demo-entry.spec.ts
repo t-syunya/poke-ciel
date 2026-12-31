@@ -55,8 +55,8 @@ for (const [name, fail] of cases) {
         return route.fulfill({
           contentType: "text/javascript",
           body: `
-            import { validateDemoBattleCatalog } from "/src/demo/catalog.ts?original";
-            export { validateDemoBattleCatalog };
+            import { createDemoBattleCatalogEnvelope, validateDemoBattleCatalog } from "/src/demo/catalog.ts?original";
+            export { createDemoBattleCatalogEnvelope, validateDemoBattleCatalog };
             export const createDemoBattleCatalog = () => {
               Reflect.set(window, "demoCreateBattleCatalogCalled", true);
               return Promise.reject(new Error("invalid demo catalog"));

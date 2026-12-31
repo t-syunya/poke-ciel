@@ -22,6 +22,6 @@
 
 ## 差分
 
-比較元は HEAD `c901dc3`。実装・データは、共通の `BattleWorkspace.tsx`・`battlePreparation.ts` と、デモ側の `demo/catalog.ts`・`demo/battles.ts`・`demo/selection.ts`・`demo/start.ts`、部品例、対戦fixtureとする。共有の `m04-catalog.json` は比較元から変更しない。試験は、カタログ・対戦store・準備・画面・E2Eの各層で、デモ専用カタログ、選出状態、対戦中の回帰、本番配信物への非混入を確認する。文書はREADME、本記録、Backlog原文とする。
+比較元は HEAD `c901dc3`。実装・データは共通の `BattleWorkspace.tsx` と、デモ側の `demo/catalog.ts`・`demo/battles.ts`・`demo/selection.ts`・`demo/start.ts`、部品例、対戦fixtureとする。共有の `m04-catalog.json` は比較元から変更しない。試験はカタログ・対戦store・準備・画面・E2Eの各層で、デモ専用カタログ、選出状態、対戦中の回帰、本番配信物への非混入を確認する。文書はREADME、本記録、Backlog原文とする。
 
-差分は300行を超える。主因は、6枠の合成構築、デモ専用カタログと選出規則の開発エントリへの隔離、受入条件の単体・画面・E2E回帰、対戦中の既存操作を守る回帰試験の追加である。別責務の実装は含まない。
+実装・データは300行、試験は382行、文書は57行、合計739行である。主因は6枠の合成構築、デモ専用カタログと選出規則の開発エントリへの隔離、受入条件の単体・画面・E2E回帰、対戦中の既存操作を守る回帰試験の追加である。別責務の実装は含まない。
