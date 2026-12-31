@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 
 const imageRoot =
   "https://raw.githubusercontent.com/PokeAPI/sprites/d7b009d97244ac1454f6ef44ed808ad5b9f8edab/sprites/pokemon";
@@ -27,7 +27,7 @@ test("部品一覧に本体ボタン・WorkspaceNavigation・PokemonFrameの例�
   const catalog = page.getByRole("region", { name: "部品名・状態" });
   await expect(catalog).toBeVisible();
   const entries = catalog.locator(":scope > .component-catalog-entry");
-  await expect(entries).toHaveCount(6);
+  await expect(entries).toHaveCount(7);
   await expect(entries.locator(":scope > h3")).toHaveText([
     "button",
     "WorkspaceNavigation",
@@ -35,6 +35,7 @@ test("部品一覧に本体ボタン・WorkspaceNavigation・PokemonFrameの例�
     "PartySelection",
     "BattlefieldPreview",
     "BattleDamageDisplay",
+    "BattleStateFields",
   ]);
 
   const buttonEntry = entries.nth(0);
@@ -405,4 +406,77 @@ test("BattleDamageDisplayの5状態・ダメージ範囲・警告を表示する
   );
   await expect(warning).not.toContainText("185–211");
   await expect(warning).not.toContainText("42–56");
+});
+
+test("BattleStateFieldsの仮想条件編集を実際の状態と別の例へ伝播させない", async ({
+  page,
+}) => {
+  await mockPokemonImages(page);
+  await page.goto(new URL("/components.html", process.env.PC_DEV_URL).href);
+
+  const entry = catalogEntry(page, "BattleStateFields");
+  const actual = catalogState(entry, "実際の状態");
+  const virtual = catalogState(entry, "仮想条件");
+  const preview = catalogState(
+    catalogEntry(page, "BattlefieldPreview"),
+    "交代後",
+  );
+  const stateSnapshot = (state: Locator) =>
+    state.evaluate((element) => ({
+      text: element.textContent,
+      controls: Array.from(
+        element.querySelectorAll("input, select"),
+        (control) =>
+          control instanceof HTMLInputElement
+            ? { type: control.type, value: control.value }
+            : {
+                value: (control as HTMLSelectElement).value,
+                text:
+                  (control as HTMLSelectElement).selectedOptions[0]
+                    ?.textContent ?? "",
+              },
+      ),
+    }));
+  const previewSnapshot = (field: Locator) =>
+    field.evaluate((element) => ({
+      text: element.textContent,
+      progress: Array.from(
+        element.querySelectorAll("progress"),
+        (progress) => ({
+          label: progress.getAttribute("aria-label"),
+          value: progress.value,
+          max: progress.max,
+        }),
+      ),
+      images: Array.from(element.querySelectorAll("img"), (image) =>
+        image.getAttribute("src"),
+      ),
+    }));
+  const actualBefore = await stateSnapshot(actual);
+  const previewBefore = await previewSnapshot(preview);
+
+  const weather = virtual.getByLabel("天候");
+  const ownReflect = virtual
+    .getByRole("group", { name: "自分の壁" })
+    .getByLabel("リフレクター");
+  const garchompHp = virtual
+    .getByRole("group", { name: /ガブリアス/ })
+    .getByLabel("正確HP");
+  await expect(weather).toHaveValue("rain");
+  await expect(ownReflect).toHaveValue("true");
+  await expect(garchompHp).toHaveValue("61");
+
+  await weather.selectOption("snow");
+  await ownReflect.selectOption("unknown");
+  await garchompHp.fill("45");
+  await garchompHp.blur();
+
+  await expect(weather).toHaveValue("snow");
+  await expect(ownReflect).toHaveValue("unknown");
+  await expect(garchompHp).toHaveValue("45");
+  await garchompHp.fill("200");
+  await garchompHp.blur();
+  await expect(garchompHp).toHaveValue("45");
+  expect(await stateSnapshot(actual)).toEqual(actualBefore);
+  expect(await previewSnapshot(preview)).toEqual(previewBefore);
 });
