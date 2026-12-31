@@ -864,6 +864,7 @@ for (const viewport of [
     ).toBeVisible();
 
     await reopenCatalogBattle(editable, "00000000-0000-4000-8000-000000000201");
+    await editable.getByText("選出中の計算を表示", { exact: true }).click();
     const calculationTargets = editable
       .getByRole("region", { name: "計算対象", exact: true })
       .getByRole("button");
@@ -881,17 +882,22 @@ for (const viewport of [
     await expect(editable).toContainText("この表示例では計算を実行しません。");
 
     await reopenCatalogBattle(editable, "00000000-0000-4000-8000-000000000101");
-    const reopenedTargets = editable
-      .getByRole("region", { name: "計算対象", exact: true })
-      .getByRole("button");
-    await expect(reopenedTargets.nth(0)).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
-    await expect(reopenedTargets.nth(1)).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
+    const reopenedTargets = editable.getByRole("region", {
+      name: "計算対象",
+      exact: true,
+    });
+    await expect(
+      reopenedTargets
+        .getByRole("group", { name: "自分の計算対象", exact: true })
+        .getByRole("button")
+        .first(),
+    ).toHaveAttribute("aria-pressed", "true");
+    await expect(
+      reopenedTargets
+        .getByRole("group", { name: "相手の計算対象", exact: true })
+        .getByRole("button")
+        .first(),
+    ).toHaveAttribute("aria-pressed", "true");
     await saveCatalogBattle(editable);
 
     expect(apiRequests).toEqual([]);
