@@ -7,20 +7,31 @@ import {
 } from "./battleLayout";
 import { workspaceStyles } from "./battlePresentationStyles";
 
-export function BattleColumns({ children }: { children: ReactNode }) {
+export function BattleColumns({
+  children,
+  persistLayout = true,
+}: {
+  children: ReactNode;
+  persistLayout?: boolean;
+}) {
   const [layout, setLayout] = useState<BattleLayout>({ own: 25, opponent: 25 });
   const [message, setMessage] = useState("");
   useEffect(() => {
+    if (!persistLayout) return;
     try {
       setLayout(readBattleLayout(window.localStorage));
     } catch {
       setMessage("幅の設定を読み込めません。初期値を使います。");
     }
-  }, []);
+  }, [persistLayout]);
   function resize(side: keyof BattleLayout, width: number) {
     try {
       const next = parseBattleLayout({ ...layout, [side]: width });
       setLayout(next);
+      if (!persistLayout) {
+        setMessage("");
+        return;
+      }
       try {
         saveBattleLayout(window.localStorage, next);
         setMessage("");

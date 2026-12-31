@@ -22,9 +22,9 @@
 
 2026年12月31日に現在の作業ツリーで次を確認した。
 
-- `TMPDIR="$PWD/test-results/tmp" ./node_modules/.bin/vitest run apps/web/src/demo/catalog.test.ts apps/web/src/demo/battles.test.ts apps/web/src/demo/data.test.ts apps/web/src/battleCalculationModel.test.ts` は4ファイル39件すべて成功した。日本語名・参照・タイプ相性、双方の計算入力、版不一致・種族・技・特性の参照欠損と攻撃技欠損、独立コピー、実API等への非接続を確認した。
-- 今回変更した `battles.ts` と `battles.test.ts` への `biome check`、および `node --run typecheck` は成功した。
-- `TMPDIR="$PWD/test-results/tmp" make check` では静的検査と単体935件中934件が成功したが、並列実行時に既存の `tests/battle-engine.test.ts` の性能試験が5秒でタイムアウトした。このファイルを個別に再実行すると12件すべて成功した。
+- `TMPDIR="$PWD/test-results/tmp" ./node_modules/.bin/vitest run apps/web/src/demo/catalog.test.ts apps/web/src/demo/battles.test.ts apps/web/src/demo/data.test.ts apps/web/src/battleCalculationModel.test.ts` は4ファイル44件、統合確認の `BattleWorkspace.test.tsx` と `BattleColumns.test.tsx` は2ファイル83件すべて成功した。日本語名・参照・タイプ相性、双方の計算入力、版不一致・種族・技・特性の参照欠損と攻撃技欠損、独立コピー、実API等への非接続を確認した。
+- 今回変更したファイルへの `biome check`、および `node --run typecheck` は成功した。
+- `make check` は親Runnerが実行する。標準検証を重複実行しない。
 - `make check-browser` と `node --run test:d1` は、ローカルのTCP待受制限があるため実行していない。既存CIの該当検査へ委ね、成功扱いとは記録しない。
 
-差分は比較元 `HEAD`（`49fefe15d80e`）に対して、実装・データ58行、試験224行、文書・仕様65行、合計347行（追加・削除を合算）。内訳は実装・データが `battleCalculationModel.ts`、`battles-v1.mjs`、`battles.ts`、`catalog.ts`、試験が `battles.test.ts`、`catalog.test.ts`、文書が `README.md`、本記録、Backlog原文29行である。旧モックの移植や別責務は含まない。
+差分は比較元 `origin/main`（`5b81766`）に対して、実装・データ57行、試験227行、文書・仕様64行、合計348行（追加・削除を合算）。内訳は実装・データが `battleCalculationModel.ts`、`battles-v1.mjs`、`battles.ts`、`catalog.ts`、試験が `battles.test.ts`、`catalog.test.ts`、文書が `README.md`、本記録、Backlog原文29行である。旧モックの移植や別責務は含まない。

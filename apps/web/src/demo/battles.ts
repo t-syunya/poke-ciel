@@ -3,15 +3,37 @@ import {
   battleSchema,
   checkBattleStart,
 } from "../../../../packages/domain/src/battle";
+import {
+  assertBattleTransition,
+  type BattleEditor,
+  createBattleEditor,
+  parseBattleEditor,
+} from "../../../../packages/domain/src/battle-editor";
 import { uuidSchema } from "../../../../packages/domain/src/index";
+import { verifyCatalog } from "../../../../packages/master/src/browser.mjs";
 import { checkTeam } from "../../../../packages/master/src/catalog.mjs";
 import catalogFixture from "../../../../tests/fixtures/m04-catalog.json";
 import battleFixture from "./battles-v1.mjs";
 import { validateDemoBattleCatalog } from "./catalog";
 
+export type DemoLocalBattle = {
+  id: string;
+  sequence: number;
+  editor: BattleEditor;
+};
+
 export type DemoBattleStore = {
-  list(): Promise<Battle[]>;
-  load(id: string): Promise<Battle | null>;
+  list(): Promise<DemoLocalBattle[]>;
+  load(id: string): Promise<DemoLocalBattle | null>;
+  loadCatalog(
+    version: string,
+  ): Promise<Awaited<ReturnType<typeof verifyCatalog>>>;
+  save(
+    id: string,
+    expectedSequence: number | null,
+    input: unknown,
+  ): Promise<DemoLocalBattle>;
+  close(): void;
 };
 
 export async function validateDemoBattles(
@@ -55,15 +77,69 @@ export async function validateDemoBattles(
 }
 
 export async function createDemoBattleStore(): Promise<DemoBattleStore> {
-  const battles = await validateDemoBattles(battleFixture, catalogFixture);
+  const catalog = await verifyCatalog(catalogFixture).catch(() => {
+    throw new TypeError("Invalid demo battle data");
+  });
+  const battles = await validateDemoBattles(battleFixture, catalog);
+  const rows = new Map<string, DemoLocalBattle>(
+    battles.map((battle) => [
+      battle.id,
+      { id: battle.id, sequence: 0, editor: createBattleEditor(battle) },
+    ]),
+  );
+  let closed = false;
+  const assertOpen = () => {
+    if (closed) throw new Error("Demo battle store closed");
+  };
   return {
     async list() {
-      return structuredClone(battles);
+      assertOpen();
+      return structuredClone([...rows.values()]);
     },
     async load(id) {
       const battleId = uuidSchema.parse(id);
-      const battle = battles.find((candidate) => candidate.id === battleId);
-      return battle ? structuredClone(battle) : null;
+      assertOpen();
+      const row = rows.get(battleId);
+      return row ? structuredClone(row) : null;
+    },
+    async loadCatalog(version) {
+      assertOpen();
+      if (version !== catalog.dataVersion)
+        throw new TypeError("Demo catalog version mismatch");
+      return structuredClone(catalog);
+    },
+    async save(id, expectedSequence, input) {
+      const battleId = uuidSchema.parse(id);
+      const editor = parseBattleEditor(input);
+      if (editor.battle.id !== battleId)
+        throw new TypeError("Battle identity mismatch");
+      if (
+        expectedSequence !== null &&
+        (!Number.isSafeInteger(expectedSequence) || expectedSequence < 0)
+      )
+        throw new TypeError("Invalid local sequence");
+      assertOpen();
+      const saved = rows.get(battleId);
+      if ((saved?.sequence ?? null) !== expectedSequence)
+        throw new Error("Local battle conflict");
+      if (
+        saved &&
+        JSON.stringify(saved.editor.battle) !== JSON.stringify(editor.battle)
+      )
+        assertBattleTransition(saved.editor.battle, editor.battle);
+      if (saved && saved.editor.battle.revision !== editor.battle.revision)
+        throw new TypeError("Local edit cannot acknowledge a revision");
+      const sequence = expectedSequence === null ? 0 : expectedSequence + 1;
+      if (!Number.isSafeInteger(sequence))
+        throw new TypeError("Local sequence overflow");
+      const row = { id: battleId, sequence, editor };
+      rows.set(battleId, structuredClone(row));
+      return structuredClone(row);
+    },
+    close() {
+      if (closed) return;
+      closed = true;
+      rows.clear();
     },
   };
 }

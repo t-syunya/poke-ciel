@@ -1,15 +1,25 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, expect, expectTypeOf, it } from "vitest";
-import type { Battle } from "../../../../packages/domain/src/battle";
+import {
+  type Battle,
+  finishBattle,
+  setSelection,
+} from "../../../../packages/domain/src/battle";
+import {
+  createBattleEditor,
+  editBattle,
+} from "../../../../packages/domain/src/battle-editor";
 import {
   showdownIdSchema,
   uuidSchema,
 } from "../../../../packages/domain/src/index";
 import rawCatalog from "../../../../tests/fixtures/m04-catalog.json";
+import type { BattleLocal } from "../battleLocal";
 import {
   createDemoBattleStore,
   type DemoBattleStore,
+  type DemoLocalBattle,
   validateDemoBattles,
 } from "./battles";
 import rawBattles from "./battles-v1.mjs";
@@ -17,6 +27,7 @@ import rawBattles from "./battles-v1.mjs";
 const expectedBattles = cloneFixture(rawBattles);
 const presentBattle = expectedBattles[0];
 assert(presentBattle);
+const expectedRows = expectedBattles.map(rowFromBattle);
 
 const presentIds = new Set(expectedBattles.map(({ id }) => id.toLowerCase()));
 const missingId = [
@@ -25,10 +36,14 @@ const missingId = [
 ].find((id) => !presentIds.has(id));
 assert(missingId);
 
-expectTypeOf<DemoBattleStore>().toEqualTypeOf<{
-  list(): Promise<Battle[]>;
-  load(id: string): Promise<Battle | null>;
+expectTypeOf<DemoLocalBattle>().toEqualTypeOf<{
+  id: string;
+  sequence: number;
+  editor: ReturnType<typeof createBattleEditor>;
 }>();
+expectTypeOf<DemoBattleStore>().toMatchTypeOf<
+  Pick<BattleLocal, "list" | "load" | "save" | "close">
+>();
 expectTypeOf(createDemoBattleStore).returns.toEqualTypeOf<
   Promise<DemoBattleStore>
 >();
@@ -87,31 +102,46 @@ describe("demo battle store", () => {
       ).rejects.toBeInstanceOf(TypeError);
   });
 
-  it("exposes only list and load", async () => {
+  it("exposes list, load, loadCatalog, save, and close", async () => {
     const store = await createDemoBattleStore();
 
     expect(typeof store.list).toBe("function");
     expect(typeof store.load).toBe("function");
-    expect("save" in store).toBe(false);
+    expect(typeof store.loadCatalog).toBe("function");
+    expect(typeof store.save).toBe("function");
+    expect(typeof store.close).toBe("function");
+    expect("adopt" in store).toBe(false);
+    expect("recover" in store).toBe(false);
   });
 
-  it("lists an ordered, independent copy of the fixture", async () => {
+  it("loads only the catalog matching the recorded version", async () => {
+    const store = await createDemoBattleStore();
+
+    await expect(store.loadCatalog("m04-synthetic")).resolves.toEqual(
+      rawCatalog,
+    );
+    await expect(store.loadCatalog("other")).rejects.toThrow(
+      "Demo catalog version mismatch",
+    );
+  });
+
+  it("lists ordered, independent initial editors", async () => {
     const store = await createDemoBattleStore();
     const pending = store.list();
 
     expect(pending).toBeInstanceOf(Promise);
     const listed = await pending;
-    expect(listed).toEqual(expectedBattles);
-    const listedBattle = listed[0];
-    assert(listedBattle);
+    expect(listed).toEqual(expectedRows);
+    const listedRow = listed[0];
+    assert(listedRow);
 
-    listedBattle.own.length = 0;
-    listedBattle.revision += 1;
+    listedRow.editor.battle.own.length = 0;
+    listedRow.editor.battle.revision += 1;
     listed.splice(1);
 
     expect(rawBattles).toEqual(expectedBattles);
     const reloaded = await store.list();
-    expect(reloaded).toEqual(expectedBattles);
+    expect(reloaded).toEqual(expectedRows);
     expect(reloaded).not.toBe(listed);
     expect(reloaded[0]).not.toBe(listed[0]);
   });
@@ -125,17 +155,126 @@ describe("demo battle store", () => {
 
     expect(pending).toBeInstanceOf(Promise);
     const loaded = await pending;
-    expect(loaded).toEqual(presentBattle);
+    expect(loaded).toEqual(expectedRows[0]);
     expect(loaded).not.toBe(listed);
     assert(loaded);
 
-    loaded.own.length = 0;
-    loaded.revision += 1;
+    loaded.editor.battle.own.length = 0;
+    loaded.editor.battle.revision += 1;
 
     const reloaded = await store.load(presentBattle.id);
-    expect(reloaded).toEqual(presentBattle);
+    expect(reloaded).toEqual(expectedRows[0]);
     expect(reloaded).not.toBe(loaded);
-    expect(await store.list()).toEqual(expectedBattles);
+    expect(await store.list()).toEqual(expectedRows);
+  });
+
+  it("keeps edit order, reloads saves, and rejects stale versions", async () => {
+    const store = await createDemoBattleStore();
+    const initial = await store.load(presentBattle.id);
+    assert(initial);
+    const own = initial.editor.battle.own[0];
+    assert(own);
+    const firstEditor = editBattle(
+      initial.editor,
+      setSelection(initial.editor.battle, "own", own.id, {
+        status: "unknown",
+        order: null,
+      }),
+    );
+    const first = await store.save(presentBattle.id, 0, firstEditor);
+    expect(first.sequence).toBe(1);
+    expect(first.editor).toEqual(firstEditor);
+    expect(await store.load(presentBattle.id)).toEqual(first);
+
+    const secondEditor = editBattle(
+      first.editor,
+      finishBattle(first.editor.battle, {
+        outcome: "win",
+        reason: "合成対戦の終了",
+        tags: ["デモ"],
+        memo: "",
+        finishedAt: "2026-12-31T00:00:00.000Z",
+      }),
+    );
+    const second = await store.save(presentBattle.id, 1, secondEditor);
+    expect(second.sequence).toBe(2);
+    expect(await store.load(presentBattle.id)).toEqual(second);
+
+    const stale = editBattle(
+      first.editor,
+      setSelection(first.editor.battle, "own", own.id, {
+        status: "selected",
+        order: 1,
+      }),
+    );
+    const staleBefore = structuredClone(stale);
+    await expect(store.save(presentBattle.id, 1, stale)).rejects.toThrow(
+      "Local battle conflict",
+    );
+    expect(stale).toEqual(staleBefore);
+    expect(await store.load(presentBattle.id)).toEqual(second);
+  });
+
+  it("creates absent rows only once and rejects repeated inserts", async () => {
+    const store = await createDemoBattleStore();
+    const battle = structuredClone(presentBattle);
+    battle.id = uuidSchema.parse(missingId);
+    const input = createBattleEditor(battle);
+
+    await expect(store.save(missingId, 0, input)).rejects.toThrow(
+      "Local battle conflict",
+    );
+
+    const saved = await store.save(missingId, null, input);
+    expect(saved.sequence).toBe(0);
+    expect(saved.editor).toEqual(input);
+    expect(await store.load(missingId)).toEqual(saved);
+
+    const own = input.battle.own[0];
+    assert(own);
+    const changed = editBattle(
+      input,
+      setSelection(input.battle, "own", own.id, {
+        status: "unknown",
+        order: null,
+      }),
+    );
+    const changedBefore = structuredClone(changed);
+    await expect(store.save(missingId, null, changed)).rejects.toThrow(
+      "Local battle conflict",
+    );
+    expect(changed).toEqual(changedBefore);
+    expect(await store.load(missingId)).toEqual(saved);
+  });
+
+  it("rejects invalid saves without changing stored rows", async () => {
+    const store = await createDemoBattleStore();
+    const before = await store.list();
+    const loaded = await store.load(presentBattle.id);
+    assert(loaded);
+    const wrongId = fixtureBattle();
+    wrongId.id = uuidSchema.parse(missingId);
+
+    await expect(
+      store.save(presentBattle.id, 0, createBattleEditor(wrongId)),
+    ).rejects.toBeInstanceOf(TypeError);
+    await expect(
+      store.save(presentBattle.id, -1, loaded.editor),
+    ).rejects.toBeInstanceOf(TypeError);
+    await expect(
+      store.save(presentBattle.id, 0, { invalid: true }),
+    ).rejects.toBeInstanceOf(TypeError);
+    const changedStart = structuredClone(loaded.editor);
+    changedStart.battle.startedAt = "2026-12-31T00:00:00.000Z";
+    await expect(
+      store.save(presentBattle.id, 0, changedStart),
+    ).rejects.toBeInstanceOf(TypeError);
+    const changedRevision = structuredClone(loaded.editor);
+    changedRevision.battle.revision += 1;
+    await expect(
+      store.save(presentBattle.id, 0, changedRevision),
+    ).rejects.toBeInstanceOf(TypeError);
+    expect(await store.list()).toEqual(before);
   });
 
   it("returns null for a valid but absent id", async () => {
@@ -157,6 +296,22 @@ describe("demo battle store", () => {
     await expect(pending).rejects.toBeInstanceOf(TypeError);
   });
 
+  it("rejects all operations after close", async () => {
+    const store = await createDemoBattleStore();
+    const loaded = await store.load(presentBattle.id);
+    assert(loaded);
+
+    store.close();
+    store.close();
+    await expect(store.list()).rejects.toThrow("Demo battle store closed");
+    await expect(store.load(presentBattle.id)).rejects.toThrow(
+      "Demo battle store closed",
+    );
+    await expect(
+      store.save(presentBattle.id, 0, loaded.editor),
+    ).rejects.toThrow("Demo battle store closed");
+  });
+
   it("has no persistence, browser API, or normal sync connection", async () => {
     const store = await createDemoBattleStore();
     const source = readFileSync(
@@ -164,7 +319,8 @@ describe("demo battle store", () => {
       "utf8",
     );
 
-    expect(store).not.toHaveProperty("save");
+    expect(store).not.toHaveProperty("adopt");
+    expect(store).not.toHaveProperty("recover");
     expect(source).not.toMatch(
       /\b(?:localStorage|sessionStorage|indexedDB|fetch|XMLHttpRequest|WebSocket|BroadcastChannel|EventSource)\b|\bcaches\s*\.|navigator\s*\.\s*(?:serviceWorker|storage)|document\s*\.\s*cookie/,
     );
@@ -190,4 +346,8 @@ function firstOpponent(battle: Battle) {
   const opponent = battle.opponent[0];
   assert(opponent);
   return opponent;
+}
+
+function rowFromBattle(battle: Battle): DemoLocalBattle {
+  return { id: battle.id, sequence: 0, editor: createBattleEditor(battle) };
 }

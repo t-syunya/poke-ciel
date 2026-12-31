@@ -118,3 +118,25 @@ it("右スライダーで3列目を変更し、保存拒否でも幅変更を維
     "幅は変更しましたが、端末への設定保存に失敗しました。",
   );
 });
+
+it("端末設定の永続化を無効にすると読み書きせず、幅だけを保持する", () => {
+  const getItem = vi.fn();
+  const setItem = vi.fn();
+  vi.stubGlobal("window", { localStorage: { getItem, setItem } });
+  const props = { children: "対戦内容", persistLayout: false };
+  const render = () => {
+    hooks.cursor = 0;
+    return elements(BattleColumns(props));
+  };
+  render();
+  hooks.effects[0]?.();
+  const sliders = render().filter((e) => e.type === "input");
+  sliders[0]?.props.onChange?.({ target: { value: "30" } });
+  expect(render().find((e) => e.type === "div")?.props.style).toEqual({
+    display: "grid",
+    gridTemplateColumns: "minmax(0, 30fr) minmax(0, 45fr) minmax(0, 25fr)",
+    gap: "1rem",
+  });
+  expect(getItem).not.toHaveBeenCalled();
+  expect(setItem).not.toHaveBeenCalled();
+});

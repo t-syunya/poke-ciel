@@ -180,7 +180,10 @@ describe("demo battle catalog", () => {
 });
 
 async function demoBattle() {
-  const [battle] = await (await createDemoBattleStore()).list();
-  assert(battle);
-  return { battle, catalog: await createDemoBattleCatalog() };
+  const [entry] = await (await createDemoBattleStore()).list();
+  assert(entry);
+  return {
+    battle: entry.editor.battle,
+    catalog: await createDemoBattleCatalog(),
+  };
 }
