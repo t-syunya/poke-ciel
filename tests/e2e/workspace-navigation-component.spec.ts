@@ -48,7 +48,7 @@ test("認証なしの制御用親部品でTabとEnter・Spaceにより往復し�
 }) => {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  await page.goto(new URL("navigation-test.html", process.env.PC_DEV_URL).href);
+  await page.goto(new URL("/components.html", process.env.PC_DEV_URL).href);
   await expect(navigation(page).getByRole("button")).toHaveText(
     destinations.map(([, label]) => label),
   );

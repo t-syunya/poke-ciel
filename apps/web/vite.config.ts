@@ -37,9 +37,13 @@ export default defineConfig({
       name: "versioned-offline-shell",
       apply: "build",
       moduleParsed({ id }) {
-        // 合成データを含むモジュールは、配信物にもオフラインキャッシュにも入れない。
-        if (/\/apps\/web\/(demo\.html|src\/demo\/)/.test(id)) {
-          this.error("開発用デモが本番ビルドから参照されています。");
+        // 開発専用の画面と合成データは、配信物にもオフラインキャッシュにも入れない。
+        if (
+          /\/apps\/web\/(demo\.html|src\/demo\/|components\.html|src\/components\/)/.test(
+            id,
+          )
+        ) {
+          this.error("開発専用の画面が本番ビルドから参照されています。");
         }
       },
       generateBundle(_, bundle) {

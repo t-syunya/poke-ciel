@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>PokéCiel 開発用部品一覧・合成データ</title>
+  </head>
+  <body>
+    <h1>開発用部品一覧・合成データ</h1>
+    <main id="components" role="status">準備中です。</main>
+    <script type="module">
+      const root = document.getElementById("components");
+      import("./src/components/start.tsx")
+        .then(({ start }) => start(root))
+        .catch(() => {
+          root.textContent = "部品一覧を開始できませんでした。";
+        });
+    </script>
+  </body>
+</html>
