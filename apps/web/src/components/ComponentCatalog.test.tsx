@@ -3,6 +3,12 @@ import { describe, expect, it } from "vitest";
 import { ComponentCatalog, type ComponentExample } from "./ComponentCatalog";
 import { componentExamples } from "./examples";
 
+const imageRoot =
+  "https://raw.githubusercontent.com/PokeAPI/sprites/d7b009d97244ac1454f6ef44ed808ad5b9f8edab/sprites/pokemon";
+const imagePattern = new RegExp(
+  `^${imageRoot.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/(?:versions/generation-ix/champions/icons|other/official-artwork)/[0-9]+[.]png$`,
+);
+
 function exampleNamed(name: string) {
   const example = componentExamples.find((entry) => entry.name === name);
   if (!example) throw new Error(`Missing example: ${name}`);
@@ -11,7 +17,11 @@ function exampleNamed(name: string) {
 
 describe("ComponentCatalog", () => {
   it("最初の例の実buttonで通常と無効を表示する", () => {
-    expect(componentExamples[0]?.name).toBe("button");
+    expect(componentExamples.map(({ name }) => name)).toEqual([
+      "button",
+      "WorkspaceNavigation",
+      "PokemonFrame",
+    ]);
     const example = exampleNamed("button");
     expect(example.states.map(({ name }) => name)).toEqual(["通常", "無効"]);
 
@@ -66,5 +76,61 @@ describe("ComponentCatalog", () => {
     expect(markup).toContain('aria-current="page"');
     expect(markup).toContain('id="workspace-battle"');
     expect(markup).toContain("対戦の内容");
+  });
+});
+
+describe("PokemonFrameExample", () => {
+  const pokemonFrame = exampleNamed("PokemonFrame");
+  const renderState = (name: string) => {
+    const state = pokemonFrame.states.find((entry) => entry.name === name);
+    if (!state) throw new Error(`Missing state: ${name}`);
+    const examples = [{ name: "PokemonFrame", states: [state] }];
+    return renderToStaticMarkup(<ComponentCatalog examples={examples} />);
+  };
+  const progressTag = (markup: string) =>
+    markup.match(/<progress\b[^>]*>/)?.[0] ?? "";
+
+  it("6状態のHP値とゲージを契約順に区別して表示する", () => {
+    expect(pokemonFrame.states.map(({ name }) => name)).toEqual([
+      "満タン",
+      "残り1",
+      "瀕死",
+      "HP不明",
+      "長い名前",
+      "画像欠損",
+    ]);
+    for (const [name, label, value] of [
+      ["満タン", "HP: 200 / 200", "200"],
+      ["残り1", "HP: 1 / 200", "1"],
+      ["瀕死", "HP: 0 / 200", "0"],
+    ] as const) {
+      const html = renderState(name);
+      expect(html).toContain(label);
+      expect(progressTag(html)).toContain(`value="${value}"`);
+      expect(progressTag(html)).toContain('max="200"');
+    }
+    const unknown = renderState("HP不明");
+    expect(unknown).toContain("HP: 不明");
+    expect(unknown).toContain("HPゲージ未確認");
+    expect(unknown).not.toContain("<progress");
+    expect(renderState("瀕死")).not.toContain("HP: 不明");
+  });
+
+  it("長い名前と固定画像URLを表示し、画像失敗例も登録済みURLを使う", () => {
+    expect(renderState("長い名前")).toContain(
+      "とても長い名前のポケモンでカードの折り返しを確認するための見本",
+    );
+    const rendered = pokemonFrame.states
+      .map(({ name }) => renderState(name))
+      .join("");
+    const sources = Array.from(
+      rendered.matchAll(/<img\b[^>]*\bsrc="([^"]+)"/g),
+      (match) => match[1] ?? "",
+    );
+    expect(sources).toHaveLength(6);
+    expect(sources.every((src) => imagePattern.test(src))).toBe(true);
+    expect(renderState("画像欠損")).toContain(
+      `src="${imageRoot}/versions/generation-ix/champions/icons/445.png"`,
+    );
   });
 });
