@@ -179,6 +179,21 @@ test("開発用デモの選出画面で6枠から3体を順に選び、開始す
   await expect(own.locator("fieldset").nth(0)).toContainText("選出順: 2番目");
   await expect(own.locator("fieldset").nth(4)).toContainText("選出順: 3番目");
 
+  const opponent = page.getByRole("region", { name: "相手の6枠", exact: true });
+  const opponentSlot1 = opponent.getByRole("combobox", {
+    name: "相手枠1",
+    exact: true,
+  });
+  const opponentSpecies = await opponentSlot1.inputValue();
+  await opponentSlot1.selectOption("");
+  await expect(start).toBeDisabled();
+  await expect(workspace).toContainText("相手を1体以上入力してください。");
+  await expect(selects.nth(2)).toHaveValue("selected");
+  await expect(selects.nth(0)).toHaveValue("selected");
+  await expect(selects.nth(4)).toHaveValue("selected");
+  await opponentSlot1.selectOption(opponentSpecies);
+  await expect(start).toBeEnabled();
+
   await selects.nth(0).selectOption("not-selected");
   await expect(start).toBeDisabled();
   await expect(own.locator("fieldset").nth(4)).toContainText("選出順: 2番目");

@@ -5420,6 +5420,25 @@ it("デモ選出画面は6枠から順に3体を選び、解除後の繰上げ�
       );
       return text(fieldsets[index]?.props.children);
     };
+    const opponentChoice = () =>
+      elements(render()).find(
+        (element) =>
+          element.type === CatalogChoice &&
+          (element.props as { label?: string }).label === "相手枠1",
+      ) as unknown as ReactElement<{ onChange: (value: string) => void }>;
+    const opponentSpecies = current.battle.opponent[0]?.speciesId;
+    if (!opponentSpecies) throw new Error("Opponent species required");
+
+    elements(own())
+      .filter(
+        (element) =>
+          element.type === "button" &&
+          text(element.props.children).endsWith("を場に出す"),
+      )[3]
+      ?.props.onClick?.();
+    expect(current.battle.latest?.activeSlots.own).toEqual([
+      current.battle.own[3]?.id,
+    ]);
 
     expect(selects()).toHaveLength(6);
     expect(button(render(), "対戦開始").props.disabled).toBe(true);
@@ -5440,19 +5459,40 @@ it("デモ選出画面は6枠から順に3体を選び、解除後の繰上げ�
     expect(slotText(4)).toContain("選出順: 3番目");
     expect(button(render(), "対戦開始").props.disabled).toBe(false);
 
+    const ownBeforeOpponent = structuredClone(current.battle.own);
+    opponentChoice().props.onChange("");
+    expect(current.battle.opponent).toEqual(Array(6).fill(null));
+    expect(current.battle.own).toEqual(ownBeforeOpponent);
+    expect(button(render(), "対戦開始").props.disabled).toBe(true);
+    expect(text(render())).toContain("相手を1体以上入力してください。");
+    opponentChoice().props.onChange(opponentSpecies);
+    expect(button(render(), "対戦開始").props.disabled).toBe(false);
+
+    selects()[2]?.props.onChange?.({ target: { value: "not-selected" } });
+    expect(current.battle.own.map((member) => member?.selection.order)).toEqual(
+      [1, null, null, null, 2, null],
+    );
+    selects()[2]?.props.onChange?.({ target: { value: "selected" } });
+    expect(current.battle.own.map((member) => member?.selection.order)).toEqual(
+      [1, null, 3, null, 2, null],
+    );
+
     const opponent = structuredClone(current.battle.opponent);
     selects()[0]?.props.onChange?.({ target: { value: "not-selected" } });
     expect(button(render(), "対戦開始").props.disabled).toBe(true);
-    expect(slotText(2)).toContain("選出順: 1番目");
-    expect(slotText(4)).toContain("選出順: 2番目");
+    expect(slotText(4)).toContain("選出順: 1番目");
+    expect(slotText(2)).toContain("選出順: 2番目");
     expect(current.battle.opponent).toEqual(opponent);
 
     selects()[1]?.props.onChange?.({ target: { value: "selected" } });
     expect(current.battle.own.map((member) => member?.selection.order)).toEqual(
-      [null, 3, 1, null, 2, null],
+      [null, 3, 2, null, 1, null],
     );
     button(render(), "対戦開始").props.onClick?.();
     expect(current.battle.status).toBe("active");
+    expect(current.battle.latest?.activeSlots.own).toEqual([
+      current.battle.own[4]?.id,
+    ]);
     expect(current.battle.opponent).toEqual(opponent);
 
     const activeOrder = fieldsByLabelAll(own(), "選出順");

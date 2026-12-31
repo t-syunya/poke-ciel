@@ -783,7 +783,23 @@ export function BattleEditorView({
       });
       return;
     }
-    apply((editor) => editBattle(editor, activateBattle(editor.battle)));
+    apply((editor) => {
+      if (!preparingSelectionPolicy)
+        return editBattle(editor, activateBattle(editor.battle));
+      const starter = editor.battle.own.find(
+        (member) =>
+          member?.selection.status === "selected" &&
+          member.selection.order === 1,
+      );
+      const latest = structuredClone(editor.battle.latest);
+      if (!starter || !latest)
+        throw new TypeError("Battle starter unavailable");
+      latest.activeSlots.own = [starter.id];
+      return editBattle(
+        editor,
+        activateBattle(setLatestState(editor.battle, latest)),
+      );
+    });
   };
   const [ownSection, knownSection] = (["own", "opponent"] as const).map(
     (side) => (
