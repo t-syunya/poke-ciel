@@ -6,7 +6,7 @@
 例の起動方法と追加方法をREADMEに明記し、画面証跡をCI成果物として回収できるようにする。
 
 対象は `tests/e2e/component-catalog.spec.ts`、`apps/web/src/components/examples/battleWorkspace.tsx`、
-`README.md`、`.github/workflows/ci.yml`、本記録とする。本体部品、公開API、DB、認証、保存、同期、本番配信、依存関係は変更しない。
+`BattleCalculation.tsx`、`BattleWorkspace.tsx`、`README.md`、`.github/workflows/ci.yml`、本記録とする。本体の既定動作、公開API、DB、認証、保存、同期、本番配信、依存関係は変更しない。
 
 ## 起動と例の追加
 
@@ -21,7 +21,7 @@
 
 ## 回帰確認
 
-- `tests/e2e/component-catalog.spec.ts` で、1440x900と390x844の各幅について9例・全状態が表示されることを確認する。`BattleWorkspace` は読み取り専用・メモリ内保存の両領域が準備完了してから計測し、実Workerを起動しないことも確認する。
+- `tests/e2e/component-catalog.spec.ts` で、1440x900と390x844の各幅について9例・全状態が表示されることを確認する。`BattleWorkspace` は読み取り専用・メモリ内保存の両領域が準備完了してから計測し、計算対象の選択・保存対戦の再読込・最大HP保存後も実Worker、実API、永続保存を使わないことを確認する。
 - 本体の固定URL画像が読み込まれていること、ページと各例・状態・プレビューに横溢れがないこと、長い個体名が折り返されることを確認する。
 - 表示中で有効な操作要素を集計し、Tabで全要素へ到達できること、代表操作として `PartySelection` をSpaceで選出し、`WorkspaceNavigation` をEnterで切り替えられることを確認する。無効化は親fieldsetを含むブラウザの判定に従い、折りたたみの`summary`も対象に含める。
 - 各幅の全体画像を `task-130-catalog-1440.png` と `task-130-catalog-390.png` として `test.info().outputPath()` に保存する。
@@ -37,8 +37,8 @@
 
 ## 検証結果
 
-- `vitest run apps/web/src/components/ComponentCatalog.test.tsx apps/web/src/BattleWorkspace.test.tsx --coverage.enabled=false` は97件成功した。
-- `biome check tests/e2e/component-catalog.spec.ts`、`node --run typecheck`、`node --run build` は成功した。ビルドには既存の500 kB超チャンク警告がある。
+- `vitest run apps/web/src/battleCalculationModel.test.ts apps/web/src/components/ComponentCatalog.test.tsx apps/web/src/BattleWorkspace.test.tsx --coverage.enabled=false` は115件成功した。
+- 変更したTypeScript 5ファイルの `biome check`、ルートとWebの `tsc --noEmit`、`vite build` は成功した。ビルドには既存の500 kB超チャンク警告がある。
 - `apps/web/components.html` から `components/start.tsx`、`components/examples/` をたどる表示経路は、合成入力と固定画像URLだけを使い、実API、ログイン、永続保存、同期へ接続しないことをソース確認した。
 - 本番配信・PWAに含まれないことは、`apps/web/vite.config.ts` が開発用ファイルの参照をビルド時に拒否し、PWAのキャッシュ対象をビルド生成物から作る設定であることと、`node --run build` が成功したことで確認した。
 - `playwright test tests/e2e/component-catalog.spec.ts --project=chromium --list` は10件を認識した。
@@ -47,5 +47,5 @@
 
 ## 変更規模
 
-比較元は分岐元の `origin/main` `5422a9a`。実差分は419行（追加384・削除35）。内訳はCI設定7行、E2E試験299行、カタログ用`BattleWorkspace`例25行、README 8行（追加5・削除3）、本記録51行、Backlog取込29行。
-見積もり207行と目安300行を超えるが、同じ受入条件の実装と回帰試験に限定している。超過は2幅の画面証跡・全状態可視・遅延画像・キーボード・API/Worker/永続保存なしに加え、9例への追随、`BattleWorkspace`の非同期完了待ち、読み取り専用のfieldset・`:disabled`・`summary`を含むTab検証、実Workerを起動しない合成入力の回帰確認による。本体コード（カタログ例を除く）、依存関係、公開API・DBは変更していない。
+比較元はmain取り込み後の `origin/main` `c901dc3`（当初の分岐元は `5422a9a`）。実差分は487行（追加450・削除37）。内訳はCI設定7行、README 8行（追加5・削除3）、実装13行（`BattleCalculation`・`BattleWorkspace`・カタログ例）、試験379行（単体19、E2E 360）、本記録51行、Backlog取込29行。
+見積もり207行と目安300行を超えるが、同じ受入条件の実装と回帰試験に限定している。超過は2幅の画面証跡・全状態可視・遅延画像・キーボード・API/Worker/永続保存なしに加え、9例への追随、`BattleWorkspace`の非同期完了待ち、計算対象選択・保存対戦再読込後のWorker未起動、最大HP保存後のAPI／ストレージ検査、読み取り専用のfieldset・`:disabled`・`summary`を含むTab検証による。本体の既定動作、依存関係、公開API・DBは変更していない。

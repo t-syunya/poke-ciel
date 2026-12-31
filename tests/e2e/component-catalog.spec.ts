@@ -196,6 +196,7 @@ async function waitForCatalogBattleWorkspaces(page: Page) {
   await expect(
     readonly.getByLabel("最大HP", { exact: true }).first(),
   ).toBeDisabled();
+  await expect(readonly).toContainText("この表示例では計算を実行しません。");
 
   const editable = catalogState(entry, "メモリ内保存").getByRole("region", {
     name: "対戦ワークスペース",
@@ -208,7 +209,35 @@ async function waitForCatalogBattleWorkspaces(page: Page) {
   await expect(
     editable.getByLabel("最大HP", { exact: true }).first(),
   ).toBeEnabled();
+  await expect(editable).toContainText("この表示例では計算を実行しません。");
   return { readonly, editable };
+}
+
+async function reopenCatalogBattle(editable: Locator, id: string) {
+  const input = editable.getByLabel("保存対戦ID", { exact: true });
+  if (!(await input.isVisible())) {
+    await editable
+      .getByText("保存対戦IDを確認・入力する", { exact: true })
+      .click();
+  }
+  await input.fill(id);
+  await editable.getByRole("button", { name: "開く", exact: true }).click();
+  await expect(editable).toContainText(
+    "保存内容をメモリ内のデモ記録から復元しました。デモ終了時に破棄されます。",
+  );
+}
+
+async function saveCatalogBattle(editable: Locator) {
+  await editable.getByLabel("最大HP", { exact: true }).first().fill("156");
+  await editable
+    .getByRole("heading", {
+      name: "対戦ワークスペース",
+      exact: true,
+    })
+    .click();
+  await expect(editable).toContainText(
+    "メモリ内のデモ記録に保存しました。デモ終了時に破棄されます。",
+  );
 }
 
 test("BattleWorkspaceは合成初期状態を表示し、状態に応じて編集を制御する", async ({
@@ -223,17 +252,7 @@ test("BattleWorkspaceは合成初期状態を表示し、状態に応じて編�
   await expect(readonlyWorkspace).toContainText("試験乙");
 
   const editableWorkspace = editable;
-  const maxHp = editableWorkspace.getByLabel("最大HP", { exact: true }).first();
-  await maxHp.fill("156");
-  await editableWorkspace
-    .getByRole("heading", {
-      name: "対戦ワークスペース",
-      exact: true,
-    })
-    .click();
-  await expect(editableWorkspace).toContainText(
-    "メモリ内のデモ記録に保存しました。デモ終了時に破棄されます。",
-  );
+  await saveCatalogBattle(editableWorkspace);
 });
 
 test("PartySelectionの選出・解除・選出順を各状態内だけで更新し通知する", async ({
@@ -680,7 +699,7 @@ for (const viewport of [
     const entries = catalog.locator(":scope > .component-catalog-entry");
     await expect(catalog).toBeVisible();
     await expect(entries).toHaveCount(exampleNames.length);
-    await waitForCatalogBattleWorkspaces(page);
+    const { editable } = await waitForCatalogBattleWorkspaces(page);
     for (const entry of await entries.all()) {
       await expect(entry).toBeVisible();
       const states = await entry.locator(".component-catalog-state").all();
@@ -769,9 +788,12 @@ for (const viewport of [
         const visible = elements.filter((element) => {
           const rect = element.getBoundingClientRect();
           const style = getComputedStyle(element);
+          const nativeControl = element.matches(
+            'a[href], button, input:not([type="hidden"]), select, textarea, details > summary:first-of-type',
+          );
           return (
             !element.matches(":disabled") &&
-            (element as HTMLElement).tabIndex >= 0 &&
+            (nativeControl || (element as HTMLElement).tabIndex >= 0) &&
             rect.width > 0 &&
             rect.height > 0 &&
             style.display !== "none" &&
@@ -834,6 +856,37 @@ for (const viewport of [
     await expect(
       page.getByLabel("履歴の未送信入力", { exact: true }),
     ).toBeVisible();
+
+    await reopenCatalogBattle(editable, "00000000-0000-4000-8000-000000000201");
+    const calculationTargets = editable
+      .getByRole("region", { name: "計算対象", exact: true })
+      .getByRole("button");
+    await expect(calculationTargets).toHaveCount(2);
+    await calculationTargets.nth(0).click();
+    await calculationTargets.nth(1).click();
+    await expect(calculationTargets.nth(0)).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(calculationTargets.nth(1)).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(editable).toContainText("この表示例では計算を実行しません。");
+
+    await reopenCatalogBattle(editable, "00000000-0000-4000-8000-000000000101");
+    const reopenedTargets = editable
+      .getByRole("region", { name: "計算対象", exact: true })
+      .getByRole("button");
+    await expect(reopenedTargets.nth(0)).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(reopenedTargets.nth(1)).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await saveCatalogBattle(editable);
 
     expect(apiRequests).toEqual([]);
     expect(

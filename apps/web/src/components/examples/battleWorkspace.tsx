@@ -17,26 +17,6 @@ type Preview = {
   store?: DemoBattleStore;
 };
 
-function withoutActiveCalculationTargets(
-  preview: BattleWorkspaceInitialState,
-): BattleWorkspaceInitialState {
-  const battle = preview.saved.editor.battle;
-  if (!battle.latest) return preview;
-  return {
-    ...preview,
-    saved: {
-      ...preview.saved,
-      editor: {
-        ...preview.saved.editor,
-        battle: {
-          ...battle,
-          latest: { ...battle.latest, activeSlots: { own: [], opponent: [] } },
-        },
-      },
-    },
-  };
-}
-
 function BattleWorkspaceExample({ memory }: { memory: boolean }) {
   const [preview, setPreview] = useState<Preview | null>(null);
   const storeRef = useRef<DemoBattleStore | undefined>(undefined);
@@ -51,8 +31,9 @@ function BattleWorkspaceExample({ memory }: { memory: boolean }) {
       storeRef.current = store;
       const [row] = await store.list();
       if (!row) throw new Error("Demo battle required");
-      const initialBattle = withoutActiveCalculationTargets(
-        prepareInitialBattle(row, await createDemoBattleCatalog()),
+      const initialBattle = prepareInitialBattle(
+        row,
+        await createDemoBattleCatalog(),
       );
       if (active)
         setPreview(memory ? { initialBattle, store } : { initialBattle });
@@ -71,6 +52,7 @@ function BattleWorkspaceExample({ memory }: { memory: boolean }) {
       onBattleState={() => {}}
       {...(preview.store && { localBattle: preview.store })}
       initialBattle={preview.initialBattle}
+      enableCalculation={false}
     />
   );
 }
