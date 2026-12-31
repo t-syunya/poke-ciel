@@ -1024,7 +1024,7 @@ test("構築から準備し、幅別の選出・開始と日本語検索・実Wo
   ).toBeVisible();
   await expect(
     workspace.getByRole("button", { name: "開く", exact: true }),
-  ).toBeEnabled();
+  ).toBeDisabled();
   expect(await editorWrites()).toBe(writesBeforeSecondStart);
   const retrySave = workspace.getByRole("button", {
     name: "端末保存を再試行",
@@ -1033,6 +1033,9 @@ test("構築から準備し、幅別の選出・開始と日本語検索・実Wo
   await expect(retrySave).toBeVisible();
   await retrySave.click();
   await expect(retrySave).toHaveCount(0);
+  await expect(
+    workspace.getByRole("button", { name: "開く", exact: true }),
+  ).toBeEnabled();
   await expect.poll(saveNotifications).toBe(1);
   expect(await editorWrites()).toBe(writesBeforeSecondStart + 1);
   const startedBattleId = (await battleIdText.textContent())?.slice(

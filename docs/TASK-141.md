@@ -31,4 +31,4 @@
 
 ## 差分
 
-比較元は `7cab726`（PCIEL-116のmain反映後）。追加と削除の合算は、実装80行（`BattleWorkspace.tsx` 47行、`battlePreparation.ts` 33行）、試験467行（`BattleWorkspace.test.tsx` 168行、`battlePreparation.test.ts` 134行、`battle-workspace.spec.ts` 51行、`demo-entry.spec.ts` 114行）、文書65行（README 2行、本記録34行、Backlog 29行）で、合計612行である。見積もり270行を342行上回る。主因は、開始の状態遷移を単体、保存失敗と連打および通常版の再試行維持を画面、操作・保存制限・通常版の開始保存失敗からの復旧をE2Eで回帰確認する試験追加であり、別責務の実装や既存テストの置換は含まない。
+比較元は `7cab726`（PCIEL-116のmain反映後）。追加と削除の合算は、実装81行（`BattleWorkspace.tsx` 48行、`battlePreparation.ts` 33行）、試験542行（`BattleWorkspace.test.tsx` 240行、`battlePreparation.test.ts` 134行、`battle-workspace.spec.ts` 54行、`demo-entry.spec.ts` 114行）、文書65行（README 2行、本記録34行、Backlog 29行）で、合計688行である。見積もり270行を418行上回る。主因は、開始の状態遷移を単体、保存失敗と連打および通常版の再試行維持を画面、操作・保存制限・通常版の開始保存失敗からの復旧をE2Eで回帰確認する試験追加である。さらに、開始保存の失敗前に追加したUndoで選出を変更せず、保存失敗時に候補を保持して再試行前の操作を抑止する回帰試験を含む。別責務の実装や既存テストの置換は含まない。

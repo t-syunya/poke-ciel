@@ -1816,10 +1816,11 @@ export function BattleWorkspace({
           success = true;
         });
         if (!success) {
+          editFailed.current = true;
           if (startsBattle && !saveConflicted.current) {
             displayedEditor.current = row.editor;
             setCandidate(null);
-          } else editFailed.current = true;
+          }
         }
       })
       .finally(() => {
