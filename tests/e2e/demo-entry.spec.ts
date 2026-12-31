@@ -19,6 +19,223 @@ const cases = [
   ["カタログ初期化失敗", "catalog"],
 ] as const;
 
+type DemoCalculationWorkerMode = "pass" | "fail" | "delay";
+type DemoCalculationBlocker = "terminated" | "detached" | null;
+
+type DemoCalculationMessage = {
+  weather: string | null;
+  attackerHp: number | null;
+  defenderHp: number | null;
+  attackerReflect: boolean | null;
+  defenderReflect: boolean | null;
+};
+
+type DemoCalculationTestApi = {
+  mode: DemoCalculationWorkerMode;
+  delayed: { range: string | null }[];
+  blockers(): DemoCalculationBlocker[];
+  messages: DemoCalculationMessage[];
+  release(): void;
+};
+
+type DemoBattleSaveTestApi = {
+  failSave: boolean;
+  saves: string[];
+};
+
+const damageRanges = (count: number) =>
+  Array.from({ length: count }, () => /\d+–\d+/);
+
+async function installDemoCalculationWorker(page: Page) {
+  await page.addInitScript(() => {
+    type Mode = "pass" | "fail" | "delay";
+    type CurrentHp = { kind?: string; value?: unknown };
+    type Blocker = "terminated" | "detached" | null;
+    const NativeWorker = window.Worker;
+    const api = {
+      mode: "pass" as Mode,
+      delayed: [] as {
+        range: string | null;
+        run: () => void;
+        blocker: () => Blocker;
+      }[],
+      blockers(): Blocker[] {
+        return this.delayed.map((entry) => entry.blocker());
+      },
+      messages: [] as DemoCalculationMessage[],
+      release() {
+        for (const entry of this.delayed.splice(0)) entry.run();
+      },
+    };
+    Object.defineProperty(window, "__demoCalculation", { value: api });
+    const hp = (state?: { currentHp?: CurrentHp }) =>
+      state?.currentHp?.kind === "exact" &&
+      typeof state.currentHp.value === "number"
+        ? state.currentHp.value
+        : null;
+    class ControlledWorker extends NativeWorker {
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super(url, options);
+        if (!String(url).includes("worker-entry")) return;
+        const listeners = new Set<EventListenerOrEventListenerObject>();
+        const add = this.addEventListener.bind(this);
+        const remove = this.removeEventListener.bind(this);
+        const post = this.postMessage.bind(this);
+        const terminate = this.terminate.bind(this);
+        let terminated = false;
+        this.addEventListener = ((
+          type: string,
+          listener: EventListenerOrEventListenerObject | null,
+          options?: boolean | AddEventListenerOptions,
+        ) => {
+          if (type !== "message") {
+            if (listener) add(type, listener, options);
+            return;
+          }
+          if (listener) listeners.add(listener);
+        }) as Worker["addEventListener"];
+        this.removeEventListener = ((
+          type: string,
+          listener: EventListenerOrEventListenerObject | null,
+          options?: boolean | EventListenerOptions,
+        ) => {
+          if (type === "message") {
+            if (listener) listeners.delete(listener);
+            return;
+          }
+          if (listener) remove(type, listener, options);
+        }) as Worker["removeEventListener"];
+        add(
+          "message",
+          (event) => {
+            if (terminated) return;
+            const data = (event as MessageEvent).data as {
+              kind?: string;
+              payload?: {
+                distribution?: {
+                  outcomes?: { damage: number; probability: number }[];
+                };
+              };
+            };
+            const recipients = Array.from(listeners);
+            const blocker = (): Blocker =>
+              terminated
+                ? "terminated"
+                : recipients.some((listener) => !listeners.has(listener))
+                  ? "detached"
+                  : null;
+            const deliver = () => {
+              if (terminated) return;
+              for (const listener of recipients) {
+                if (!listeners.has(listener)) continue;
+                if (typeof listener === "function") listener.call(this, event);
+                else listener.handleEvent(event);
+              }
+            };
+            if (api.mode === "delay" && data?.kind === "result") {
+              const outcomes = (data.payload?.distribution?.outcomes ?? [])
+                .filter((outcome) => outcome.probability > 0)
+                .map((outcome) => outcome.damage);
+              api.delayed.push({
+                range: outcomes.length
+                  ? `${Math.min(...outcomes)}–${Math.max(...outcomes)}`
+                  : null,
+                run: deliver,
+                blocker,
+              });
+              return;
+            }
+            deliver();
+          },
+          false,
+        );
+        this.postMessage = ((message: unknown) => {
+          const request = message as {
+            kind?: string;
+            payload?: {
+              weather?: string | null;
+              attackerState?: { currentHp?: CurrentHp };
+              defenderState?: { currentHp?: CurrentHp };
+              attackerScreens?: { reflect?: boolean | null };
+              defenderScreens?: { reflect?: boolean | null };
+            };
+          };
+          if (request?.kind === "calculate") {
+            const payload = request.payload;
+            api.messages.push({
+              weather: payload?.weather ?? null,
+              attackerHp: hp(payload?.attackerState),
+              defenderHp: hp(payload?.defenderState),
+              attackerReflect: payload?.attackerScreens?.reflect ?? null,
+              defenderReflect: payload?.defenderScreens?.reflect ?? null,
+            });
+            if (api.mode === "fail") {
+              queueMicrotask(() => {
+                if (!terminated) this.dispatchEvent(new Event("error"));
+              });
+              return;
+            }
+          }
+          return post(message);
+        }) as Worker["postMessage"];
+        this.terminate = () => {
+          terminated = true;
+          listeners.clear();
+          return terminate();
+        };
+      }
+    }
+    Object.defineProperty(window, "Worker", {
+      value: ControlledWorker,
+      configurable: true,
+      writable: true,
+    });
+  });
+}
+
+async function setDemoCalculationWorkerMode(
+  page: Page,
+  mode: DemoCalculationWorkerMode,
+) {
+  await page.evaluate((nextMode) => {
+    (
+      window as unknown as { __demoCalculation: DemoCalculationTestApi }
+    ).__demoCalculation.mode = nextMode;
+  }, mode);
+}
+
+async function demoCalculationMessages(page: Page) {
+  return page.evaluate(
+    () =>
+      (window as unknown as { __demoCalculation: DemoCalculationTestApi })
+        .__demoCalculation.messages,
+  );
+}
+
+async function delayedDemoCalculationRanges(page: Page) {
+  return page.evaluate(() =>
+    (
+      window as unknown as { __demoCalculation: DemoCalculationTestApi }
+    ).__demoCalculation.delayed.map((entry) => entry.range),
+  );
+}
+
+async function releaseDemoCalculationResults(page: Page) {
+  await page.evaluate(() => {
+    (
+      window as unknown as { __demoCalculation: DemoCalculationTestApi }
+    ).__demoCalculation.release();
+  });
+}
+
+async function delayedDemoCalculationBlockers(page: Page) {
+  return page.evaluate(() =>
+    (
+      window as unknown as { __demoCalculation: DemoCalculationTestApi }
+    ).__demoCalculation.blockers(),
+  );
+}
+
 async function mockPokemonImages(page: Page) {
   const pixel = Buffer.from(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
@@ -28,6 +245,57 @@ async function mockPokemonImages(page: Page) {
     "https://raw.githubusercontent.com/PokeAPI/sprites/**",
     (route) =>
       route.fulfill({ status: 200, contentType: "image/png", body: pixel }),
+  );
+}
+
+async function installDemoBattleSaveController(page: Page) {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "__demoBattleSave", {
+      value: { failSave: false, saves: [] as string[] },
+    });
+  });
+  await page.route("**/src/demo/battles.ts*", (route) => {
+    if (new URL(route.request().url()).searchParams.has("original"))
+      return route.continue();
+    return route.fulfill({
+      contentType: "text/javascript",
+      body: `
+        import { createDemoBattleStore as createOriginalDemoBattleStore } from "/src/demo/battles.ts?original";
+        export * from "/src/demo/battles.ts?original";
+        export async function createDemoBattleStore() {
+          const store = await createOriginalDemoBattleStore();
+          return {
+            ...store,
+            async save(...args) {
+              const state = Reflect.get(window, "__demoBattleSave");
+              if (state.failSave) {
+                state.saves.push(args[0]);
+                throw new Error("forced demo save failure");
+              }
+              const result = await store.save(...args);
+              state.saves.push(args[0]);
+              return result;
+            },
+          };
+        }
+      `,
+    });
+  });
+}
+
+async function setDemoBattleSaveFailure(page: Page, failSave: boolean) {
+  await page.evaluate((next) => {
+    (
+      window as unknown as { __demoBattleSave: DemoBattleSaveTestApi }
+    ).__demoBattleSave.failSave = next;
+  }, failSave);
+}
+
+async function demoBattleSaveCount(page: Page) {
+  return page.evaluate(
+    () =>
+      (window as unknown as { __demoBattleSave: DemoBattleSaveTestApi })
+        .__demoBattleSave.saves.length,
   );
 }
 
@@ -327,13 +595,11 @@ test("開発用デモの双方の技と対象を既定の計算Workerで再計�
   const rows = actual.locator("tbody tr");
   const names = rows.locator("td:nth-child(2)");
   const damages = rows.locator("td:last-child");
-  const ranges = (count: number) =>
-    Array.from({ length: count }, () => /\d+–\d+/);
   const calculationWorkers = () =>
     workers.filter((url) => url.includes("worker-entry")).length;
 
   await expect(rows).toHaveCount(8);
-  await expect(damages).toHaveText(ranges(8));
+  await expect(damages).toHaveText(damageRanges(8));
   await expect.poll(calculationWorkers).toBe(1);
   await expect(names).toHaveText([
     "試験技一",
@@ -366,7 +632,7 @@ test("開発用デモの双方の技と対象を既定の計算Workerで再計�
     "試験技二",
     "試験技二",
   ]);
-  await expect(damages).toHaveText(ranges(6));
+  await expect(damages).toHaveText(damageRanges(6));
   await expect.poll(calculationWorkers).toBe(2);
   await expect(damages.nth(0)).not.toHaveText(initialOwn ?? "");
   await expect(damages.nth(4)).not.toHaveText(initialOpponent ?? "");
@@ -382,7 +648,7 @@ test("開発用デモの双方の技と対象を既定の計算Workerで再計�
     "試験技二",
     "試験技二",
   ]);
-  await expect(damages).toHaveText(ranges(4));
+  await expect(damages).toHaveText(damageRanges(4));
   await expect.poll(calculationWorkers).toBe(3);
   await expect(damages.nth(2)).not.toHaveText(switchedOpponent ?? "");
 
@@ -396,9 +662,491 @@ test("開発用デモの双方の技と対象を既定の計算Workerで再計�
     "試験技一",
     "試験技一",
   ]);
-  await expect(damages).toHaveText(ranges(6));
+  await expect(damages).toHaveText(damageRanges(6));
   await expect.poll(calculationWorkers).toBe(4);
   expect(await damages.nth(2).textContent()).not.toBe(
     await damages.nth(4).textContent(),
   );
+});
+
+test("開発用デモの仮想条件と計算Workerの未対応・失敗・遅延応答を検証する", async ({
+  page,
+}) => {
+  await mockPokemonImages(page);
+  const apiRequests: string[] = [];
+  await page.route("**/api/**", (route) => {
+    const url = new URL(route.request().url());
+    apiRequests.push(`${url.pathname}${url.search}`);
+    return route.abort();
+  });
+  await installDemoCalculationWorker(page);
+  await page.goto(new URL("demo.html", process.env.PC_DEV_URL).href);
+  const workspace = page.getByRole("region", {
+    name: "対戦ワークスペース",
+    exact: true,
+  });
+  const center = workspace.getByRole("region", {
+    name: "実際の場・計算・手動状態",
+    exact: true,
+  });
+  const actual = center.getByRole("region", {
+    name: "実際の状態で計算",
+    exact: true,
+  });
+  const damages = actual.locator("tbody tr td:last-child");
+  const actualOwn = center.getByRole("group", {
+    name: "自分の枠1：ガブリアス",
+    exact: true,
+  });
+  const actualOpponent = center.getByRole("group", {
+    name: "相手の枠1：ウォッシュロトム",
+    exact: true,
+  });
+  const actualWeather = center.getByRole("combobox", {
+    name: "天候",
+    exact: true,
+  });
+  const actualOwnReflect = center
+    .getByRole("group", { name: "自分の壁", exact: true })
+    .getByRole("combobox", { name: "リフレクター", exact: true });
+  const actualReflect = center
+    .getByRole("group", { name: "相手の壁", exact: true })
+    .getByRole("combobox", { name: "リフレクター", exact: true });
+  const actualTerrain = center.getByRole("combobox", {
+    name: "フィールド",
+    exact: true,
+  });
+  const item = center.getByLabel("仮定の持ち物", { exact: true });
+  const defensePoints = center.getByLabel("防御配分", { exact: true });
+  const commonWarning = center.getByText(
+    "未検証の計算は参考値です。統計は使用していません。相手の計算用仮定は判明情報へ保存されません。",
+    { exact: true },
+  );
+  const pending = actual.getByText("計算中", { exact: true });
+  const unsupported = "未対応・候補を除外しません";
+
+  await expect(damages).toHaveText(damageRanges(8));
+  await expect(commonWarning).toBeVisible();
+  const initial = await damages.allTextContents();
+  const initialDamage = initial[0];
+  if (!initialDamage) throw new Error("Missing initial damage range");
+  await expect(actualOwn.getByLabel("最大HP", { exact: true })).toHaveValue(
+    "155",
+  );
+  await expect(actualOwn.getByLabel("正確HP", { exact: true })).toHaveValue(
+    "155",
+  );
+  await expect(
+    actualOpponent.getByLabel("最大HP", { exact: true }),
+  ).toHaveValue("155");
+  await expect(
+    actualOpponent.getByLabel("正確HP", { exact: true }),
+  ).toHaveValue("155");
+  await expect(actualWeather).toHaveValue("");
+  await expect(actualOwnReflect).toHaveValue("unknown");
+  await expect(actualReflect).toHaveValue("unknown");
+  await expect(actualTerrain).toHaveValue("");
+  const initialMessages = await demoCalculationMessages(page);
+  expect(initialMessages).toHaveLength(8);
+  for (const message of initialMessages) {
+    expect(message).toMatchObject({
+      weather: "none",
+      attackerHp: 155,
+      defenderHp: 155,
+      attackerReflect: false,
+      defenderReflect: false,
+    });
+  }
+
+  const virtual = workspace.getByRole("region", {
+    name: "仮想条件",
+    exact: true,
+  });
+  await virtual
+    .getByRole("button", { name: "実際から仮想を作成", exact: true })
+    .click();
+  const virtualResults = center.getByRole("region", {
+    name: "仮想の状態で計算",
+    exact: true,
+  });
+  const virtualDamages = virtualResults.locator("tbody tr td:last-child");
+  await expect(virtualDamages).toHaveText(damageRanges(8));
+  const virtualOwn = virtual.getByRole("group", {
+    name: "自分の枠1：ガブリアス",
+    exact: true,
+  });
+  const virtualOpponent = virtual.getByRole("group", {
+    name: "相手の枠1：ウォッシュロトム",
+    exact: true,
+  });
+  const virtualExactHp = virtualOwn.getByLabel("正確HP", { exact: true });
+  const virtualOpponentExactHp = virtualOpponent.getByLabel("正確HP", {
+    exact: true,
+  });
+  const virtualWeather = virtual.getByRole("combobox", {
+    name: "天候",
+    exact: true,
+  });
+  const virtualOwnReflect = virtual
+    .getByRole("group", { name: "自分の壁", exact: true })
+    .getByRole("combobox", { name: "リフレクター", exact: true });
+  const virtualOpponentReflect = virtual
+    .getByRole("group", { name: "相手の壁", exact: true })
+    .getByRole("combobox", { name: "リフレクター", exact: true });
+  await virtualExactHp.fill("75");
+  await virtualExactHp.blur();
+  await expect(virtualExactHp).toHaveValue("75");
+  await expect
+    .poll(async () => {
+      const messages = await demoCalculationMessages(page);
+      return messages
+        .slice(initialMessages.length)
+        .filter(
+          (message) =>
+            message.weather === "none" &&
+            ((message.attackerHp === 75 && message.defenderHp === 155) ||
+              (message.attackerHp === 155 && message.defenderHp === 75)) &&
+            message.attackerReflect === false &&
+            message.defenderReflect === false,
+        ).length;
+    })
+    .toBe(8);
+  await virtualOpponentExactHp.fill("50");
+  await virtualOpponentExactHp.blur();
+  await expect(virtualOpponentExactHp).toHaveValue("50");
+  await expect
+    .poll(async () => {
+      const messages = await demoCalculationMessages(page);
+      return messages
+        .slice(initialMessages.length)
+        .filter(
+          (message) =>
+            message.weather === "none" &&
+            ((message.attackerHp === 75 && message.defenderHp === 50) ||
+              (message.attackerHp === 50 && message.defenderHp === 75)) &&
+            message.attackerReflect === false &&
+            message.defenderReflect === false,
+        ).length;
+    })
+    .toBe(8);
+  await virtualWeather.selectOption("sun");
+  await expect(virtualWeather).toHaveValue("sun");
+  await virtualOwnReflect.selectOption("true");
+  await virtualOpponentReflect.selectOption("true");
+  await expect(virtualOwnReflect).toHaveValue("true");
+  await expect(virtualOpponentReflect).toHaveValue("true");
+  await expect
+    .poll(async () => {
+      const messages = await demoCalculationMessages(page);
+      return messages
+        .slice(initialMessages.length)
+        .filter(
+          (message) =>
+            message.weather === "sun" &&
+            ((message.attackerHp === 75 && message.defenderHp === 50) ||
+              (message.attackerHp === 50 && message.defenderHp === 75)) &&
+            message.attackerReflect === true &&
+            message.defenderReflect === true,
+        ).length;
+    })
+    .toBe(8);
+  await expect
+    .poll(async () => (await virtualDamages.allTextContents()).join("\n"))
+    .not.toBe(initial.join("\n"));
+  await expect(virtualDamages).toHaveText(damageRanges(8));
+  const virtualCompleted = await virtualDamages.allTextContents();
+  for (const index of [0, 2, 4, 6]) {
+    expect(virtualCompleted[index]).not.toBe(initial[index]);
+  }
+  await expect(virtualResults.getByText("計算中", { exact: true })).toHaveCount(
+    0,
+  );
+  await expect(virtualResults.getByRole("alert")).toContainText(
+    "未検証の条件を含みます。",
+  );
+  expect(await damages.allTextContents()).toEqual(initial);
+  await expect(actualOwn.getByLabel("最大HP", { exact: true })).toHaveValue(
+    "155",
+  );
+  await expect(actualOwn.getByLabel("正確HP", { exact: true })).toHaveValue(
+    "155",
+  );
+  await expect(
+    actualOpponent.getByLabel("最大HP", { exact: true }),
+  ).toHaveValue("155");
+  await expect(
+    actualOpponent.getByLabel("正確HP", { exact: true }),
+  ).toHaveValue("155");
+  await expect(actualWeather).toHaveValue("");
+  await expect(actualOwnReflect).toHaveValue("unknown");
+  await expect(actualReflect).toHaveValue("unknown");
+  await expect(actualTerrain).toHaveValue("");
+  await virtual
+    .getByRole("button", { name: "仮想を閉じる", exact: true })
+    .click();
+
+  await actualTerrain.selectOption("electricterrain");
+  await expect(damages).toHaveText(Array(8).fill(unsupported));
+  await expect(pending).toHaveCount(0);
+  await expect(commonWarning).toBeVisible();
+  await expect(actual.getByRole("alert")).toHaveCount(0);
+  expect(await actual.textContent()).not.toContain(initialDamage);
+  await actualTerrain.selectOption("none");
+  await expect(damages).toHaveText(damageRanges(8));
+
+  await setDemoCalculationWorkerMode(page, "fail");
+  await item.selectOption("choiceband");
+  await expect(actual.getByRole("alert")).toContainText(
+    "計算できませんでした。",
+  );
+  await expect(commonWarning).toBeVisible();
+  await expect(damages).toHaveText(Array(8).fill("—"));
+  expect(await actual.textContent()).not.toContain(unsupported);
+  expect(await actual.textContent()).not.toContain(initialDamage);
+
+  await setDemoCalculationWorkerMode(page, "pass");
+  await item.selectOption("");
+  await expect(damages).toHaveText(damageRanges(8));
+  await expect(actual.getByRole("alert")).toContainText(
+    "未検証の条件を含みます。",
+  );
+  const beforeDelay = await damages.allTextContents();
+
+  await setDemoCalculationWorkerMode(page, "delay");
+  await item.selectOption("choiceband");
+  await expect(pending).toBeVisible();
+  await expect(commonWarning).toBeVisible();
+  await expect(damages).toHaveText(Array(8).fill("—"));
+  expect(await actual.textContent()).not.toContain(beforeDelay[0] ?? "");
+  await expect
+    .poll(async () => (await delayedDemoCalculationRanges(page)).length)
+    .toBe(1);
+  const delayedRange = (await delayedDemoCalculationRanges(page))[0];
+  if (!delayedRange) throw new Error("Missing delayed damage range");
+  expect(await delayedDemoCalculationBlockers(page)).toEqual([null]);
+
+  await setDemoCalculationWorkerMode(page, "pass");
+  await defensePoints.fill("32");
+  await defensePoints.blur();
+  await expect(damages).toHaveText(damageRanges(8));
+  await expect(pending).toHaveCount(0);
+  const latest = await damages.allTextContents();
+  expect(latest).not.toEqual(beforeDelay);
+  expect(latest[0]).not.toBe(delayedRange);
+  await expect
+    .poll(async () =>
+      (await delayedDemoCalculationBlockers(page)).every(
+        (blocker) => blocker !== null,
+      ),
+    )
+    .toBe(true);
+  expect((await delayedDemoCalculationBlockers(page))[0]).toMatch(
+    /^(terminated|detached)$/,
+  );
+
+  await releaseDemoCalculationResults(page);
+  await expect(damages).toHaveText(latest);
+  await expect(commonWarning).toBeVisible();
+  await expect(actual.getByRole("alert")).toContainText(
+    "未検証の条件を含みます。",
+  );
+  expect(apiRequests).toEqual([]);
+});
+
+test("開発用デモで本体の手動操作・仮想比較・保存失敗からの再試行を検証する", async ({
+  page,
+}) => {
+  await mockPokemonImages(page);
+  await installDemoBattleSaveController(page);
+  const apiRequests: string[] = [];
+  await page.route("**/api/**", (route) => {
+    apiRequests.push(route.request().url());
+    return route.abort();
+  });
+  await page.goto(new URL("demo.html", process.env.PC_DEV_URL).href);
+
+  const workspace = page.getByRole("region", {
+    name: "対戦ワークスペース",
+    exact: true,
+  });
+  await expect(workspace).toBeVisible();
+  const actual = workspace.getByRole("region", {
+    name: "実際の場・計算・手動状態",
+    exact: true,
+  });
+  const actualField = actual.getByRole("region", {
+    name: "実際の場",
+    exact: true,
+  });
+  const own = actual.getByRole("group", {
+    name: "自分の枠1：ガブリアス",
+    exact: true,
+  });
+  const opponent = actual.getByRole("group", {
+    name: "相手の枠1：ウォッシュロトム",
+    exact: true,
+  });
+  const ownHp = own.getByLabel("正確HP", { exact: true });
+  const opponentHp = opponent.getByLabel("正確HP", { exact: true });
+  const ownFieldHp = actualField.locator(".battle-side-own .battle-hp");
+  const actualWeather = actual.getByRole("combobox", {
+    name: "天候",
+    exact: true,
+  });
+  const undo = workspace.getByRole("button", {
+    name: "元に戻す",
+    exact: true,
+  });
+  let saveCount = 0;
+  const expectSaved = async () => {
+    saveCount += 1;
+    await expect.poll(() => demoBattleSaveCount(page)).toBe(saveCount);
+  };
+
+  await expect(ownHp).toHaveValue("155");
+  await expect(opponentHp).toHaveValue("155");
+  await expect(ownFieldHp).toHaveText("HP: 155 / 155");
+  await ownHp.fill("0");
+  await ownHp.blur();
+  await expectSaved();
+  await expect(ownHp).toHaveValue("0");
+  await expect(ownFieldHp).toHaveText("HP: 0 / 155");
+  await ownHp.fill("155");
+  await ownHp.blur();
+  await expectSaved();
+  await expect(ownHp).toHaveValue("155");
+  await expect(ownFieldHp).toHaveText("HP: 155 / 155");
+
+  await actualWeather.selectOption("sun");
+  await expectSaved();
+  await expect(actualWeather.locator("option:checked")).toHaveText(
+    "にほんばれ",
+  );
+  await actualWeather.selectOption("rain");
+  await expectSaved();
+  await expect(actualWeather.locator("option:checked")).toHaveText("あまごい");
+  await undo.click();
+  await expectSaved();
+  await expect(actualWeather).toHaveValue("sun");
+  await expect(actualWeather.locator("option:checked")).toHaveText(
+    "にほんばれ",
+  );
+
+  const known = workspace.getByRole("region", {
+    name: "相手の6枠",
+    exact: true,
+  });
+  const knownAbility = known.getByRole("combobox", {
+    name: "枠1の判明特性",
+    exact: true,
+  });
+  const knownItem = known.getByRole("combobox", {
+    name: "枠1の判明持ち物",
+    exact: true,
+  });
+  await knownAbility.selectOption("pressure");
+  await expectSaved();
+  await expect(knownAbility.locator("option:checked")).toHaveText("試験特性");
+  await knownItem.selectOption("choiceband");
+  await expectSaved();
+  await expect(knownItem.locator("option:checked")).toHaveText("試験道具");
+  await knownAbility.selectOption("");
+  await expectSaved();
+  await expect(knownAbility).toHaveValue("");
+  await undo.click();
+  await expectSaved();
+  await expect(knownAbility).toHaveValue("pressure");
+  await known
+    .getByRole("button", { name: "持ち物なしを確認", exact: true })
+    .first()
+    .click();
+  await expectSaved();
+  await expect(knownItem).toHaveValue("");
+  await expect(knownItem.locator("option:checked")).toHaveText("なし");
+  await undo.click();
+  await expectSaved();
+  await expect(knownItem).toHaveValue("choiceband");
+  await expect(knownItem.locator("option:checked")).toHaveText("試験道具");
+
+  const actualBeforeVirtual = {
+    hp: [await ownHp.inputValue(), await opponentHp.inputValue()],
+    weather: await actualWeather.inputValue(),
+    known: [await knownAbility.inputValue(), await knownItem.inputValue()],
+  };
+  await workspace
+    .getByRole("button", { name: "実際から仮想を作成", exact: true })
+    .click();
+  await expectSaved();
+  const virtual = workspace.getByRole("region", {
+    name: "仮想条件",
+    exact: true,
+  });
+  const virtualOwn = virtual.getByRole("group", {
+    name: "自分の枠1：ガブリアス",
+    exact: true,
+  });
+  const virtualWeather = virtual.getByRole("combobox", {
+    name: "天候",
+    exact: true,
+  });
+  const virtualHp = virtualOwn.getByLabel("正確HP", { exact: true });
+  await virtualWeather.selectOption("rain");
+  await expectSaved();
+  await virtualHp.fill("0");
+  await virtualHp.blur();
+  await expectSaved();
+  await expect(virtualWeather).toHaveValue("rain");
+  await expect(virtualHp).toHaveValue("0");
+  await expect(actualWeather).toHaveValue(actualBeforeVirtual.weather);
+  await expect(ownHp).toHaveValue(actualBeforeVirtual.hp[0] ?? "");
+  await expect(opponentHp).toHaveValue(actualBeforeVirtual.hp[1] ?? "");
+  await expect(knownAbility).toHaveValue(actualBeforeVirtual.known[0] ?? "");
+  await expect(knownItem).toHaveValue(actualBeforeVirtual.known[1] ?? "");
+  await virtual
+    .getByRole("button", { name: "仮想を閉じる", exact: true })
+    .click();
+  await expectSaved();
+  await expect(actualWeather).toHaveValue(actualBeforeVirtual.weather);
+  await expect(ownHp).toHaveValue(actualBeforeVirtual.hp[0] ?? "");
+  await expect(opponentHp).toHaveValue(actualBeforeVirtual.hp[1] ?? "");
+  await expect(knownAbility).toHaveValue(actualBeforeVirtual.known[0] ?? "");
+  await expect(knownItem).toHaveValue(actualBeforeVirtual.known[1] ?? "");
+
+  await setDemoBattleSaveFailure(page, true);
+  await actualWeather.selectOption("rain");
+  await expectSaved();
+  const failureMessage = workspace.getByText(
+    "操作・保存に失敗しました。未保存の入力は画面に保持しています。保存対戦ID・合法性・デモ記録の競合を確認してください。",
+    { exact: true },
+  );
+  await expect(failureMessage).toBeVisible();
+  await expect(actualWeather).toHaveValue("rain");
+  await expect(actualWeather.locator("option:checked")).toHaveText("あまごい");
+  await expect(actualWeather).toBeDisabled();
+  const retry = workspace.getByRole("button", {
+    name: "デモ記録の保存を再試行",
+    exact: true,
+  });
+  await expect(retry).toBeVisible();
+  await setDemoBattleSaveFailure(page, false);
+  await retry.click();
+  await expectSaved();
+  await expect(retry).toHaveCount(0);
+  await expect(failureMessage).toHaveCount(0);
+  await expect(actualWeather).toHaveValue("rain");
+  await expect(actualWeather).toBeEnabled();
+  await expect(
+    workspace.getByText(
+      "メモリ内のデモ記録に保存しました。デモ終了時に破棄されます。",
+      { exact: true },
+    ),
+  ).toBeVisible();
+
+  expect(apiRequests).toEqual([]);
+  expect(
+    await page.evaluate(async () => ({
+      localStorage: localStorage.length,
+      indexedDB: (await indexedDB.databases()).length,
+    })),
+  ).toEqual({ localStorage: 0, indexedDB: 0 });
 });
