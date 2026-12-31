@@ -246,6 +246,7 @@ test("開発用デモの双方の技と対象を既定の計算Workerで再計�
 }) => {
   const workers: string[] = [];
   page.on("worker", (worker) => workers.push(worker.url()));
+  await mockPokemonImages(page);
   await page.goto(new URL("demo.html", process.env.PC_DEV_URL).href);
   const workspace = page.getByRole("region", {
     name: "対戦ワークスペース",
