@@ -311,6 +311,100 @@ describe("対戦計算の事実と仮定", () => {
     expect(results[0]?.context.attackerScreens.reflect).toBe(true);
     expect(battle.latest?.pokemon[0]?.state.currentHp).toBeNull();
   });
+  it("仮想の双方HP・天候・フィールド・壁を計算入力へ反映し、実際のbattleと計算結果を分離する", () => {
+    const battle = fixture();
+    const actualBefore = structuredClone(battle);
+    const virtual = structuredClone(battle);
+    const own = virtual.latest?.pokemon.find((row) => row.pokemonId === id(3));
+    const opponent = virtual.latest?.pokemon.find(
+      (row) => row.pokemonId === id(4),
+    );
+    if (!virtual.latest || !own || !opponent)
+      throw new Error("Missing virtual state");
+    own.maxHp = 155;
+    own.state.currentHp = {
+      kind: "exact",
+      value: 101,
+      full: false,
+      fainted: false,
+    };
+    opponent.maxHp = 155;
+    opponent.state.currentHp = {
+      kind: "exact",
+      value: 77,
+      full: false,
+      fainted: false,
+    };
+    virtual.latest.weather = showdownIdSchema.parse("sun");
+    virtual.latest.terrain = showdownIdSchema.parse("grassyterrain");
+    virtual.latest.screens.own = {
+      reflect: true,
+      lightScreen: false,
+      auroraVeil: false,
+    };
+    virtual.latest.screens.opponent = {
+      reflect: false,
+      lightScreen: true,
+      auroraVeil: true,
+    };
+    const virtualBefore = structuredClone(virtual);
+    const rows = battleCalculations(
+      master,
+      virtual,
+      opponentBaseline(master, battle, id(4)),
+      true,
+    );
+    const actualOwn = battleCalculations(
+      master,
+      battle,
+      opponentBaseline(master, battle, id(4)),
+      true,
+    ).find((row) => row.side === "own");
+    expect(actualOwn?.context).toMatchObject({
+      weather: "none",
+      terrain: "none",
+      attackerState: { currentHp: { value: 155, full: true } },
+      attackerScreens: {
+        reflect: false,
+        lightScreen: false,
+        auroraVeil: false,
+      },
+    });
+    const ownRow = rows.find((row) => row.side === "own");
+    const opponentRow = rows.find((row) => row.side === "opponent");
+    expect(ownRow?.context).toMatchObject({
+      weather: "sun",
+      terrain: "grassyterrain",
+      attackerState: { currentHp: { value: 101 } },
+      defenderState: { currentHp: { value: 77 } },
+      attackerScreens: { reflect: true, lightScreen: false, auroraVeil: false },
+      defenderScreens: {
+        reflect: false,
+        lightScreen: true,
+        auroraVeil: true,
+      },
+    });
+    expect(opponentRow?.context).toMatchObject({
+      weather: "sun",
+      terrain: "grassyterrain",
+      attackerState: { currentHp: { value: 77 } },
+      defenderState: { currentHp: { value: 101 } },
+      attackerScreens: {
+        reflect: false,
+        lightScreen: true,
+        auroraVeil: true,
+      },
+      defenderScreens: { reflect: true, lightScreen: false, auroraVeil: false },
+    });
+    expect(
+      calculateDamage(master, battle.versions, actualOwn?.context),
+    ).toMatchObject({ status: "partial" });
+    expect(
+      calculateDamage(master, virtual.versions, ownRow?.context),
+    ).toMatchObject({ status: "unsupported" });
+    expect(virtual).toEqual(virtualBefore);
+    expect(battle).toEqual(actualBefore);
+  });
   it("対象なしは送信せず、旧対象の仮定・カタログ版違いを拒否する", () => {
     const battle = fixture();
     const assumption = opponentBaseline(master, battle, id(4));

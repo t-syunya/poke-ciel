@@ -734,11 +734,16 @@ function calculationView(
     );
   };
   const actualResults = (tree: unknown) => {
+    return resultElement(tree, "実際の状態で計算");
+  };
+  const virtualResults = (tree: unknown) => {
+    return resultElement(tree, "仮想の状態で計算");
+  };
+  const resultElement = (tree: unknown, title: string) => {
     const element = elements(tree).find(
-      (candidate) =>
-        (candidate.props as { title?: string }).title === "実際の状態で計算",
+      (candidate) => (candidate.props as { title?: string }).title === title,
     );
-    if (!element) throw new Error("Missing results");
+    if (!element) throw new Error(`Missing results: ${title}`);
     return element;
   };
   const renderResults = (element: Node) => {
@@ -759,6 +764,7 @@ function calculationView(
     renderBattle,
     renderComparison,
     actualResults,
+    virtualResults,
     renderResults,
     setMaster,
   };
@@ -4274,6 +4280,60 @@ it("判明技の変更後、旧範囲を消して変更後の技行に対応す�
     ["oppalpha", "ownalpha", "bodyslam", false],
     ["oppalpha", "ownalpha", "bodyslam", true],
   ]);
+});
+
+it("仮想状態変更後は旧結果を隠して計算中となり、新しい仮想結果へ切り替わる", async () => {
+  let editor = twoSideMembers();
+  const latest = editor.battle.latest;
+  if (!latest) throw new Error("Missing latest state");
+  editor = compareBattleState(editor, latest);
+  const master = targetCatalog();
+  const labels = ["1: 自分甲", "1: 相手甲"] as const;
+  const batches: unknown[][] = [];
+  mockWorkerResults((request) => {
+    const context = (request as { payload: Context }).payload;
+    return calculationResult(
+      editor,
+      context.weather === "sun" ? [560, 780] : [120, 340],
+    );
+  }, batches);
+  let view = calculationView(editor, master, labels);
+  let results = view.virtualResults(view.renderComparison());
+  const render = () => view.renderResults(results);
+  render();
+  hooks.effects.at(-1)?.();
+  await vi.waitFor(() => expect(text(render())).toContain("120–340"));
+
+  const virtual = editor.virtual;
+  if (!virtual) throw new Error("Missing virtual state");
+  const fields = BattleStateFields({
+    state: virtual,
+    battle: editor.battle,
+    species: [],
+    change: (state) => {
+      editor = compareBattleState(editor, state);
+      return true;
+    },
+  });
+  field(fields, "天候").props.onChange?.({ target: { value: "sun" } });
+  expect(editor.virtual?.weather).toBe("sun");
+  expect(editor.battle.latest?.weather).toBeNull();
+
+  view = calculationView(editor, master, labels);
+  results = view.virtualResults(view.renderComparison());
+  const pending = render();
+  expect(text(pending)).not.toContain("120–340");
+  expect(text(pending)).toContain("計算中");
+  expect(alertText(pending)).toBe("");
+  hooks.effects.at(-1)?.();
+  await vi.waitFor(() => expect(text(render())).toContain("560–780"));
+  expect(text(render())).not.toContain("120–340");
+  expect(
+    (batches[1] ?? []).map(
+      (request) => (request as { payload: Context }).payload.weather,
+    ),
+  ).toEqual(["sun", "sun", "sun", "sun"]);
+  expect(editor.battle.latest?.weather).toBeNull();
 });
 
 it("未検証成功の警告を保持し、未対応では旧範囲を消して候補除外なしを表示する", async () => {
