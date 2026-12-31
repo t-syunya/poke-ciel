@@ -457,7 +457,7 @@ test("BattleStateFieldsの仮想条件編集を実際の状態・未観測・別
       ),
     }));
   const expectUnknownState = async (state: Locator) => {
-    const weather = state.getByLabel("天候", { exact: true });
+    const weather = state.getByLabel("天候");
     await expect(weather).toHaveValue("");
     await expect(weather.locator("option:checked")).toHaveText("不明");
     for (const [side, labels] of [
@@ -466,7 +466,7 @@ test("BattleStateFieldsの仮想条件編集を実際の状態・未観測・別
     ] as const) {
       const fieldset = state.getByRole("group", { name: side, exact: true });
       for (const label of labels) {
-        const screen = fieldset.getByLabel(label, { exact: true });
+        const screen = fieldset.getByLabel(label);
         await expect(screen).toHaveValue("unknown");
         await expect(screen.locator("option:checked")).toHaveText("不明");
       }
