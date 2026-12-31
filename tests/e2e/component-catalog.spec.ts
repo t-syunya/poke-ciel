@@ -18,16 +18,14 @@ async function mockPokemonImages(page: Page) {
   );
 }
 
-test("部品一覧に本体ボタン・WorkspaceNavigation・PokemonFrameの例を表示する", async ({
-  page,
-}) => {
+test("部品一覧に8例を契約順に表示する", async ({ page }) => {
   await mockPokemonImages(page);
   await page.goto(new URL("/components.html", process.env.PC_DEV_URL).href);
 
   const catalog = page.getByRole("region", { name: "部品名・状態" });
   await expect(catalog).toBeVisible();
   const entries = catalog.locator(":scope > .component-catalog-entry");
-  await expect(entries).toHaveCount(7);
+  await expect(entries).toHaveCount(8);
   await expect(entries.locator(":scope > h3")).toHaveText([
     "button",
     "WorkspaceNavigation",
@@ -36,6 +34,7 @@ test("部品一覧に本体ボタン・WorkspaceNavigation・PokemonFrameの例�
     "BattlefieldPreview",
     "BattleDamageDisplay",
     "BattleStateFields",
+    "OpponentInference",
   ]);
 
   const buttonEntry = entries.nth(0);
@@ -408,7 +407,7 @@ test("BattleDamageDisplayの5状態・ダメージ範囲・警告を表示する
   await expect(warning).not.toContainText("42–56");
 });
 
-test("BattleStateFieldsの仮想条件編集を実際の状態と別の例へ伝播させない", async ({
+test("BattleStateFieldsの仮想条件編集を実際の状態・未観測・別の例へ伝播させない", async ({
   page,
 }) => {
   await mockPokemonImages(page);
@@ -417,9 +416,14 @@ test("BattleStateFieldsの仮想条件編集を実際の状態と別の例へ伝
   const entry = catalogEntry(page, "BattleStateFields");
   const actual = catalogState(entry, "実際の状態");
   const virtual = catalogState(entry, "仮想条件");
+  const unknown = catalogState(entry, "未観測");
   const preview = catalogState(
     catalogEntry(page, "BattlefieldPreview"),
     "交代後",
+  );
+  const knownInfo = catalogState(
+    catalogEntry(page, "OpponentInference"),
+    "判明情報",
   );
   const stateSnapshot = (state: Locator) =>
     state.evaluate((element) => ({
@@ -452,8 +456,36 @@ test("BattleStateFieldsの仮想条件編集を実際の状態と別の例へ伝
         image.getAttribute("src"),
       ),
     }));
+  const expectUnknownState = async (state: Locator) => {
+    const weather = state.getByLabel("天候");
+    await expect(weather).toHaveValue("");
+    await expect(weather.locator("option:checked")).toHaveText("不明");
+    for (const [side, labels] of [
+      ["自分の壁", ["リフレクター", "ひかりのかべ", "オーロラベール"]],
+      ["相手の壁", ["リフレクター", "ひかりのかべ", "オーロラベール"]],
+    ] as const) {
+      const fieldset = state.getByRole("group", { name: side, exact: true });
+      for (const label of labels) {
+        const screen = fieldset.getByLabel(label);
+        await expect(screen).toHaveValue("unknown");
+        await expect(screen.locator("option:checked")).toHaveText("不明");
+      }
+    }
+    for (const label of ["最大HP", "正確HP", "割合HP（%）"]) {
+      const inputs = state.getByLabel(label, { exact: true });
+      const count = await inputs.count();
+      expect(count).toBeGreaterThan(0);
+      for (let index = 0; index < count; index += 1) {
+        await expect(inputs.nth(index)).toHaveValue("");
+      }
+    }
+    await expect(state.locator('input[type="range"]')).toHaveCount(0);
+  };
   const actualBefore = await stateSnapshot(actual);
+  const unknownBefore = await stateSnapshot(unknown);
   const previewBefore = await previewSnapshot(preview);
+  const knownInfoBefore = await stateSnapshot(knownInfo);
+  await expectUnknownState(unknown);
 
   const weather = virtual.getByLabel("天候");
   const ownReflect = virtual
@@ -478,5 +510,63 @@ test("BattleStateFieldsの仮想条件編集を実際の状態と別の例へ伝
   await garchompHp.blur();
   await expect(garchompHp).toHaveValue("45");
   expect(await stateSnapshot(actual)).toEqual(actualBefore);
+  expect(await stateSnapshot(unknown)).toEqual(unknownBefore);
   expect(await previewSnapshot(preview)).toEqual(previewBefore);
+  expect(await stateSnapshot(knownInfo)).toEqual(knownInfoBefore);
+  await expectUnknownState(unknown);
+});
+
+test("OpponentInferenceの5状態と判明・未観測・候補の表示差を確認する", async ({
+  page,
+}) => {
+  await mockPokemonImages(page);
+  await page.goto(new URL("/components.html", process.env.PC_DEV_URL).href);
+
+  const entry = catalogEntry(page, "OpponentInference");
+  await expect(entry).toBeVisible();
+  await expect(entry.locator(".component-catalog-state > h4")).toHaveText([
+    "判明情報",
+    "未観測",
+    "推定中",
+    "候補あり",
+    "候補なし",
+  ]);
+
+  const known = catalogState(entry, "判明情報");
+  const knownMoves = known.locator("p").filter({ hasText: "技:" });
+  await expect(knownMoves).toContainText("ねこだまし、はたきおとす");
+  await expect(knownMoves.locator(".battle-known-status")).toHaveText("判明");
+  const knownAbility = known.locator("p").filter({ hasText: "特性:" });
+  await expect(knownAbility).toContainText("いかく");
+  await expect(knownAbility.locator(".battle-known-status")).toHaveText("判明");
+  const knownItem = known.locator("p").filter({ hasText: "持ち物:" });
+  await expect(knownItem.locator(".battle-known-status")).toHaveText("判明");
+  await expect(knownItem.locator("span").nth(1)).toHaveText("なし");
+  await expect(known.locator(".battle-known-status")).toHaveCount(3);
+  await expect(known).toContainText("判明・なし");
+  await expect(known).toContainText("推定結果なし");
+
+  const unknown = catalogState(entry, "未観測");
+  await expect(unknown.locator(".battle-unknown-status")).toHaveText([
+    "未判明",
+    "未判明",
+    "未判明",
+  ]);
+  await expect(unknown).toContainText("推定結果なし");
+  await expect(unknown).not.toContainText("推定候補なし");
+
+  const loading = catalogState(entry, "推定中");
+  await expect(loading).toContainText("推定結果を読み込み中です。");
+  await expect(loading).not.toContainText("推定結果なし");
+
+  const candidate = catalogState(entry, "候補あり");
+  await expect(candidate).toContainText("ガオガエン");
+  await expect(candidate.locator(".battle-inference-tag")).toHaveText("推定");
+  await expect(candidate).toContainText("探索済み候補内の近似スコア: 75%");
+  await expect(candidate).toContainText("環境確率: 未取得");
+
+  const none = catalogState(entry, "候補なし");
+  await expect(none).toContainText("推定候補なし。");
+  await expect(none).not.toContainText("未判明");
+  await expect(none).not.toContainText("推定結果なし");
 });
