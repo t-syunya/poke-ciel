@@ -2,6 +2,7 @@ import type { ComponentExample } from "../ComponentCatalog";
 import { battleDamageDisplayExample } from "./battleDamageDisplay";
 import { battlefieldPreviewExample } from "./battlefieldPreview";
 import { battleStateFieldsExample } from "./battleStateFields";
+import { battleWorkspaceExample } from "./battleWorkspace";
 import { buttonExample } from "./button";
 import { opponentInferenceExample } from "./opponentInference";
 import { partySelectionExample } from "./partySelection";
@@ -16,5 +17,6 @@ export const componentExamples: ComponentExample[] = [
   battlefieldPreviewExample,
   battleDamageDisplayExample,
   battleStateFieldsExample,
+  battleWorkspaceExample,
   opponentInferenceExample,
 ];

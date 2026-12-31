@@ -46,6 +46,8 @@ export function prepareInitialBattle(
   const battle = saved.editor.battle;
   const latest = battle.latest;
   if (!latest) throw new TypeError("Battle state unavailable");
+  if (battle.versions.engineVersion !== "m02-v2")
+    throw new TypeError("Engine unavailable");
   if (catalog.dataVersion !== battle.versions.dataVersion)
     throw new TypeError("Catalog version mismatch");
   const ownTarget = latest.pokemon.find(

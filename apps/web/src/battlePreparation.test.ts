@@ -550,6 +550,13 @@ it("カタログ版が対戦と一致しない場合は初期状態を作らな�
   await expectInitialRejected(row, catalog);
 });
 
+it("未対応のエンジン版では初期状態を作らない", async () => {
+  const { row, catalog } = await demoBattleInputs();
+  row.editor.battle.versions.engineVersion = "m02-unknown";
+
+  await expectInitialRejected(row, catalog);
+});
+
 it.each([
   "own",
   "opponent",
