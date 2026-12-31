@@ -792,6 +792,11 @@ for (const viewport of [
             'a[href], button, input:not([type="hidden"]), select, textarea, details > summary:first-of-type',
           );
           return (
+            element.checkVisibility({
+              checkOpacity: true,
+              checkVisibilityCSS: true,
+            }) &&
+            !element.closest("details:not([open]) > :not(summary)") &&
             !element.matches(":disabled") &&
             (nativeControl || (element as HTMLElement).tabIndex >= 0) &&
             rect.width > 0 &&
