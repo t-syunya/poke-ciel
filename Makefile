@@ -7,7 +7,9 @@ check:
 	git diff --check
 	git diff --cached --check
 	@if git rev-parse --verify -q HEAD >/dev/null; then git show --format= --check HEAD; fi
-	$(MAKE) -j3 check-suite
+	@if [ -n "$$LOOPER_RECHECK_BASE" ] && [ -z "$$CI" ] && [ "$$(node scripts/automation/check-scope.mjs local)" = records ]; then \
+		git diff --check "$$LOOPER_RECHECK_BASE" && echo "作業記録のみの再検証が完了しました"; \
+	else $(MAKE) -j3 check-suite; fi
 
 .PHONY: check-suite check-unit check-static check-contracts
 check-suite: check-unit check-static check-contracts
