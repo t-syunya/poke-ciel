@@ -126,6 +126,7 @@ function renderWorkspace(
   localBattle?: Parameters<typeof BattleWorkspace>[0]["localBattle"],
   initialBattle?: Parameters<typeof BattleWorkspace>[0]["initialBattle"],
   selectionPolicy?: BattleSelectionPolicy,
+  onBattleOpened?: (id: string) => void,
 ) {
   hooks.cursor = 0;
   return BattleWorkspace({
@@ -136,6 +137,7 @@ function renderWorkspace(
     ...(localBattle && { localBattle }),
     ...(initialBattle && { initialBattle }),
     ...(selectionPolicy && { selectionPolicy }),
+    ...(onBattleOpened && { onBattleOpened }),
   });
 }
 
@@ -2758,6 +2760,33 @@ it("終了済みの対戦状態も日本語で表示する", () => {
   expect(html).not.toContain("対戦状況: finished");
   expect(html).toContain("終了: 勝ち");
   expect(html).not.toContain("終了: win");
+});
+
+it("終了済みの保存対戦も表示IDを通知する", () => {
+  const base = activeSavedBattle("v", 50);
+  const editor = createBattleEditor(
+    finishBattle(base.editor.battle, {
+      outcome: "win",
+      reason: "",
+      tags: [],
+      memo: "",
+      finishedAt: "2026-12-31T00:00:00.000Z",
+    }),
+  );
+  const saved = { ...base, editor };
+  const onBattleOpened = vi.fn();
+  renderWorkspace({} as SyncSession);
+  hooks.values[1] = saved;
+  hooks.effects = [];
+  renderWorkspace(
+    {} as SyncSession,
+    undefined,
+    undefined,
+    undefined,
+    onBattleOpened,
+  );
+  hooks.effects[5]?.();
+  expect(onBattleOpened).toHaveBeenCalledWith(saved.id);
 });
 
 it("未保存入力中は開く操作を無効にし、空IDと準備・復元の取得失敗を日本語で案内する", async () => {
