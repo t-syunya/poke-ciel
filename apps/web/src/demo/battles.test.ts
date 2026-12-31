@@ -49,6 +49,55 @@ expectTypeOf(createDemoBattleStore).returns.toEqualTypeOf<
 >();
 
 describe("demo battle store", () => {
+  it("provides consistent preparing, active, and endgame scenes", async () => {
+    const battles = await validateDemoBattles(rawBattles, rawCatalog);
+    const [active, preparing, endgame] = battles;
+    assert(active && preparing && endgame);
+    expect(battles.map(({ status }) => status)).toEqual([
+      "active",
+      "preparing",
+      "active",
+    ]);
+
+    for (const [battle, selected, activeSlots, hp] of [
+      [active, true, true, [155, 155]],
+      [preparing, false, false, [null, null]],
+      [endgame, true, true, [31, 47]],
+    ] as const) {
+      assert(battle.latest);
+      for (const [index, side] of (["own", "opponent"] as const).entries()) {
+        const member = battle[side][0];
+        assert(member);
+        expect(member.selection).toEqual(
+          selected
+            ? { status: "selected", order: 1 }
+            : { status: "unknown", order: null },
+        );
+        expect(member.revealed.moves).toEqual(
+          expect.arrayContaining(["tackle", "bodyslam"]),
+        );
+        expect(battle.latest.activeSlots[side]).toEqual(
+          activeSlots ? [member.id] : [],
+        );
+        const target = battle.latest.pokemon.find(
+          ({ pokemonId }) => pokemonId === member.id,
+        );
+        assert(target);
+        expect(target.maxHp).toBe(hp[index] === null ? null : 155);
+        expect(target.state.currentHp).toEqual(
+          hp[index] === null
+            ? null
+            : {
+                kind: "exact",
+                value: hp[index],
+                full: hp[index] === 155,
+                fainted: false,
+              },
+        );
+      }
+    }
+  });
+
   it("rejects invalid catalogs, battles, versions, ids, and teams", async () => {
     const malformed = Object.assign(fixtureBattle(), { revision: "invalid" });
     const version = fixtureBattle();
@@ -119,7 +168,19 @@ describe("demo battle store", () => {
       finishedAt: "2026-12-30T09:00:00.000Z",
     });
 
-    for (const battles of [[], [missingOwn], [missingOpponent], [finished]])
+    const preparingWithActive = fixtureBattle(1);
+    assert(preparingWithActive.latest);
+    const own = preparingWithActive.own[0];
+    assert(own);
+    preparingWithActive.latest.activeSlots.own = [own.id];
+
+    for (const battles of [
+      [],
+      [missingOwn],
+      [missingOpponent],
+      [finished],
+      [preparingWithActive],
+    ])
       await expect(
         validateDemoBattles(battles, rawCatalog),
       ).rejects.toBeInstanceOf(TypeError);
@@ -236,23 +297,22 @@ describe("demo battle store", () => {
 
   it("loads an independent copy by id", async () => {
     const store = await createDemoBattleStore();
-    const listed = (await store.list()).find(
-      ({ id }) => id === presentBattle.id,
-    );
-    const pending = store.load(presentBattle.id);
+    const listed = await store.list();
+    for (const [index, expected] of expectedRows.entries()) {
+      const pending = store.load(expected.id);
+      expect(pending).toBeInstanceOf(Promise);
+      const loaded = await pending;
+      expect(loaded).toEqual(expected);
+      expect(loaded).not.toBe(listed[index]);
+      assert(loaded);
 
-    expect(pending).toBeInstanceOf(Promise);
-    const loaded = await pending;
-    expect(loaded).toEqual(expectedRows[0]);
-    expect(loaded).not.toBe(listed);
-    assert(loaded);
+      loaded.editor.battle.own.length = 0;
+      loaded.editor.battle.revision += 1;
 
-    loaded.editor.battle.own.length = 0;
-    loaded.editor.battle.revision += 1;
-
-    const reloaded = await store.load(presentBattle.id);
-    expect(reloaded).toEqual(expectedRows[0]);
-    expect(reloaded).not.toBe(loaded);
+      const reloaded = await store.load(expected.id);
+      expect(reloaded).toEqual(expected);
+      expect(reloaded).not.toBe(loaded);
+    }
     expect(await store.list()).toEqual(expectedRows);
   });
 
@@ -301,6 +361,28 @@ describe("demo battle store", () => {
     );
     expect(stale).toEqual(staleBefore);
     expect(await store.load(presentBattle.id)).toEqual(second);
+  });
+
+  it("does not change other scenes when one scene is saved", async () => {
+    const store = await createDemoBattleStore();
+    const [first, ...others] = await store.list();
+    assert(first);
+    expect(others).toHaveLength(2);
+    const own = first.editor.battle.own[0];
+    assert(own);
+    const editor = editBattle(
+      first.editor,
+      setSelection(first.editor.battle, "own", own.id, {
+        status: "unknown",
+        order: null,
+      }),
+    );
+
+    const saved = await store.save(first.id, 0, editor);
+    expect(saved.editor).toEqual(editor);
+    expect(await store.list()).toEqual([saved, ...others]);
+    for (const other of others)
+      expect(await store.load(other.id)).toEqual(other);
   });
 
   it("creates absent rows only once and rejects repeated inserts", async () => {
@@ -425,9 +507,10 @@ function cloneFixture(value: unknown): Battle[] {
   return structuredClone(value) as Battle[];
 }
 
-function fixtureBattle(): Battle {
-  assert(presentBattle);
-  return structuredClone(presentBattle);
+function fixtureBattle(index = 0): Battle {
+  const battle = expectedBattles[index];
+  assert(battle);
+  return structuredClone(battle);
 }
 
 function firstOpponent(battle: Battle) {
