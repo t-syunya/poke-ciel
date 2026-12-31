@@ -213,6 +213,7 @@ export function rulesetDisplayName(
   rule: DisplayEntry,
   ordinal?: number,
 ): string {
+  if (rule.id === "privatetrial") return "本人試用（公式ルール未照合）";
   return (
     rule.nameJa?.trim() ||
     (ordinal === undefined ? missingName : `${missingName}（${ordinal}）`)

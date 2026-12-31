@@ -58,3 +58,12 @@ CIでも必須とする。Miniflareのローカル待受けが必要なため通
 PRで `docs/TASK-番号.md` と `backlog/tasks/task-番号 - 件名.md` の追加・編集だけなら、必須の check では差分と make check を確認し、D1・ブラウザ試験と画像収集を省きます。直下の `tests/e2e/*.spec.ts` を含む場合はブラウザ試験も実行します。その他の変更、削除、比較不能時、main とマージキューでは全件実行します。画像が必要な作業では実際にブラウザ試験を実行した結果を参照してください。
 
 手元の make check は、Looperの公開前レビューで直前に合格したツリーから作業記録だけを更新した場合に限り、必須文書と差分の再確認に絞ります。
+
+### 本人限定プレビューのマスター
+
+個体登録では `preview/master.json` の日本語名を使う。ガブリアスは「個体・パーティ管理」→「新規作成」で検索できる。本人試用の条件はレベル50、1〜6体、技4個まで、配分合計66以下、種族・持ち物の重複なし。公式レギュレーションへの適合は未照合。試験用の旧版は保存済みデータの版指定でのみ取得できる。
+
+- [Pokémon Showdown](https://github.com/smogon/pokemon-showdown/tree/c06359d6f639525900f26cd90cefeb9761b74209) のChampions対象349件から、日本語名を確認できた277種・フォームを収録した。技500件、特性201件、持ち物127件を含む。画像は含まない。
+- 日本語名には [PokéAPI](https://github.com/PokeAPI/pokeapi/tree/de6760be38b60a3024f1d9054330ff265f0dc619) とShowdownの辞書を使用した。両資料の著作権表示・利用条件・免責条項は配信データの `sources` に収録している。
+- [固定資料の配置手順](docs/P00-05.md)に従い、追加で同じ版の `showdown/data/typechart.ts` と `pokeapi/data/v2/csv/` の `types.csv`、`type_names.csv` を配置する。信頼済みの資料に対して `node preview/verify-master.mjs data/phase00-sources .cache/verify-master` を実行すると、入力ハッシュ、試用条件の回帰試験、再生成した内容と配信物の一致を確認できる。
+- この版は非公開の試用専用。上流の差し替え時は利用条件と収録範囲を再確認し、別のデータ版を作成する。公式ルールや正式公開の確認は別途行う。

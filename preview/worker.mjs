@@ -4,20 +4,24 @@ import { createApi } from "../apps/api/src/app.mjs";
 import { createDeploymentWorker } from "../apps/api/src/worker.mjs";
 import { sha256 } from "../packages/storage/src/snapshots.mjs";
 import fixture from "../tests/fixtures/m04-catalog.json" with { type: "json" };
+import master from "./master.json" with { type: "json" };
 
 const owner = "poke-ciel-private-trial";
-const bytes = new TextEncoder().encode(JSON.stringify(fixture.master));
-const digest = await sha256(bytes);
-const version = fixture.master.dataVersion;
-const key = `masters/${version}/${digest}.json`;
-const files = new Map([
-  [
-    "catalog/latest.json",
-    JSON.stringify({ dataVersion: version, sha256: digest, key }),
-  ],
-  [`catalog/versions/${version}.sha256`, digest],
-  [`catalog/${key}`, bytes],
-]);
+// 保存済みの対戦が参照する旧版も、版を指定した場合は引き続き返す。
+const files = new Map();
+for (const data of [fixture.master, master]) {
+  const bytes = new TextEncoder().encode(JSON.stringify(data));
+  const digest = await sha256(bytes);
+  const version = data.dataVersion;
+  const key = `masters/${version}/${digest}.json`;
+  files.set(`catalog/versions/${version}.sha256`, digest);
+  files.set(`catalog/${key}`, bytes);
+  if (data === master)
+    files.set(
+      "catalog/latest.json",
+      JSON.stringify({ dataVersion: version, sha256: digest, key }),
+    );
+}
 const catalog = {
   async get(key) {
     const value = files.get(key);
