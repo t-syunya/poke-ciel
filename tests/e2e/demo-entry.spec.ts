@@ -1597,3 +1597,271 @@ test("開発用デモで本体の手動操作・仮想比較・保存失敗か�
     })),
   ).toEqual({ localStorage: 0, indexedDB: 0 });
 });
+
+test("開発用デモのリセットは現在の状態・履歴・仮想条件・計算結果を初期化する", async ({
+  page,
+}) => {
+  await mockPokemonImages(page);
+  await installDemoCalculationWorker(page);
+  await installDemoBattleSaveController(page);
+  await page.goto(new URL("demo.html", process.env.PC_DEV_URL).href);
+
+  const scene = page.getByRole("group", { name: "デモ場面", exact: true });
+  const activeScene = scene.getByRole("button", {
+    name: "対戦中",
+    exact: true,
+  });
+  const workspace = page.getByRole("region", {
+    name: "対戦ワークスペース",
+    exact: true,
+  });
+  const center = workspace.getByRole("region", {
+    name: "実際の場・計算・手動状態",
+    exact: true,
+  });
+  const actual = center.getByRole("region", {
+    name: "実際の状態で計算",
+    exact: true,
+  });
+  const damages = actual.locator("tbody tr td:last-child");
+  const ownHp = center
+    .getByRole("group", { name: "自分の枠1：ガブリアス", exact: true })
+    .getByLabel("正確HP", { exact: true });
+  const actualWeather = center.getByRole("combobox", {
+    name: "天候",
+    exact: true,
+  });
+  const undo = workspace.getByRole("button", {
+    name: "元に戻す",
+    exact: true,
+  });
+  const redo = workspace.getByRole("button", {
+    name: "やり直す",
+    exact: true,
+  });
+  const reset = page.getByRole("button", { name: "リセット", exact: true });
+  const virtual = workspace.getByRole("region", {
+    name: "仮想条件",
+    exact: true,
+  });
+  const virtualResults = center.getByRole("region", {
+    name: "仮想の状態で計算",
+    exact: true,
+  });
+  const virtualDamages = virtualResults.locator("tbody tr td:last-child");
+  const virtualClose = virtual.getByRole("button", {
+    name: "仮想を閉じる",
+    exact: true,
+  });
+  const pending = actual.getByText("計算中", { exact: true });
+
+  await expect(reset).toBeVisible();
+  await expect(activeScene).toHaveAttribute("aria-pressed", "true");
+  await expect(ownHp).toHaveValue("155");
+  await expect(damages).toHaveText(damageRanges(8));
+  await expect(undo).toBeDisabled();
+  await expect(redo).toBeDisabled();
+  await expect(virtualClose).toBeDisabled();
+  const initialDamages = await damages.allTextContents();
+
+  await actualWeather.selectOption("rain");
+  await expect(actualWeather).toHaveValue("rain");
+  await expect(undo).toBeEnabled();
+  await expect.poll(() => demoBattleSaveCount(page)).toBe(1);
+  await expect
+    .poll(async () => (await demoCalculationMessages(page)).length)
+    .toBe(16);
+  await expect(damages).toHaveText(damageRanges(8));
+  await expect(pending).toHaveCount(0);
+
+  await virtual
+    .getByRole("button", { name: "実際から仮想を作成", exact: true })
+    .click();
+  await expect.poll(() => demoBattleSaveCount(page)).toBe(2);
+  await expect
+    .poll(async () => (await demoCalculationMessages(page)).length)
+    .toBe(24);
+  const virtualWeather = virtual.getByRole("combobox", {
+    name: "天候",
+    exact: true,
+  });
+  await virtualWeather.selectOption("sun");
+  await expect(virtualWeather).toHaveValue("sun");
+  await expect.poll(() => demoBattleSaveCount(page)).toBe(3);
+  await expect
+    .poll(async () => (await demoCalculationMessages(page)).length)
+    .toBe(32);
+  await expect(virtualDamages).toHaveText(damageRanges(8));
+  await expect(virtualResults.getByText("計算中", { exact: true })).toHaveCount(
+    0,
+  );
+  await expect(virtualClose).toBeEnabled();
+
+  await setDemoCalculationWorkerMode(page, "delay");
+  await actualWeather.selectOption("sun");
+  await expect(pending).toBeVisible();
+  await expect.poll(() => demoBattleSaveCount(page)).toBe(4);
+  await expect
+    .poll(async () => (await delayedDemoCalculationRanges(page)).length)
+    .toBe(1);
+  expect(await delayedDemoCalculationBlockers(page)).toEqual([null]);
+
+  await setDemoCalculationWorkerMode(page, "pass");
+  await reset.evaluate((button) => {
+    (button as HTMLButtonElement).click();
+    (button as HTMLButtonElement).click();
+  });
+
+  await expect(ownHp).toHaveValue("155");
+  await expect(actualWeather).toHaveValue("");
+  await expect(damages).toHaveText(initialDamages);
+  await expect(undo).toBeDisabled();
+  await expect(redo).toBeDisabled();
+  await expect(virtualClose).toBeDisabled();
+  await expect(pending).toHaveCount(0);
+  await expect
+    .poll(async () =>
+      (await delayedDemoCalculationBlockers(page)).every(
+        (blocker) => blocker !== null,
+      ),
+    )
+    .toBe(true);
+  expect((await delayedDemoCalculationBlockers(page))[0]).toMatch(
+    /^(terminated|detached)$/,
+  );
+
+  await releaseDemoCalculationResults(page);
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() => resolve());
+      }),
+  );
+  await expect(damages).toHaveText(initialDamages);
+  await expect(actualWeather).toHaveValue("");
+  await expect(virtualClose).toBeDisabled();
+});
+
+test("開発用デモの再読込は既定の対戦中場面を初期値へ戻す", async ({ page }) => {
+  await mockPokemonImages(page);
+  await installDemoCalculationWorker(page);
+  await installDemoBattleSaveController(page);
+  await page.goto(new URL("demo.html", process.env.PC_DEV_URL).href);
+
+  const scene = page.getByRole("group", { name: "デモ場面", exact: true });
+  const activeScene = scene.getByRole("button", {
+    name: "対戦中",
+    exact: true,
+  });
+  const lateScene = scene.getByRole("button", { name: "終盤", exact: true });
+  const workspace = page.getByRole("region", {
+    name: "対戦ワークスペース",
+    exact: true,
+  });
+  const editor = workspace.getByRole("region", {
+    name: "対戦編集",
+    exact: true,
+  });
+  const center = workspace.getByRole("region", {
+    name: "実際の場・計算・手動状態",
+    exact: true,
+  });
+  const ownHp = center
+    .getByRole("group", { name: "自分の枠1：ガブリアス", exact: true })
+    .getByLabel("正確HP", { exact: true });
+  const opponentHp = center
+    .getByRole("group", { name: "相手の枠1：ウォッシュロトム", exact: true })
+    .getByLabel("正確HP", { exact: true });
+  const actualWeather = center.getByRole("combobox", {
+    name: "天候",
+    exact: true,
+  });
+  const actual = center.getByRole("region", {
+    name: "実際の状態で計算",
+    exact: true,
+  });
+  const damages = actual.locator("tbody tr td:last-child");
+  const defensePoints = center.getByLabel("防御配分", { exact: true });
+  const pending = actual.getByText("計算中", { exact: true });
+
+  await expect(activeScene).toHaveAttribute("aria-pressed", "true");
+  await expect(damages).toHaveText(damageRanges(8));
+  const initialDamages = await damages.allTextContents();
+  await actualWeather.selectOption("rain");
+  await expect.poll(() => demoBattleSaveCount(page)).toBe(1);
+  await lateScene.click();
+  await expect(ownHp).toHaveValue("31");
+  await ownHp.fill("50");
+  await ownHp.blur();
+  await expect.poll(() => demoBattleSaveCount(page)).toBe(2);
+  await expect(ownHp).toHaveValue("50");
+  await expect(damages).toHaveText(damageRanges(8));
+  await expect(pending).toHaveCount(0);
+
+  await setDemoCalculationWorkerMode(page, "delay");
+  await defensePoints.fill("32");
+  await defensePoints.blur();
+  await expect(pending).toBeVisible();
+  await expect
+    .poll(async () => (await delayedDemoCalculationRanges(page)).length)
+    .toBe(1);
+  const delayedRange = (await delayedDemoCalculationRanges(page))[0];
+  if (!delayedRange) throw new Error("Missing delayed damage range");
+  expect(delayedRange).not.toBe(initialDamages[0]);
+
+  await page.reload();
+  await expect(activeScene).toHaveAttribute("aria-pressed", "true");
+  await expect(lateScene).toHaveAttribute("aria-pressed", "false");
+  await expect(editor).toHaveAttribute("data-phase", "active");
+  await expect(ownHp).toHaveValue("155");
+  await expect(opponentHp).toHaveValue("155");
+  await expect(actualWeather).toHaveValue("");
+  await expect(
+    workspace.getByRole("button", { name: "元に戻す", exact: true }),
+  ).toBeDisabled();
+  await expect(pending).toHaveCount(0);
+  await expect(damages).toHaveText(initialDamages);
+  expect(await damages.nth(0).textContent()).not.toBe(delayedRange);
+
+  await lateScene.click();
+  await expect(lateScene).toHaveAttribute("aria-pressed", "true");
+  await expect(ownHp).toHaveValue("31");
+  await expect(opponentHp).toHaveValue("47");
+});
+
+test("開発用デモのリセットは別タブの状態を変更しない", async ({ page }) => {
+  const other = await page.context().newPage();
+  await mockPokemonImages(page);
+  await mockPokemonImages(other);
+  await installDemoBattleSaveController(page);
+  await installDemoBattleSaveController(other);
+  await page.goto(new URL("demo.html", process.env.PC_DEV_URL).href);
+  await other.goto(new URL("demo.html", process.env.PC_DEV_URL).href);
+
+  const weather = (target: Page) =>
+    target.getByRole("combobox", { name: "天候", exact: true });
+  const ownHp = (target: Page) =>
+    target
+      .getByRole("group", { name: "自分の枠1：ガブリアス", exact: true })
+      .getByLabel("正確HP", { exact: true });
+  const undo = (target: Page) =>
+    target.getByRole("button", { name: "元に戻す", exact: true });
+
+  await weather(page).selectOption("rain");
+  await expect.poll(() => demoBattleSaveCount(page)).toBe(1);
+  await expect(weather(page)).toHaveValue("rain");
+
+  await ownHp(other).fill("0");
+  await ownHp(other).blur();
+  await expect.poll(() => demoBattleSaveCount(other)).toBe(1);
+  await expect(ownHp(other)).toHaveValue("0");
+
+  await other.getByRole("button", { name: "リセット", exact: true }).click();
+  await expect(ownHp(other)).toHaveValue("155");
+  await expect(weather(other)).toHaveValue("");
+  await expect(undo(other)).toBeDisabled();
+
+  await expect(weather(page)).toHaveValue("rain");
+  await expect(undo(page)).toBeEnabled();
+  await other.close();
+});

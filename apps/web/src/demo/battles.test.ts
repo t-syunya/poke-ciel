@@ -8,8 +8,10 @@ import {
   setSelection,
 } from "../../../../packages/domain/src/battle";
 import {
+  compareBattleState,
   createBattleEditor,
   editBattle,
+  moveBattleHistory,
 } from "../../../../packages/domain/src/battle-editor";
 import {
   showdownIdSchema,
@@ -52,6 +54,9 @@ expectTypeOf<DemoLocalBattle>().toEqualTypeOf<{
 }>();
 expectTypeOf<DemoBattleStore>().toMatchTypeOf<
   Pick<BattleLocal, "list" | "load" | "save" | "close">
+>();
+expectTypeOf<DemoBattleStore["reset"]>().toEqualTypeOf<
+  (id: string) => Promise<DemoLocalBattle>
 >();
 expectTypeOf(createDemoBattleStore).returns.toEqualTypeOf<
   Promise<DemoBattleStore>
@@ -388,11 +393,12 @@ describe("demo battle store", () => {
       ).rejects.toBeInstanceOf(TypeError);
   });
 
-  it("exposes list, load, loadCatalog, save, and close", async () => {
+  it("exposes list, load, reset, loadCatalog, save, and close", async () => {
     const store = await createDemoBattleStore();
 
     expect(typeof store.list).toBe("function");
     expect(typeof store.load).toBe("function");
+    expect(typeof store.reset).toBe("function");
     expect(typeof store.loadCatalog).toBe("function");
     expect(typeof store.save).toBe("function");
     expect(typeof store.close).toBe("function");
@@ -522,6 +528,60 @@ describe("demo battle store", () => {
       expect(await store.load(other.id)).toEqual(other);
   });
 
+  it("resets only the requested scene to its verified initial data", async () => {
+    const store = await createDemoBattleStore();
+    const [first, second, third] = await store.list();
+    assert(first && second && third);
+    const firstOwn = first.editor.battle.own[0];
+    const secondOwn = second.editor.battle.own[0];
+    assert(firstOwn && secondOwn);
+
+    let firstEditor = editBattle(
+      first.editor,
+      setSelection(first.editor.battle, "own", firstOwn.id, {
+        status: "unknown",
+        order: null,
+      }),
+    );
+    firstEditor = editBattle(
+      firstEditor,
+      setSelection(firstEditor.battle, "own", firstOwn.id, {
+        status: "selected",
+        order: 1,
+      }),
+    );
+    firstEditor = moveBattleHistory(firstEditor, "undo");
+    firstEditor = compareBattleState(firstEditor, firstEditor.battle.latest);
+    const savedFirst = await store.save(first.id, 0, firstEditor);
+    expect(savedFirst.sequence).toBe(1);
+    expect(savedFirst.editor.undo).toHaveLength(1);
+    expect(savedFirst.editor.redo).toHaveLength(1);
+    expect(savedFirst.editor.virtual).not.toBeNull();
+
+    const savedSecond = await store.save(
+      second.id,
+      0,
+      editBattle(
+        second.editor,
+        setSelection(second.editor.battle, "own", secondOwn.id, {
+          status: "not-selected",
+          order: null,
+        }),
+      ),
+    );
+    const pending = store.reset(first.id);
+    expect(pending).toBeInstanceOf(Promise);
+    const reset = await pending;
+
+    expect(reset).toEqual(expectedRows[0]);
+    expect(reset.sequence).toBe(0);
+    expect(reset.editor.battle).toEqual(presentBattle);
+    expect(reset.editor.undo).toEqual([]);
+    expect(reset.editor.redo).toEqual([]);
+    expect(reset.editor.virtual).toBeNull();
+    expect(await store.list()).toEqual([reset, savedSecond, third]);
+  });
+
   it("creates absent rows only once and rejects repeated inserts", async () => {
     const store = await createDemoBattleStore();
     const battle = structuredClone(presentBattle);
@@ -592,6 +652,16 @@ describe("demo battle store", () => {
     expect(await pending).toBeNull();
   });
 
+  it("rejects resetting an unknown scene without changing stored rows", async () => {
+    const store = await createDemoBattleStore();
+    const before = await store.list();
+    const pending = store.reset(missingId);
+
+    expect(pending).toBeInstanceOf(Promise);
+    await expect(pending).rejects.toBeInstanceOf(TypeError);
+    expect(await store.list()).toEqual(before);
+  });
+
   it.each([
     "not-a-uuid",
     "00000000-0000-0000-0000-000000000000",
@@ -612,6 +682,9 @@ describe("demo battle store", () => {
     store.close();
     await expect(store.list()).rejects.toThrow("Demo battle store closed");
     await expect(store.load(presentBattle.id)).rejects.toThrow(
+      "Demo battle store closed",
+    );
+    await expect(store.reset(presentBattle.id)).rejects.toThrow(
       "Demo battle store closed",
     );
     await expect(

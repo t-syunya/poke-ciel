@@ -65,9 +65,10 @@ export function DemoEntry({
     [battleIds],
   );
 
-  const selectScene = async (index: number) => {
-    if (editingRef.current) return;
-    if (index === selected && !failed) return;
+  const loadScene = async (
+    index: number,
+    load: (id: string) => Promise<DemoLocalBattle | null>,
+  ) => {
     setSelected(index);
     setBattle(null);
     setView((value) => value + 1);
@@ -77,7 +78,7 @@ export function DemoEntry({
     const current = ++request.current;
     try {
       const id = battleIds[index];
-      const row = id ? await store.load(id) : null;
+      const row = id ? await load(id) : null;
       if (!row) throw new Error("Demo battle required");
       const next = prepareLoadedBattle(row, catalog);
       if (request.current !== current) return;
@@ -90,6 +91,18 @@ export function DemoEntry({
       setLoading(false);
       setFailed(true);
     }
+  };
+
+  const selectScene = (index: number) => {
+    if (editingRef.current) return;
+    if (index === selected && !failed) return;
+    return loadScene(index, (id) => store.load(id));
+  };
+
+  const resetScene = () => {
+    editingRef.current = false;
+    setEditing(false);
+    return loadScene(selected, (id) => store.reset(id));
   };
 
   return (
@@ -108,6 +121,9 @@ export function DemoEntry({
           </button>
         ))}
       </fieldset>
+      <button type="button" onClick={() => void resetScene()}>
+        リセット
+      </button>
       {failed ? (
         <p role="alert">デモの場面を切り替えられませんでした。</p>
       ) : loading ? (
