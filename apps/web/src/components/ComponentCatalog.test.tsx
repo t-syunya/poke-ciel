@@ -25,6 +25,7 @@ describe("ComponentCatalog", () => {
       "BattlefieldPreview",
       "BattleDamageDisplay",
       "BattleStateFields",
+      "BattleWorkspace",
       "OpponentInference",
     ]);
     const example = exampleNamed("button");
