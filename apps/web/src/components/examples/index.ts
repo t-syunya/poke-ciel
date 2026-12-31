@@ -3,6 +3,7 @@ import { battleDamageDisplayExample } from "./battleDamageDisplay";
 import { battlefieldPreviewExample } from "./battlefieldPreview";
 import { battleStateFieldsExample } from "./battleStateFields";
 import { buttonExample } from "./button";
+import { opponentInferenceExample } from "./opponentInference";
 import { partySelectionExample } from "./partySelection";
 import { pokemonFrameExample } from "./pokemonFrame";
 import { workspaceNavigationExample } from "./workspaceNavigation";
@@ -15,4 +16,5 @@ export const componentExamples: ComponentExample[] = [
   battlefieldPreviewExample,
   battleDamageDisplayExample,
   battleStateFieldsExample,
+  opponentInferenceExample,
 ];

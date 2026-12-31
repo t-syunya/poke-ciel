@@ -25,6 +25,7 @@ describe("ComponentCatalog", () => {
       "BattlefieldPreview",
       "BattleDamageDisplay",
       "BattleStateFields",
+      "OpponentInference",
     ]);
     const example = exampleNamed("button");
     expect(example.states.map(({ name }) => name)).toEqual(["通常", "無効"]);
@@ -324,21 +325,29 @@ describe("BattleStateFieldsExample", () => {
     markup.match(
       new RegExp(`<label[^>]*>${label}<input[^>]*\\bvalue="([^"]*)"`),
     )?.[1];
+  const inputValues = (markup: string, label: string) =>
+    Array.from(
+      markup.matchAll(
+        new RegExp(`<label[^>]*>${label}<input[^>]*\\bvalue="([^"]*)"`, "g"),
+      ),
+      (match) => match[1] ?? "",
+    );
   const selectedOption = (markup: string, label: string) => {
     const select =
       markup.match(
         new RegExp(`<label[^>]*>${label}<select[^>]*>([\\s\\S]*?)</select>`),
       )?.[1] ?? "";
     const option = select.match(
-      /<option value="([^"]+)" selected="">([^<]+)<\/option>/,
+      /<option value="([^"]*)" selected="">([^<]+)<\/option>/,
     );
     return [option?.[1], option?.[2]];
   };
 
-  it("実際の状態と仮想条件を契約順に表示する", () => {
+  it("実際の状態・仮想条件・未観測を契約順に表示する", () => {
     expect(example.states.map(({ name }) => name)).toEqual([
       "実際の状態",
       "仮想条件",
+      "未観測",
     ]);
 
     for (const {
@@ -383,5 +392,95 @@ describe("BattleStateFieldsExample", () => {
       expect(inputValue(rillaboom, "最大HP")).toBe(rillaboomHp[1]);
       expect(inputValue(rillaboom, "正確HP")).toBe(rillaboomHp[0]);
     }
+  });
+
+  it("未観測の天候・各壁・HP・ゲージを不明として表示する", () => {
+    const html = renderState("未観測");
+    expect(selectedOption(html, "天候")).toEqual(["", "不明"]);
+    for (const [side, labels] of [
+      ["自分の壁", ["リフレクター", "ひかりのかべ", "オーロラベール"]],
+      ["相手の壁", ["リフレクター", "ひかりのかべ", "オーロラベール"]],
+    ] as const) {
+      const fieldset = fieldsetFor(html, side);
+      for (const label of labels) {
+        expect(selectedOption(fieldset, label)).toEqual(["unknown", "不明"]);
+      }
+    }
+    for (const label of ["最大HP", "正確HP", "割合HP（%）"]) {
+      const values = inputValues(html, label);
+      expect(values.length).toBeGreaterThan(0);
+      expect(values.every((value) => value === "")).toBe(true);
+    }
+    expect(html).not.toMatch(/<(?:progress|input[^>]*type="range")/);
+  });
+});
+
+describe("OpponentInferenceExample", () => {
+  const example = exampleNamed("OpponentInference");
+  const renderState = (name: string) => {
+    const state = example.states.find((entry) => entry.name === name);
+    if (!state) throw new Error(`Missing state: ${name}`);
+    return renderToStaticMarkup(
+      <ComponentCatalog examples={[{ name: example.name, states: [state] }]} />,
+    );
+  };
+
+  it("5状態を契約順に表示する", () => {
+    expect(example.states.map(({ name }) => name)).toEqual([
+      "判明情報",
+      "未観測",
+      "推定中",
+      "候補あり",
+      "候補なし",
+    ]);
+  });
+
+  it("判明情報と未観測の未判明を区別する", () => {
+    const known = renderState("判明情報");
+    expect(known).toContain("ねこだまし");
+    expect(known).toContain("はたきおとす");
+    expect(known).toContain("いかく");
+    expect(
+      known.match(/class="battle-known-status">判明<\/span>/g),
+    ).toHaveLength(3);
+    expect(known).toContain(
+      'class="battle-known-status">判明</span>・<span>なし</span>',
+    );
+    expect(known).toContain("推定結果なし");
+
+    const unknown = renderState("未観測");
+    for (const label of ["技", "特性", "持ち物"]) {
+      expect(unknown).toContain(
+        `<strong>${label}:</strong> <span class="battle-unknown-status">未判明</span>`,
+      );
+    }
+    expect(
+      unknown.match(/battle-unknown-status">未判明<\/span>/g),
+    ).toHaveLength(3);
+    expect(unknown).toContain("推定結果なし");
+    expect(unknown).not.toContain("推定候補なし");
+  });
+
+  it("推定中・候補あり・候補なしを契約どおりに表示する", () => {
+    const loading = renderState("推定中");
+    expect(loading).toContain("推定結果を読み込み中です。");
+    expect(loading).not.toContain("推定結果なし");
+
+    const candidate = renderState("候補あり");
+    expect(candidate).toContain("ガオガエン");
+    expect(candidate).toContain(
+      '<span class="battle-inference-tag">推定</span>',
+    );
+    expect(candidate).toContain("探索済み候補内の近似スコア: 75%");
+    expect(candidate).toContain("環境確率: 未取得");
+    expect(candidate).toContain(
+      '<strong>持ち物:</strong> <span class="battle-known-status">判明</span>・<span>なし</span>',
+    );
+    expect(candidate).toContain("<strong>持ち物:</strong> なし</p>");
+
+    const none = renderState("候補なし");
+    expect(none).toContain("<p>推定候補なし。</p>");
+    expect(none).not.toContain("未判明");
+    expect(none).not.toContain("推定結果なし");
   });
 });

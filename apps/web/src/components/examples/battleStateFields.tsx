@@ -5,13 +5,31 @@ import { BattleStateFields } from "../../BattleWorkspace";
 import type { ComponentExample } from "../ComponentCatalog";
 import { syntheticBattle, syntheticSpecies } from "./syntheticBattle";
 
-type ExampleKind = "actual" | "virtual";
+type ExampleKind = "actual" | "virtual" | "unobserved";
 
 function initialState(kind: ExampleKind): BattleState {
   const latest = syntheticBattle.latest;
   if (!latest) throw new Error("Synthetic battle must be active");
   const ownId = latest.activeSlots.own[0];
   const opponentId = latest.activeSlots.opponent[0];
+  if (kind === "unobserved") {
+    const battle = setLatestState(syntheticBattle, {
+      ...latest,
+      weather: null,
+      terrain: null,
+      screens: {
+        own: { reflect: null, lightScreen: null, auroraVeil: null },
+        opponent: { reflect: null, lightScreen: null, auroraVeil: null },
+      },
+      pokemon: latest.pokemon.map((row) => ({
+        ...row,
+        maxHp: null,
+        state: { ...row.state, currentHp: null },
+      })),
+    });
+    if (!battle.latest) throw new Error("Synthetic battle must be active");
+    return battle.latest;
+  }
   const battle = setLatestState(syntheticBattle, {
     ...latest,
     weather:
@@ -81,6 +99,10 @@ export const battleStateFieldsExample: ComponentExample = {
     {
       name: "仮想条件",
       render: () => <BattleStateFieldsState kind="virtual" />,
+    },
+    {
+      name: "未観測",
+      render: () => <BattleStateFieldsState kind="unobserved" />,
     },
   ],
 };
