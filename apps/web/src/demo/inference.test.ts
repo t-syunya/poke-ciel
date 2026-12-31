@@ -142,9 +142,10 @@ describe("runDemoInference", () => {
       const expected = createSyntheticInference();
 
       expect(result.candidates).toHaveLength(1);
-      expect(result.candidates[0]?.build).toEqual(
-        expected.observation.context.attacker,
-      );
+      expect(result.candidates[0]?.build).toEqual({
+        ...expected.observation.context.attacker,
+        speciesId: "garchomp",
+      });
       expect(result.search.generation?.kind).toBe("saved-build");
       expect(result.search.cutoffReason).toBe("generation-visit-limit");
       expect(failed).not.toHaveBeenCalled();

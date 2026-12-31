@@ -29,7 +29,7 @@ import {
   validateDemoBattles,
 } from "./battles";
 import rawBattles from "./battles-v1.mjs";
-import { createDemoBattleCatalog } from "./catalog";
+import { createDemoBattleCatalog, createDemoCatalogEnvelope } from "./catalog";
 
 const expectedBattles = cloneFixture(rawBattles);
 const presentBattle = expectedBattles[0];
@@ -65,6 +65,11 @@ describe("demo battle store", () => {
       "preparing",
       "active",
     ]);
+    for (const battle of battles) {
+      expect(firstOwn(battle).speciesId).toBe("garchomp");
+      expect(firstOwn(battle).startBuild?.speciesId).toBe("garchomp");
+      expect(firstOpponent(battle).speciesId).toBe("rotomwash");
+    }
 
     for (const [battle, selected, activeSlots, hp] of [
       [active, true, true, [155, 155]],
@@ -129,7 +134,7 @@ describe("demo battle store", () => {
       order: null,
     });
     expect(ownSecond.startBuild).toMatchObject({
-      speciesId: "beta",
+      speciesId: "rotomwash",
       itemId: null,
       moves: ["bodyslam"],
       statPoints: { atk: 30, def: 30 },
@@ -378,9 +383,10 @@ describe("demo battle store", () => {
 
   it("loads only the catalog matching the recorded version", async () => {
     const store = await createDemoBattleStore();
+    const expectedCatalog = await createDemoCatalogEnvelope();
 
     await expect(store.loadCatalog("m04-synthetic")).resolves.toEqual(
-      rawCatalog,
+      expectedCatalog,
     );
     await expect(store.loadCatalog("other")).rejects.toThrow(
       "Demo catalog version mismatch",

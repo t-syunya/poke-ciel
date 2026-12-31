@@ -5,6 +5,12 @@ import type { WorkerResponse } from "../../packages/domain/src/index.ts";
 
 const label = "開発用デモ・合成データ";
 const battleId = "00000000-0000-4000-8000-000000000101";
+const imageRoot =
+  "https://raw.githubusercontent.com/PokeAPI/sprites/d7b009d97244ac1454f6ef44ed808ad5b9f8edab/sprites/pokemon";
+const garchompIcon = `${imageRoot}/versions/generation-ix/champions/icons/445.png`;
+const rotomWashIcon = `${imageRoot}/versions/generation-ix/champions/icons/10009.png`;
+const garchompArtwork = `${imageRoot}/other/official-artwork/445.png`;
+const rotomWashArtwork = `${imageRoot}/other/official-artwork/10009.png`;
 const cases = [
   ["成功", null],
   ["読み込み失敗", "start"],
@@ -267,8 +273,7 @@ for (const [name, fail] of cases) {
         return route.fulfill({
           contentType: "text/javascript",
           body: `
-            import { validateDemoBattleCatalog } from "/src/demo/catalog.ts?original";
-            export { validateDemoBattleCatalog };
+            export * from "/src/demo/catalog.ts?original";
             export const createDemoBattleCatalog = () => {
               Reflect.set(window, "demoCreateBattleCatalogCalled", true);
               return Promise.reject(new Error("invalid demo catalog"));
@@ -294,8 +299,21 @@ for (const [name, fail] of cases) {
       await expect(
         workspace.getByLabel("最大HP", { exact: true }).first(),
       ).toBeEnabled();
-      await expect(workspace).toContainText("試験甲");
-      await expect(workspace).toContainText("試験乙");
+      await expect(workspace).toContainText("ガブリアス");
+      await expect(workspace).toContainText("ウォッシュロトム");
+      const sources = (name: string) =>
+        workspace
+          .getByRole("region", { name, exact: true })
+          .locator("img")
+          .evaluateAll((images) =>
+            images.map((image) => image.getAttribute("src")),
+          );
+      expect(await sources("自分の6枠")).toEqual([garchompIcon, rotomWashIcon]);
+      expect(await sources("相手の6枠")).toEqual([rotomWashIcon, garchompIcon]);
+      expect(await sources("実際の場")).toEqual([
+        garchompArtwork,
+        rotomWashArtwork,
+      ]);
     }
     if (fail !== "start") expect(requests).toContain("/src/demo/start.ts");
     if (fail === "battles") expect(requests).toContain("/src/demo/battles.ts");
@@ -315,6 +333,29 @@ for (const [name, fail] of cases) {
   });
 }
 
+test("開発用デモは画像通信失敗時も名前と代替表示を残す", async ({ page }) => {
+  await page.route(
+    "https://raw.githubusercontent.com/PokeAPI/sprites/**",
+    (route) => route.abort(),
+  );
+  await page.goto(new URL("demo.html", process.env.PC_DEV_URL).href);
+  const workspace = page.getByRole("region", {
+    name: "対戦ワークスペース",
+    exact: true,
+  });
+  await expect(workspace).toContainText("ガブリアス");
+  await expect(workspace).toContainText("ウォッシュロトム");
+  await workspace
+    .getByRole("region", { name: "相手の6枠", exact: true })
+    .locator(".pokemon-frame")
+    .nth(1)
+    .scrollIntoViewIfNeeded();
+  await expect(
+    workspace.getByText("画像を表示できません", { exact: true }),
+  ).toHaveCount(6);
+  await expect(workspace.locator("img")).toHaveCount(0);
+});
+
 test("通常起動と本番の配信物にデモを含めない", async ({ page }) => {
   await page.route("**/api/me", (route) =>
     route.fulfill({ status: 401, json: {} }),
@@ -326,8 +367,8 @@ test("通常起動と本番の配信物にデモを含めない", async ({ page 
     page.getByRole("button", { name: "Discordでログイン", exact: true }),
   ).toBeVisible();
   await expect(page.getByText(label)).toHaveCount(0);
-  await expect(page.getByText("試験甲")).toHaveCount(0);
-  await expect(page.getByText("試験乙")).toHaveCount(0);
+  await expect(page.getByText("ガブリアス")).toHaveCount(0);
+  await expect(page.getByText("ウォッシュロトム")).toHaveCount(0);
   await expect(page.locator('a[href*="demo.html"]')).toHaveCount(0);
   const dist = "apps/web/dist";
   const files = readdirSync(dist, { recursive: true, withFileTypes: true })
@@ -351,6 +392,7 @@ test("通常起動と本番の配信物にデモを含めない", async ({ page 
 });
 
 test("開発用デモの合成観測を既定の推定Workerへ渡す", async ({ page }) => {
+  await mockPokemonImages(page);
   const apiRequests: string[] = [];
   page.on("request", (request) => {
     const url = new URL(request.url());
@@ -416,6 +458,7 @@ test("開発用デモの双方の技と対象を既定の計算Workerで再計�
 }) => {
   const workers: string[] = [];
   page.on("worker", (worker) => workers.push(worker.url()));
+  await mockPokemonImages(page);
   await page.goto(new URL("demo.html", process.env.PC_DEV_URL).href);
   const workspace = page.getByRole("region", {
     name: "対戦ワークスペース",
@@ -457,7 +500,9 @@ test("開発用デモの双方の技と対象を既定の計算Workerで再計�
   const initialOwn = await damages.nth(2).textContent();
   const initialOpponent = await damages.nth(6).textContent();
 
-  await targets.getByRole("button", { name: "2: 試験乙", exact: true }).click();
+  await targets
+    .getByRole("button", { name: "2: ウォッシュロトム", exact: true })
+    .click();
   await expect(rows).toHaveCount(6);
   await expect(names).toHaveText([
     "試験技二",
@@ -473,7 +518,9 @@ test("開発用デモの双方の技と対象を既定の計算Workerで再計�
   await expect(damages.nth(4)).not.toHaveText(initialOpponent ?? "");
 
   const switchedOpponent = await damages.nth(4).textContent();
-  await targets.getByRole("button", { name: "2: 試験甲", exact: true }).click();
+  await targets
+    .getByRole("button", { name: "2: ガブリアス", exact: true })
+    .click();
   await expect(rows).toHaveCount(4);
   await expect(names).toHaveText([
     "試験技二",

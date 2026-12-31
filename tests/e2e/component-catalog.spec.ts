@@ -248,8 +248,8 @@ test("BattleWorkspaceは合成初期状態を表示し、状態に応じて編�
 
   const { readonly, editable } = await waitForCatalogBattleWorkspaces(page);
   const readonlyWorkspace = readonly;
-  await expect(readonlyWorkspace).toContainText("試験甲");
-  await expect(readonlyWorkspace).toContainText("試験乙");
+  await expect(readonlyWorkspace).toContainText("ガブリアス");
+  await expect(readonlyWorkspace).toContainText("ウォッシュロトム");
 
   const editableWorkspace = editable;
   await saveCatalogBattle(editableWorkspace);
@@ -700,7 +700,7 @@ for (const viewport of [
     const entries = catalog.locator(":scope > .component-catalog-entry");
     await expect(catalog).toBeVisible();
     await expect(entries).toHaveCount(exampleNames.length);
-    const { editable } = await waitForCatalogBattleWorkspaces(page);
+    const { readonly, editable } = await waitForCatalogBattleWorkspaces(page);
     for (const entry of await entries.all()) {
       await expect(entry).toBeVisible();
       const states = await entry.locator(".component-catalog-state").all();
@@ -723,16 +723,15 @@ for (const viewport of [
     }
 
     const images = catalog.locator("img");
-    for (const state of await catalog
-      .locator(".component-catalog-state")
-      .all()) {
-      await state.scrollIntoViewIfNeeded();
+    for (const workspace of [readonly, editable]) {
+      await expect(workspace.locator("img")).toHaveCount(6);
     }
-    await expect(images).toHaveCount(25);
+    await expect(images).toHaveCount(25 + 2 * 6);
+    for (const image of await images.all())
+      await image.scrollIntoViewIfNeeded();
     const imageSources = await images.evaluateAll((elements) =>
       elements.map((image) => image.getAttribute("src") ?? ""),
     );
-    expect(imageSources).toHaveLength(25);
     expect(imageSources.filter((src) => !imagePattern.test(src))).toEqual([]);
     await expect
       .poll(() =>

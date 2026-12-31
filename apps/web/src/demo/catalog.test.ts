@@ -11,7 +11,22 @@ import {
 import { createDemoBattleStore } from "./battles";
 import { createDemoBattleCatalog, validateDemoBattleCatalog } from "./catalog";
 
-const expectedMaster = structuredClone(rawCatalog.master);
+const ledgerSpecies = {
+  alpha: { id: "garchomp", nameJa: "ガブリアス" },
+  beta: { id: "rotomwash", nameJa: "ウォッシュロトム" },
+} as const;
+const mapSpeciesId = (id: string) =>
+  Object.hasOwn(ledgerSpecies, id)
+    ? ledgerSpecies[id as keyof typeof ledgerSpecies].id
+    : id;
+const rawMaster = structuredClone(rawCatalog.master);
+const expectedMaster = structuredClone(rawMaster);
+for (const species of expectedMaster.species) {
+  const mapped = ledgerSpecies[species.id as keyof typeof ledgerSpecies];
+  if (mapped) Object.assign(species, mapped);
+}
+for (const ruleset of expectedMaster.rulesets)
+  ruleset.species = ruleset.species.map(mapSpeciesId);
 
 expectTypeOf(validateDemoBattleCatalog).parameter(0).toEqualTypeOf<unknown>();
 expectTypeOf(validateDemoBattleCatalog).returns.toEqualTypeOf<
@@ -46,9 +61,12 @@ describe("demo battle catalog", () => {
       ).moves;
 
     expect(names(catalog.species)).toEqual({
-      alpha: "試験甲",
-      beta: "試験乙",
+      garchomp: "ガブリアス",
+      rotomwash: "ウォッシュロトム",
     });
+    expect(catalog.rulesets.map(({ species }) => species)).toEqual([
+      ["garchomp", "rotomwash"],
+    ]);
     expect(abilityNames).toEqual({ pressure: "試験特性" });
     expect(moveNames).toEqual({
       bodyslam: "試験技二",
@@ -94,7 +112,7 @@ describe("demo battle catalog", () => {
     firstMove.nameJa = "changed";
 
     expect(input).toEqual(rawCatalog);
-    expect(expectedMaster).toEqual(rawCatalog.master);
+    expect(rawCatalog.master).toEqual(rawMaster);
     const second = await createDemoBattleCatalog();
     expect(second).toEqual(expectedMaster);
     expect(second).not.toBe(first);
