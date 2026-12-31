@@ -1348,6 +1348,9 @@ const battlePreparationCopy: Record<
   },
 };
 
+type LocalBattleStore = Pick<BattleLocal, "list" | "load" | "save" | "close"> &
+  Partial<Pick<BattleLocal, "adopt" | "recover">>;
+
 /** IndexedDB completion is explicitly separate from cloud synchronization. */
 export function BattleWorkspace({
   session,
@@ -1355,14 +1358,17 @@ export function BattleWorkspace({
   onEditing,
   onBattleState,
   visible = true,
+  localBattle,
 }: {
   session: SyncSession;
   owner: string;
   onEditing: (value: boolean) => void;
   onBattleState: (id: string, active: boolean) => void;
   visible?: boolean;
+  localBattle?: LocalBattleStore;
 }) {
-  const [db, setDb] = useState<BattleLocal | null>(null);
+  const [openedDb, setOpenedDb] = useState<BattleLocal | null>(null);
+  const db = localBattle ?? openedDb;
   const [saved, setSaved] = useState<LocalBattle | null>(null);
   const [partyId, setPartyId] = useState("");
   const [parties, setParties] = useState<Party[]>([]);
@@ -1413,12 +1419,13 @@ export function BattleWorkspace({
   const [inferenceAttempt, setInferenceAttempt] = useState(0);
   const inferenceGeneration = useRef(0);
   useEffect(() => {
+    if (localBattle) return;
     let active = true;
     let opened: BattleLocal | null = null;
     void openBattleLocal(owner)
       .then((value) => {
         opened = value;
-        if (active) setDb(value);
+        if (active) setOpenedDb(value);
         else value.close();
       })
       .catch(() => {
@@ -1433,7 +1440,7 @@ export function BattleWorkspace({
       generation.current++;
       opened?.close();
     };
-  }, [owner]);
+  }, [owner, localBattle]);
   useEffect(() => {
     const battle = saved?.editor.battle;
     if (!battle || !saved) return;
@@ -1448,7 +1455,7 @@ export function BattleWorkspace({
     return () => onEditing(false);
   }, [busy, candidate, onEditing]);
   useEffect(() => {
-    if (!saved || !db) return;
+    if (localBattle || !saved || !db) return;
     let active = true;
     let running = false;
     const sync = async () => {
@@ -1484,9 +1491,10 @@ export function BattleWorkspace({
       active = false;
       clearInterval(timer);
     };
-  }, [saved, session, db]);
+  }, [saved, session, db, localBattle]);
   const activeInferenceBattle =
     visible &&
+    !localBattle &&
     saved &&
     !saved.recoveredAs &&
     displayedEditor.current?.battle.status === "active"
@@ -1672,9 +1680,12 @@ export function BattleWorkspace({
     if (!adoption && pendingEdits.current === 0) setCandidate(editor);
     let row: LocalBattle;
     try {
-      row = adoption
-        ? await db.adopt(editor.battle.id, expected as number, editor)
-        : await db.save(editor.battle.id, expected, editor);
+      if (adoption) {
+        if (!db.adopt) throw new Error("Local adoption unavailable");
+        row = await db.adopt(editor.battle.id, expected as number, editor);
+      } else {
+        row = await db.save(editor.battle.id, expected, editor);
+      }
     } catch (error) {
       if (
         !adoption &&
@@ -1920,6 +1931,8 @@ export function BattleWorkspace({
                         id,
                         async () => {
                           if (!active()) throw new Error("Session changed");
+                          if (!db.recover)
+                            throw new Error("Local recovery unavailable");
                           const source = await db.recover(
                             latest.id,
                             latest.sequence,

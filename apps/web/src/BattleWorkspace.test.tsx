@@ -52,6 +52,7 @@ import {
 import { battleCalculations, opponentBaseline } from "./battleCalculationModel";
 import { openBattleLocal } from "./battleLocal";
 import { CatalogChoice } from "./CatalogChoice";
+import { createDemoBattleStore } from "./demo/battles";
 
 const hooks = vi.hoisted(() => ({
   values: [] as unknown[],
@@ -112,13 +113,17 @@ type Node = ReactElement<{
   role?: string;
   "data-step"?: string;
 }>;
-function renderWorkspace(session = {} as SyncSession) {
+function renderWorkspace(
+  session = {} as SyncSession,
+  localBattle?: Parameters<typeof BattleWorkspace>[0]["localBattle"],
+) {
   hooks.cursor = 0;
   return BattleWorkspace({
     session,
     owner: "owner",
     onEditing: vi.fn(),
     onBattleState: vi.fn(),
+    ...(localBattle && { localBattle }),
   });
 }
 
@@ -5226,4 +5231,145 @@ it("同じ相手種族の再確定は編集も仮想状態の削除も行わな�
   ) as unknown as ReactElement<{ onChange: (value: string) => void }>;
   node.props.onChange(editor.battle.opponent[0]?.speciesId ?? "");
   expect(change).not.toHaveBeenCalled();
+});
+
+it("デモ保存先で読込・連続編集・競合後の未保存入力を保持する", async () => {
+  vi.mocked(openBattleLocal).mockClear();
+  const store = await createDemoBattleStore();
+  const fetchSpy = vi.fn();
+  const indexedDBOpen = vi.fn();
+  const listLocalBattles = vi.fn();
+  const loadCatalog = vi.fn();
+  const loadTemporary = vi.fn();
+  const restoreCloudBattle = vi.fn();
+  const session = {
+    owner: "owner",
+    generation: 1,
+    listLocalBattles,
+    loadCatalog,
+    loadTemporary,
+    restoreCloudBattle,
+  } as unknown as SyncSession;
+  vi.stubGlobal("fetch", fetchSpy);
+  vi.stubGlobal("indexedDB", { open: indexedDBOpen });
+
+  try {
+    const initial = (await store.list())[0];
+    if (!initial) throw new Error("Missing demo battle");
+    const own = initial.editor.battle.own[0];
+    if (!own) throw new Error("Missing demo battle member");
+    const firstEditor = editBattle(
+      initial.editor,
+      setSelection(initial.editor.battle, "own", own.id, {
+        status: "unknown",
+        order: null,
+      }),
+    );
+    const secondEditor = editBattle(
+      firstEditor,
+      setSelection(firstEditor.battle, "own", own.id, {
+        status: "selected",
+        order: 2,
+      }),
+    );
+    const latest = editBattle(
+      secondEditor,
+      setSelection(secondEditor.battle, "own", own.id, {
+        status: "selected",
+        order: 1,
+      }),
+    );
+    const stale = editBattle(
+      secondEditor,
+      finishBattle(secondEditor.battle, {
+        outcome: "loss",
+        reason: "合成対戦の終了",
+        tags: ["デモ"],
+        memo: "",
+        finishedAt: "2026-12-31T00:00:00.000Z",
+      }),
+    );
+    const render = () => renderWorkspace(session, store);
+    const runEffect = (index: number) => {
+      const effect = hooks.effects[index] as unknown as
+        | (() => unknown)
+        | undefined;
+      return effect?.();
+    };
+
+    render();
+    const connectionCleanup = runEffect(0);
+    if (typeof connectionCleanup === "function") connectionCleanup();
+    expect(openBattleLocal).not.toHaveBeenCalled();
+    expect(indexedDBOpen).not.toHaveBeenCalled();
+
+    hooks.values[8] = loadedMaster(initial.editor);
+    field(render(), "保存対戦ID").props.onChange?.({
+      target: { value: initial.id },
+    });
+    button(render(), "開く").props.onClick?.();
+    await vi.waitFor(() => expect(hooks.values[1]).toEqual(initial));
+
+    hooks.effects = [];
+    render();
+    const inferenceCleanup = runEffect(4);
+    await Promise.resolve();
+    if (typeof inferenceCleanup === "function") inferenceCleanup();
+    expect(loadTemporary).not.toHaveBeenCalled();
+
+    const firstView = elements(render()).find(
+      (element) => element.type === BattleEditorView,
+    ) as ReactElement<{ change: (editor: BattleEditor) => void }> | undefined;
+    if (!firstView) throw new Error("Missing battle editor");
+    firstView.props.change(firstEditor);
+    await vi.waitFor(async () =>
+      expect((await store.load(initial.id))?.sequence).toBe(1),
+    );
+    await vi.waitFor(() =>
+      expect(hooks.values[1]).toMatchObject({ sequence: 1 }),
+    );
+
+    const secondView = elements(render()).find(
+      (element) => element.type === BattleEditorView,
+    ) as ReactElement<{ change: (editor: BattleEditor) => void }> | undefined;
+    if (!secondView) throw new Error("Missing second battle editor");
+    secondView.props.change(secondEditor);
+    await vi.waitFor(async () =>
+      expect((await store.load(initial.id))?.sequence).toBe(2),
+    );
+    await vi.waitFor(() =>
+      expect(hooks.values[1]).toMatchObject({ sequence: 2 }),
+    );
+
+    const otherTab = await store.save(initial.id, 2, latest);
+    const conflictView = elements(render()).find(
+      (element) => element.type === BattleEditorView,
+    ) as ReactElement<{ change: (editor: BattleEditor) => void }> | undefined;
+    if (!conflictView) throw new Error("Missing conflict editor");
+    conflictView.props.change(stale);
+    await vi.waitFor(() =>
+      expect(button(render(), "最新の端末記録と比較")).toBeDefined(),
+    );
+
+    const displayed = elements(render()).find(
+      (element) => element.type === BattleEditorView,
+    ) as ReactElement<{ editor: BattleEditor }> | undefined;
+    expect(displayed?.props.editor).toEqual(stale);
+    expect(await store.load(initial.id)).toEqual(otherTab);
+
+    hooks.effects = [];
+    render();
+    const syncCleanup = runEffect(3);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    if (typeof syncCleanup === "function") syncCleanup();
+    expect(listLocalBattles).not.toHaveBeenCalled();
+    expect(loadCatalog).not.toHaveBeenCalled();
+    expect(loadTemporary).not.toHaveBeenCalled();
+    expect(restoreCloudBattle).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(indexedDBOpen).not.toHaveBeenCalled();
+  } finally {
+    store.close();
+    vi.unstubAllGlobals();
+  }
 });
