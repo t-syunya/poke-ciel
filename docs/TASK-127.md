@@ -30,5 +30,5 @@
 - `TMPDIR="$PWD/.cache/task127-tmp" ./node_modules/.bin/vitest run apps/web/src/components/ComponentCatalog.test.tsx apps/web/src/BattleDamageDisplay.test.tsx --coverage.enabled=false` は2ファイル17件が成功した。
 - 変更したコード・試験4ファイルの `biome check`、ルートとWebの `typecheck` は成功した。
 - `TMPDIR="$PWD/.cache/task127-tmp" ./node_modules/.bin/playwright test tests/e2e/component-catalog.spec.ts --project=chromium --list` は5件を認識した。実ブラウザ実行はWebServerが参照するビルド成果物を用意せず、サンドボックスのTCP待受け制限もあるためPRのCIへ委譲し、`make check-browser` で確認する。未実行を成功扱いにはしない。
-- `make check` は親Runnerが実行する。API・DBを変更しないため、D1試験は対象外とする。
-- 親の先行変更を除くこのタスクの実差分は、実装92行、試験153行、文書35行、合計280行。
+- `make check` は親Runnerが実行する。アプリ実装を含むため `scripts/automation/check-scope.mjs` は `full` と判定し、既存PR CIではD1試験も実行対象になる。D1試験はサンドボックスで実行できないためPRのCI（`node --run test:d1`）へ委譲し、未確認とする。
+- 親の先行変更を除くこのタスクの実差分は、実装92行、試験154行、文書64行（README 1行、`docs/TASK-127.md` 34行、Backlog 29行）、合計310行。見積もり234行と300行前後の目安を超えるが、実装は見積もり93行以内で、超過は試験154行（見積もり92行）とBacklog記録を含む文書64行（見積もり14行）による。

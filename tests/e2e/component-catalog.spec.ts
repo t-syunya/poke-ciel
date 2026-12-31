@@ -332,6 +332,7 @@ test("BattlefieldPreviewの交代後を自分・相手の対面と固定画像�
 test("BattleDamageDisplayの5状態・ダメージ範囲・警告を表示する", async ({
   page,
 }) => {
+  await mockPokemonImages(page);
   await page.goto(new URL("/components.html", process.env.PC_DEV_URL).href);
 
   const entry = catalogEntry(page, "BattleDamageDisplay");
