@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>PokéCiel 開発用デモ・合成データ</title>
+  </head>
+  <body>
+    <h1>開発用デモ・合成データ</h1>
+    <main id="demo" role="status">準備中です。</main>
+    <script type="module">
+      const root = document.getElementById("demo");
+      import("./src/demo/start.ts")
+        .then(({ start }) => start(root))
+        .catch(() => {
+          root.textContent = "デモを開始できませんでした。";
+        });
+    </script>
+  </body>
+</html>

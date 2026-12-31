@@ -35,6 +35,13 @@ export default defineConfig({
   plugins: [
     {
       name: "versioned-offline-shell",
+      apply: "build",
+      moduleParsed({ id }) {
+        // 合成データを含むモジュールは、配信物にもオフラインキャッシュにも入れない。
+        if (/\/apps\/web\/(demo\.html|src\/demo\/)/.test(id)) {
+          this.error("開発用デモが本番ビルドから参照されています。");
+        }
+      },
       generateBundle(_, bundle) {
         const files = Object.keys(bundle).sort();
         const entries: [string, string, string | Uint8Array][] = [];
