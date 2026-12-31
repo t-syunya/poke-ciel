@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, expect, expectTypeOf, it } from "vitest";
 import type { Battle } from "../../../../packages/domain/src/battle";
-import { uuidSchema } from "../../../../packages/domain/src/index";
+import {
+  showdownIdSchema,
+  uuidSchema,
+} from "../../../../packages/domain/src/index";
 import rawCatalog from "../../../../tests/fixtures/m04-catalog.json";
 import {
   createDemoBattleStore,
@@ -54,6 +57,33 @@ describe("demo battle store", () => {
     ] as const)
       await expect(
         validateDemoBattles(battles, catalog),
+      ).rejects.toBeInstanceOf(TypeError);
+  });
+
+  it("rejects unknown or missing opponent catalog references", async () => {
+    const missingSpecies = fixtureBattle();
+    firstOpponent(missingSpecies).speciesId = showdownIdSchema.parse("missing");
+
+    const missingMove = fixtureBattle();
+    firstOpponent(missingMove).revealed.moves = [
+      showdownIdSchema.parse("missing"),
+    ];
+
+    const missingAbility = fixtureBattle();
+    firstOpponent(missingAbility).revealed.abilityId =
+      showdownIdSchema.parse("missing");
+
+    const emptyMoves = fixtureBattle();
+    firstOpponent(emptyMoves).revealed.moves = [];
+
+    for (const battle of [
+      missingSpecies,
+      missingMove,
+      missingAbility,
+      emptyMoves,
+    ])
+      await expect(
+        validateDemoBattles([battle], rawCatalog),
       ).rejects.toBeInstanceOf(TypeError);
   });
 
@@ -154,4 +184,10 @@ function cloneFixture(value: unknown): Battle[] {
 function fixtureBattle(): Battle {
   assert(presentBattle);
   return structuredClone(presentBattle);
+}
+
+function firstOpponent(battle: Battle) {
+  const opponent = battle.opponent[0];
+  assert(opponent);
+  return opponent;
 }

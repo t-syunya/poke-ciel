@@ -36,7 +36,7 @@ function member(id, speciesId, startBuild) {
       schemaVersion: 1,
       revision: 0,
       pokemonId: id,
-      moves: [],
+      moves: ["tackle", "bodyslam"],
       abilityId: null,
       itemId: { kind: "unknown" },
     },

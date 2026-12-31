@@ -119,6 +119,8 @@ export function battleCalculations(
   targets?: CalculationTargets,
 ): BattleCalculation[] {
   const battle = battleSchema.parse(input);
+  if (master.dataVersion !== battle.versions.dataVersion)
+    throw new TypeError("Catalog version mismatch");
   if (!battle.latest) return [];
   const own = battle.own.find(
     (row) => row?.id === (targets?.own ?? battle.latest?.activeSlots.own[0]),
@@ -130,14 +132,14 @@ export function battleCalculations(
   if (!own?.startBuild || !other) return [];
   if (opponent.id !== other.id || opponent.speciesId !== other.speciesId)
     throw new TypeError("Stale opponent assumption");
-  if (master.dataVersion !== battle.versions.dataVersion)
-    throw new TypeError("Catalog version mismatch");
+  const ownSpecies = master.species.find(
+    (row) => row.id === own.startBuild?.speciesId,
+  );
+  const otherSpecies = master.species.find((row) => row.id === other.speciesId);
+  if (!ownSpecies || !otherSpecies)
+    throw new TypeError("Catalog species unavailable");
   const moves = expand
-    ? [
-        ...other.revealed.moves,
-        ...(master.species.find((row) => row.id === other.speciesId)
-          ?.learnset ?? []),
-      ]
+    ? [...other.revealed.moves, ...otherSpecies.learnset]
     : other.revealed.moves;
   const result: BattleCalculation[] = [];
   for (const side of ["own", "opponent"] as const) {
