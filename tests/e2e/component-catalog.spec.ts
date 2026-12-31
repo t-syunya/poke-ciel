@@ -570,3 +570,194 @@ test("OpponentInferenceの5状態と判明・未観測・候補の表示差を�
   await expect(none).not.toContainText("未判明");
   await expect(none).not.toContainText("推定結果なし");
 });
+
+const focusableSelector = [
+  "a[href]",
+  "button:not([disabled])",
+  'input:not([disabled]):not([type="hidden"])',
+  "select:not([disabled])",
+  "textarea:not([disabled])",
+  '[tabindex]:not([tabindex="-1"])',
+].join(", ");
+
+for (const viewport of [
+  { width: 1440, height: 900 },
+  { width: 390, height: 844 },
+] as const) {
+  test(`部品一覧の8例を${viewport.width}pxで回帰確認する`, async ({ page }) => {
+    const apiRequests: string[] = [];
+    const startedWorkers: string[] = [];
+    await page.route("**/api/**", (route) => {
+      apiRequests.push(route.request().url());
+      return route.abort();
+    });
+    page.on("worker", (worker) => startedWorkers.push(worker.url()));
+    await page.setViewportSize(viewport);
+    await mockPokemonImages(page);
+    await page.goto(new URL("/components.html", process.env.PC_DEV_URL).href);
+
+    const catalog = page.getByRole("region", { name: "部品名・状態" });
+    const entries = catalog.locator(":scope > .component-catalog-entry");
+    await expect(catalog).toBeVisible();
+    await expect(entries).toHaveCount(8);
+    for (const entry of await entries.all()) {
+      await expect(entry).toBeVisible();
+      const states = await entry.locator(".component-catalog-state").all();
+      expect(states.length).toBeGreaterThan(0);
+      for (const state of states) {
+        await expect(state).toBeVisible();
+        const preview = state.locator(":scope > .component-catalog-preview");
+        await expect(preview).toBeVisible();
+        expect(
+          await preview.evaluate((element) =>
+            Array.from(element.children).some((child) =>
+              child.checkVisibility({
+                checkOpacity: true,
+                checkVisibilityCSS: true,
+              }),
+            ),
+          ),
+        ).toBe(true);
+      }
+    }
+
+    const images = catalog.locator("img");
+    for (const state of await catalog
+      .locator(".component-catalog-state")
+      .all()) {
+      await state.scrollIntoViewIfNeeded();
+    }
+    await expect(images).toHaveCount(25);
+    const imageSources = await images.evaluateAll((elements) =>
+      elements.map((image) => image.getAttribute("src") ?? ""),
+    );
+    expect(imageSources).toHaveLength(25);
+    expect(imageSources.filter((src) => !imagePattern.test(src))).toEqual([]);
+    await expect
+      .poll(() =>
+        images.evaluateAll((elements) =>
+          elements.every(
+            (image) =>
+              image instanceof HTMLImageElement &&
+              image.complete &&
+              image.naturalWidth > 0,
+          ),
+        ),
+      )
+      .toBe(true);
+
+    const overflowingContainers = await catalog.evaluate(
+      (element) =>
+        [
+          document.documentElement,
+          element,
+          ...Array.from(
+            element.querySelectorAll<HTMLElement>(
+              ".component-catalog-entry, .component-catalog-state, .component-catalog-preview",
+            ),
+          ),
+        ].filter(
+          (container) => container.scrollWidth > container.clientWidth + 1,
+        ).length,
+    );
+    expect(overflowingContainers).toBe(0);
+
+    const lineCount = await catalog
+      .getByText(
+        "とても長い名前のポケモンでカードの折り返しを確認するための見本",
+        { exact: true },
+      )
+      .evaluate((element) => {
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        return new Set(
+          Array.from(range.getClientRects(), (rect) => Math.round(rect.top)),
+        ).size;
+      });
+    expect(lineCount).toBeGreaterThan(1);
+
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.screenshot({
+      path: test.info().outputPath(`task-130-catalog-${viewport.width}.png`),
+      fullPage: true,
+    });
+
+    const controls = await catalog
+      .locator(focusableSelector)
+      .evaluateAll((elements) => {
+        const visible = elements.filter((element) => {
+          const rect = element.getBoundingClientRect();
+          const style = getComputedStyle(element);
+          return (
+            rect.width > 0 &&
+            rect.height > 0 &&
+            style.display !== "none" &&
+            style.visibility !== "hidden"
+          );
+        });
+        visible.forEach((element, index) => {
+          element.setAttribute("data-task-130-focus", String(index));
+        });
+        return visible.map((_element, index) => index);
+      });
+    expect(controls.length).toBeGreaterThan(0);
+
+    const visited = new Set<number>();
+    for (let attempt = 0; attempt <= controls.length; attempt += 1) {
+      await page.keyboard.press("Tab");
+      const activeIndex = await page.evaluate(() => {
+        const value = document.activeElement?.getAttribute(
+          "data-task-130-focus",
+        );
+        return value === null || value === undefined ? null : Number(value);
+      });
+      if (activeIndex !== null) visited.add(activeIndex);
+    }
+    expect(Array.from(visited).sort((left, right) => left - right)).toEqual(
+      controls,
+    );
+
+    const partyState = catalogState(catalogEntry(page, "PartySelection"), "空");
+    const partySummary = partyState.locator(".battle-selection-summary");
+    const firstPartyButton = partyState
+      .getByRole("button", { name: /を選出する$/ })
+      .first();
+    const selectedPartyName = (
+      await firstPartyButton.getAttribute("aria-label")
+    )?.replace(/を選出する$/, "");
+    if (!selectedPartyName) throw new Error("Missing selected party name");
+    await firstPartyButton.focus();
+    await page.keyboard.press("Space");
+    await expect(
+      partyState.getByRole("button", {
+        name: `${selectedPartyName}の選出を解除`,
+        exact: true,
+      }),
+    ).toHaveAttribute("aria-pressed", "true");
+    await expect(partySummary).toContainText("選出順: 1.");
+
+    const historyButton = catalogEntry(page, "WorkspaceNavigation").getByRole(
+      "button",
+      { name: "対戦履歴", exact: true },
+    );
+    await historyButton.focus();
+    await page.keyboard.press("Enter");
+    await expect(historyButton).toHaveAttribute("aria-current", "page");
+    await expect(
+      page.getByLabel("履歴の未送信入力", { exact: true }),
+    ).toBeVisible();
+
+    expect(apiRequests).toEqual([]);
+    expect(startedWorkers).toEqual([]);
+    const storageSizes = await page.evaluate(async () => ({
+      localStorage: localStorage.length,
+      sessionStorage: sessionStorage.length,
+      indexedDB: (await indexedDB.databases()).length,
+    }));
+    expect(storageSizes).toEqual({
+      localStorage: 0,
+      sessionStorage: 0,
+      indexedDB: 0,
+    });
+  });
+}
