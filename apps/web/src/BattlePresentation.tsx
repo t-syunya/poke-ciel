@@ -5,7 +5,10 @@ import type {
   BattleState,
 } from "../../../packages/domain/src/battle";
 import type { InferenceResult } from "../../../packages/domain/src/index";
-import type { CalculationTargets } from "./battleCalculationModel";
+import {
+  battleSelectionEntries,
+  type CalculationTargets,
+} from "./battleCalculationModel";
 import { hpPresentation } from "./battleHpPresentation";
 import type { NamedEntry } from "./CatalogChoice";
 import { catalogDisplayName, statLabels } from "./freeCalculationPresentation";
@@ -18,6 +21,35 @@ export function pokemonName(species: NamedEntry[], speciesId?: string) {
   return (
     species.find((entry) => entry.id === speciesId)?.nameJa?.trim() ||
     "名称不明"
+  );
+}
+
+export function BattleSelectionSummary({
+  members,
+  species,
+}: {
+  members: (BattleMember | null)[];
+  species: NamedEntry[];
+}) {
+  const selected = battleSelectionEntries(members).filter(
+    (entry) => entry.member.selection.status === "selected",
+  );
+  const lead = selected.find((entry) => entry.lead);
+  const orderText = selected.length
+    ? selected
+        .map((entry) => {
+          const name = pokemonName(species, entry.member.speciesId);
+          return entry.order === null
+            ? `${name}（順序未指定）`
+            : `${entry.order}. ${name}`;
+        })
+        .join("、")
+    : "未指定";
+  return (
+    <p className="battle-selection-summary">
+      先発: {lead ? pokemonName(species, lead.member.speciesId) : "未指定"} /
+      選出順: {orderText}
+    </p>
   );
 }
 

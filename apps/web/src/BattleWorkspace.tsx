@@ -45,13 +45,13 @@ import { BattleCalculation, type BattleCatalog } from "./BattleCalculation";
 import { BattleColumns } from "./BattleColumns";
 import {
   BattlefieldPreview,
+  BattleSelectionSummary,
   OpponentInference,
   type OpponentInferenceState,
   PokemonFrame,
   pokemonName,
 } from "./BattlePresentation";
 import {
-  battleSelectionEntries,
   type CalculationTargets,
   resolveCalculationTargets,
 } from "./battleCalculationModel";
@@ -91,35 +91,6 @@ const battleOutcomeLabels: Record<BattleResult["outcome"], string> = {
   loss: "負け",
   draw: "引き分け",
 };
-
-function BattleSelectionSummary({
-  members,
-  species,
-}: {
-  members: (BattleMember | null)[];
-  species: NamedEntry[];
-}) {
-  const selected = battleSelectionEntries(members).filter(
-    (entry) => entry.member.selection.status === "selected",
-  );
-  const lead = selected.find((entry) => entry.lead);
-  const orderText = selected.length
-    ? selected
-        .map((entry) => {
-          const name = pokemonName(species, entry.member.speciesId);
-          return entry.order === null
-            ? `${name}（順序未指定）`
-            : `${entry.order}. ${name}`;
-        })
-        .join("、")
-    : "未指定";
-  return (
-    <p className="battle-selection-summary">
-      先発: {lead ? pokemonName(species, lead.member.speciesId) : "未指定"} /
-      選出順: {orderText}
-    </p>
-  );
-}
 
 function StateInput({
   value,
@@ -1042,8 +1013,6 @@ export function BattleEditorView({
         [data-phase="preparing"] .battle-columns { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
         [data-phase="preparing"] .battle-known { grid-column: 2; grid-row: 1; }
         [data-phase="preparing"] .battle-center { grid-column: 1 / -1; grid-row: 2; }
-        .battle-selection-summary { margin: 0 0 12px; padding: 8px 10px; border-left: 3px solid #5750c7; border-radius: 6px; background: #eef1fa; color: #27324a; font-size: .9rem; line-height: 1.6; overflow-wrap: anywhere; }
-        .battle-known > .battle-selection-summary { flex-basis: 100%; margin: 0; }
         @media (max-width: 650px) {
           [data-phase="preparing"] .battle-columns { grid-template-columns: minmax(0, 1fr) !important; }
           [data-phase="preparing"] .battle-known { grid-column: 1; grid-row: 2; }

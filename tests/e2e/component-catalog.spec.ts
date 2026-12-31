@@ -26,12 +26,14 @@ test("部品一覧に本体ボタン・WorkspaceNavigation・PokemonFrameの例�
 
   const catalog = page.getByRole("region", { name: "部品名・状態" });
   await expect(catalog).toBeVisible();
-  const entries = catalog.getByRole("region");
-  await expect(entries).toHaveCount(3);
-  await expect(entries.locator("h3")).toHaveText([
+  const entries = catalog.locator(":scope > .component-catalog-entry");
+  await expect(entries).toHaveCount(5);
+  await expect(entries.locator(":scope > h3")).toHaveText([
     "button",
     "WorkspaceNavigation",
     "PokemonFrame",
+    "PartySelection",
+    "BattlefieldPreview",
   ]);
 
   const buttonEntry = entries.nth(0);
@@ -164,4 +166,164 @@ test("PokemonFrameの6状態・HPゲージ・名前代替・本体スタイル�
   await expect(states.nth(2).locator(".pokemon-image")).toBeVisible();
   await expect(states.nth(3).locator(".pokemon-image")).toBeVisible();
   await expect(states.nth(4).locator(".pokemon-image")).toBeVisible();
+});
+
+function catalogEntry(page: Page, name: string) {
+  return page.getByRole("region", { name, exact: true });
+}
+
+function catalogState(entry: ReturnType<typeof catalogEntry>, name: string) {
+  return entry
+    .getByRole("heading", { level: 4, name, exact: true })
+    .locator("..");
+}
+
+test("PartySelectionの選出・解除・選出順を各状態内だけで更新し通知する", async ({
+  page,
+}) => {
+  await mockPokemonImages(page);
+  await page.goto(new URL("/components.html", process.env.PC_DEV_URL).href);
+
+  const entry = catalogEntry(page, "PartySelection");
+  await expect(entry).toBeVisible();
+  const empty = catalogState(entry, "空");
+  const partial = catalogState(entry, "選出途中");
+  const complete = catalogState(entry, "3体選出");
+  const field = catalogState(
+    catalogEntry(page, "BattlefieldPreview"),
+    "交代後",
+  );
+
+  const summary = (state: ReturnType<typeof catalogState>) =>
+    state.locator(".battle-selection-summary");
+  await expect(summary(empty)).toHaveText("先発: 未指定 / 選出順: 未指定");
+  await expect(summary(empty)).toHaveCSS("border-left-width", "3px");
+  await expect(summary(empty)).toHaveCSS("border-left-style", "solid");
+  await expect(summary(empty)).toHaveCSS(
+    "border-left-color",
+    "rgb(87, 80, 199)",
+  );
+  await expect(summary(empty)).toHaveCSS(
+    "background-color",
+    "rgb(238, 241, 250)",
+  );
+  await expect(empty.locator(".pokemon-frame")).toHaveCount(6);
+  await expect(empty.getByRole("button", { name: /を選出する$/ })).toHaveCount(
+    6,
+  );
+  const partialBefore = await summary(partial).textContent();
+  const completeBefore = await summary(complete).textContent();
+  const fieldBefore = await field.locator(".battle-side").allTextContents();
+
+  const select = empty.getByRole("button", { name: /を選出する$/ }).first();
+  const selectedName = (await select.getAttribute("aria-label"))?.replace(
+    /を選出する$/,
+    "",
+  );
+  if (!selectedName) throw new Error("Missing selected name");
+  await select.click();
+  await expect(summary(empty)).toHaveText(
+    `先発: ${selectedName} / 選出順: 1. ${selectedName}`,
+  );
+  await expect(
+    empty.getByRole("button", {
+      name: `${selectedName}の選出を解除`,
+      exact: true,
+    }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await expect(empty.locator("output")).toContainText(selectedName);
+  await expect(empty.locator("output")).toContainText("1");
+  await expect(summary(partial)).toHaveText(partialBefore ?? "");
+  await expect(summary(complete)).toHaveText(completeBefore ?? "");
+  await expect(field.locator(".battle-side")).toHaveText(fieldBefore ?? []);
+
+  await empty
+    .getByRole("button", {
+      name: `${selectedName}の選出を解除`,
+      exact: true,
+    })
+    .click();
+  await expect(summary(empty)).toHaveText("先発: 未指定 / 選出順: 未指定");
+  await expect(empty.locator("output")).toContainText(selectedName);
+  await expect(empty.locator("output")).toContainText("解除");
+
+  const partialSelected = partial
+    .locator('button[aria-pressed="true"]')
+    .first();
+  const releasedName = (
+    await partialSelected.getAttribute("aria-label")
+  )?.replace(/の選出を解除$/, "");
+  if (!releasedName) throw new Error("Missing released name");
+  await partialSelected.click();
+  await expect(partial.locator('button[aria-pressed="true"]')).toHaveCount(1);
+  await expect(partial.locator("output")).toContainText(releasedName);
+  await expect(partial.locator("output")).toContainText("解除");
+  await expect(summary(empty)).toHaveText("先発: 未指定 / 選出順: 未指定");
+
+  const disabled = complete.getByRole("button", { name: /を選出する$/ });
+  await expect(disabled).toHaveCount(3);
+  for (let index = 0; index < 3; index += 1) {
+    await expect(disabled.nth(index)).toBeDisabled();
+  }
+  const middle = complete.locator('button[aria-pressed="true"]').nth(1);
+  const middleName = (await middle.getAttribute("aria-label"))?.replace(
+    /の選出を解除$/,
+    "",
+  );
+  if (!middleName) throw new Error("Missing middle name");
+  await middle.click();
+  await expect(summary(complete)).toHaveText(
+    /先発: .+ \/ 選出順: 1\. .+、3\. .+/,
+  );
+  await expect(complete.locator("output")).toContainText(middleName);
+  await expect(complete.locator("output")).toContainText("解除");
+  await expect(summary(partial)).not.toHaveText(partialBefore ?? "");
+
+  const next = complete.getByRole("button", { name: /を選出する$/ }).first();
+  await expect(next).toBeEnabled();
+  const nextName = (await next.getAttribute("aria-label"))?.replace(
+    /を選出する$/,
+    "",
+  );
+  if (!nextName) throw new Error("Missing next name");
+  await next.click();
+  await expect(summary(complete)).toContainText(`2. ${nextName}`);
+  await expect(summary(complete)).toContainText("3. ");
+  await expect(complete.locator("output")).toContainText(nextName);
+  await expect(complete.locator("output")).toContainText("2");
+});
+
+test("BattlefieldPreviewの交代後を自分・相手の対面と固定画像で表示する", async ({
+  page,
+}) => {
+  await mockPokemonImages(page);
+  await page.goto(new URL("/components.html", process.env.PC_DEV_URL).href);
+
+  const entry = catalogEntry(page, "BattlefieldPreview");
+  await expect(entry).toBeVisible();
+  const state = catalogState(entry, "交代後");
+  const field = state.getByRole("region", { name: "実際の場" });
+  await expect(field).toBeVisible();
+  await expect(field.locator(".battle-side-own h4")).toHaveText("自分の場");
+  await expect(field.locator(".battle-side-opponent h4")).toHaveText(
+    "相手の場",
+  );
+  await expect(field.locator(".pokemon-frame")).toHaveCount(2);
+  await expect(field.locator(".battle-side-own .pokemon-frame")).toContainText(
+    "ガブリアス",
+  );
+  await expect(
+    field.locator(".battle-side-opponent .pokemon-frame"),
+  ).toContainText("ゴリランダー");
+  await expect(state).not.toContainText("未知のポケモン");
+  const sources = await field
+    .locator("img")
+    .evaluateAll((images) =>
+      images.map((image) => image.getAttribute("src") ?? ""),
+    );
+  expect(sources).toHaveLength(2);
+  expect(sources.every((src) => src.includes("/other/official-artwork/"))).toBe(
+    true,
+  );
+  expect(sources.filter((src) => !imagePattern.test(src))).toEqual([]);
 });
