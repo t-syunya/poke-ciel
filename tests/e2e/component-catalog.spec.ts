@@ -27,13 +27,14 @@ test("部品一覧に本体ボタン・WorkspaceNavigation・PokemonFrameの例�
   const catalog = page.getByRole("region", { name: "部品名・状態" });
   await expect(catalog).toBeVisible();
   const entries = catalog.locator(":scope > .component-catalog-entry");
-  await expect(entries).toHaveCount(5);
+  await expect(entries).toHaveCount(6);
   await expect(entries.locator(":scope > h3")).toHaveText([
     "button",
     "WorkspaceNavigation",
     "PokemonFrame",
     "PartySelection",
     "BattlefieldPreview",
+    "BattleDamageDisplay",
   ]);
 
   const buttonEntry = entries.nth(0);
@@ -326,4 +327,81 @@ test("BattlefieldPreviewの交代後を自分・相手の対面と固定画像�
     true,
   );
   expect(sources.filter((src) => !imagePattern.test(src))).toEqual([]);
+});
+
+test("BattleDamageDisplayの5状態・ダメージ範囲・警告を表示する", async ({
+  page,
+}) => {
+  await page.goto(new URL("/components.html", process.env.PC_DEV_URL).href);
+
+  const entry = catalogEntry(page, "BattleDamageDisplay");
+  await expect(entry).toBeVisible();
+  const states = entry.locator(".component-catalog-state");
+  await expect(states.locator(":scope > h4")).toHaveText([
+    "通常範囲",
+    "計算中",
+    "未対応",
+    "失敗",
+    "未検証警告",
+  ]);
+
+  const title = "表示例: 実際の状態で計算";
+  const expectRows = async (
+    stateName: string,
+    ownDamage: string,
+    opponentDamage: string,
+  ) => {
+    const display = catalogState(entry, stateName).getByRole("region", {
+      name: title,
+      exact: true,
+    });
+    await expect(display).toBeVisible();
+    const rows = display.locator("tbody tr");
+    await expect(rows).toHaveCount(2);
+    await expect(rows.nth(0).locator("td")).toHaveText([
+      "与ダメージ",
+      "10まんボルト",
+      "通常",
+      ownDamage,
+    ]);
+    await expect(rows.nth(1).locator("td")).toHaveText([
+      "被ダメージ",
+      "フレアドライブ",
+      "急所",
+      opponentDamage,
+    ]);
+    return display;
+  };
+
+  const normal = await expectRows("通常範囲", "185–211", "42–56");
+  await expect(normal.getByRole("alert")).toHaveCount(0);
+
+  const calculating = await expectRows("計算中", "—", "—");
+  await expect(calculating).toContainText("計算中");
+  await expect(calculating).not.toContainText("185–211");
+  await expect(calculating).not.toContainText("42–56");
+
+  const unsupported = await expectRows(
+    "未対応",
+    "未対応・候補を除外しません",
+    "未対応・候補を除外しません",
+  );
+  await expect(
+    unsupported.getByText("未対応・候補を除外しません", { exact: true }),
+  ).toHaveCount(2);
+  await expect(unsupported.getByRole("alert")).toHaveCount(0);
+
+  const failed = await expectRows("失敗", "—", "—");
+  await expect(failed.getByRole("alert")).toContainText(
+    "計算できませんでした。",
+  );
+  await expect(failed).not.toContainText("185–211");
+  await expect(failed).not.toContainText("42–56");
+
+  const warning = await expectRows("未検証警告", "170–196", "36–48");
+  await expect(warning.getByRole("alert")).toHaveText(
+    "未検証の条件を含みます。計算結果は参考値です。",
+  );
+  await expect(warning).not.toContainText("185–211");
+  await expect(warning).not.toContainText("42–56");
 });

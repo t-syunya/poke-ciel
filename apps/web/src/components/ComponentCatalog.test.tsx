@@ -23,6 +23,7 @@ describe("ComponentCatalog", () => {
       "PokemonFrame",
       "PartySelection",
       "BattlefieldPreview",
+      "BattleDamageDisplay",
     ]);
     const example = exampleNamed("button");
     expect(example.states.map(({ name }) => name)).toEqual(["通常", "無効"]);
@@ -228,5 +229,77 @@ describe("BattlefieldPreviewExample", () => {
       sources.every((src) => src.includes("/other/official-artwork/")),
     ).toBe(true);
     expect(sources.every((src) => imagePattern.test(src))).toBe(true);
+  });
+});
+
+describe("BattleDamageDisplayExample", () => {
+  const example = exampleNamed("BattleDamageDisplay");
+  const title = "表示例: 実際の状態で計算";
+  const renderState = (name: string) => {
+    const state = example.states.find((entry) => entry.name === name);
+    if (!state) throw new Error(`Missing state: ${name}`);
+    return renderToStaticMarkup(
+      <ComponentCatalog examples={[{ name: example.name, states: [state] }]} />,
+    );
+  };
+  const expectDamageRows = (
+    markup: string,
+    ownDamage: string,
+    opponentDamage: string,
+  ) => {
+    expect(markup).toContain(`<section aria-label="${title}">`);
+    expect(markup).toContain(`<h4>${title}</h4>`);
+    expect(markup).toContain(
+      `<tr><td>与ダメージ</td><td>10まんボルト</td><td>通常</td><td>${ownDamage}</td></tr>`,
+    );
+    expect(markup).toContain(
+      `<tr><td>被ダメージ</td><td>フレアドライブ</td><td>急所</td><td>${opponentDamage}</td></tr>`,
+    );
+  };
+
+  it("5状態を契約順に表示する", () => {
+    expect(example.states.map(({ name }) => name)).toEqual([
+      "通常範囲",
+      "計算中",
+      "未対応",
+      "失敗",
+      "未検証警告",
+    ]);
+  });
+
+  it("通常範囲・計算中・未対応・失敗を表示する", () => {
+    const normal = renderState("通常範囲");
+    expectDamageRows(normal, "185–211", "42–56");
+    expect(normal).not.toContain('role="alert"');
+
+    const calculating = renderState("計算中");
+    expectDamageRows(calculating, "—", "—");
+    expect(calculating).toContain("<p>計算中</p>");
+    expect(calculating).not.toMatch(/185–211|42–56/);
+
+    const unsupported = renderState("未対応");
+    expectDamageRows(
+      unsupported,
+      "未対応・候補を除外しません",
+      "未対応・候補を除外しません",
+    );
+    expect(
+      unsupported.match(/<td>未対応・候補を除外しません<\/td>/g),
+    ).toHaveLength(2);
+    expect(unsupported).not.toMatch(/role="alert"|185–211|42–56/);
+
+    const failed = renderState("失敗");
+    expectDamageRows(failed, "—", "—");
+    expect(failed).toContain('<p role="alert">計算できませんでした。');
+    expect(failed).not.toMatch(/185–211|42–56|計算中/);
+  });
+
+  it("未検証の部分結果は範囲と参考値の警告を表示する", () => {
+    const warning = renderState("未検証警告");
+    expectDamageRows(warning, "170–196", "36–48");
+    expect(warning).toContain(
+      '<p role="alert">未検証の条件を含みます。計算結果は参考値です。</p>',
+    );
+    expect(warning).not.toMatch(/185–211|42–56/);
   });
 });

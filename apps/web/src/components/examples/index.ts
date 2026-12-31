@@ -1,4 +1,5 @@
 import type { ComponentExample } from "../ComponentCatalog";
+import { battleDamageDisplayExample } from "./battleDamageDisplay";
 import { battlefieldPreviewExample } from "./battlefieldPreview";
 import { buttonExample } from "./button";
 import { partySelectionExample } from "./partySelection";
@@ -11,4 +12,5 @@ export const componentExamples: ComponentExample[] = [
   pokemonFrameExample,
   partySelectionExample,
   battlefieldPreviewExample,
+  battleDamageDisplayExample,
 ];
