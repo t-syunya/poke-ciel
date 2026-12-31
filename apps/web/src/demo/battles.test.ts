@@ -72,15 +72,27 @@ describe("demo battle store", () => {
       ).rejects.toBeInstanceOf(TypeError);
   });
 
-  it("exposes list, load, save, and close", async () => {
+  it("exposes list, load, loadCatalog, save, and close", async () => {
     const store = await createDemoBattleStore();
 
     expect(typeof store.list).toBe("function");
     expect(typeof store.load).toBe("function");
+    expect(typeof store.loadCatalog).toBe("function");
     expect(typeof store.save).toBe("function");
     expect(typeof store.close).toBe("function");
     expect("adopt" in store).toBe(false);
     expect("recover" in store).toBe(false);
+  });
+
+  it("loads only the catalog matching the recorded version", async () => {
+    const store = await createDemoBattleStore();
+
+    await expect(store.loadCatalog("m04-synthetic")).resolves.toEqual(
+      rawCatalog,
+    );
+    await expect(store.loadCatalog("other")).rejects.toThrow(
+      "Demo catalog version mismatch",
+    );
   });
 
   it("lists ordered, independent initial editors", async () => {

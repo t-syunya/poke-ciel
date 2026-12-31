@@ -24,6 +24,9 @@ export type DemoLocalBattle = {
 export type DemoBattleStore = {
   list(): Promise<DemoLocalBattle[]>;
   load(id: string): Promise<DemoLocalBattle | null>;
+  loadCatalog(
+    version: string,
+  ): Promise<Awaited<ReturnType<typeof verifyCatalog>>>;
   save(
     id: string,
     expectedSequence: number | null,
@@ -59,7 +62,10 @@ export async function validateDemoBattles(
 }
 
 export async function createDemoBattleStore(): Promise<DemoBattleStore> {
-  const battles = await validateDemoBattles(battleFixture, catalogFixture);
+  const catalog = await verifyCatalog(catalogFixture).catch(() => {
+    throw new TypeError("Invalid demo battle data");
+  });
+  const battles = await validateDemoBattles(battleFixture, catalog);
   const rows = new Map<string, DemoLocalBattle>(
     battles.map((battle) => [
       battle.id,
@@ -80,6 +86,12 @@ export async function createDemoBattleStore(): Promise<DemoBattleStore> {
       assertOpen();
       const row = rows.get(battleId);
       return row ? structuredClone(row) : null;
+    },
+    async loadCatalog(version) {
+      assertOpen();
+      if (version !== catalog.dataVersion)
+        throw new TypeError("Demo catalog version mismatch");
+      return structuredClone(catalog);
     },
     async save(id, expectedSequence, input) {
       const battleId = uuidSchema.parse(id);

@@ -5242,6 +5242,12 @@ it("デモ保存先で読込・連続編集・競合後の未保存入力を保�
   const loadCatalog = vi.fn();
   const loadTemporary = vi.fn();
   const restoreCloudBattle = vi.fn();
+  const listCollection = vi.fn();
+  const conflicts = vi.fn();
+  const adoptBattleConflict = vi.fn();
+  const retryBattleConflict = vi.fn();
+  const recoverBattleConflict = vi.fn();
+  const localStorageGetItem = vi.fn();
   const session = {
     owner: "owner",
     generation: 1,
@@ -5249,9 +5255,19 @@ it("デモ保存先で読込・連続編集・競合後の未保存入力を保�
     loadCatalog,
     loadTemporary,
     restoreCloudBattle,
+    listCollection,
+    conflicts,
+    adoptBattleConflict,
+    retryBattleConflict,
+    recoverBattleConflict,
   } as unknown as SyncSession;
   vi.stubGlobal("fetch", fetchSpy);
   vi.stubGlobal("indexedDB", { open: indexedDBOpen });
+  vi.stubGlobal("localStorage", {
+    getItem: localStorageGetItem,
+    setItem: vi.fn(),
+    removeItem: vi.fn(),
+  });
 
   try {
     const initial = (await store.list())[0];
@@ -5297,18 +5313,51 @@ it("デモ保存先で読込・連続編集・競合後の未保存入力を保�
       return effect?.();
     };
 
-    render();
+    const initialView = render();
+    expect(text(initialView)).toContain(
+      "手動編集をメモリ内のデモ記録へ保存します。デモ終了時に破棄されます。",
+    );
+    expect(text(initialView)).toContain(
+      "開くデモの保存対戦がまだ選ばれていません。",
+    );
+    expect(text(initialView)).toContain("保存対戦を選び、「開く」を押します。");
+    expect(text(initialView)).not.toContain("構築未選択");
+    expect(() => button(initialView, "構築一覧を更新")).toThrow();
+    expect(() =>
+      field(initialView, "構築ID（空欄なら保存対戦を復元）"),
+    ).toThrow();
     const connectionCleanup = runEffect(0);
     if (typeof connectionCleanup === "function") connectionCleanup();
     expect(openBattleLocal).not.toHaveBeenCalled();
     expect(indexedDBOpen).not.toHaveBeenCalled();
 
-    hooks.values[8] = loadedMaster(initial.editor);
     field(render(), "保存対戦ID").props.onChange?.({
       target: { value: initial.id },
     });
     button(render(), "開く").props.onClick?.();
     await vi.waitFor(() => expect(hooks.values[1]).toEqual(initial));
+    expect(hooks.values[8]).toEqual(
+      expect.objectContaining({
+        dataVersion: initial.editor.battle.versions.dataVersion,
+      }),
+    );
+    expect(() => button(render(), "この対戦の最新版と比較")).toThrow();
+    expect(loadCatalog).not.toHaveBeenCalled();
+    expect(restoreCloudBattle).not.toHaveBeenCalled();
+
+    const missingId = "00000000-0000-4000-8000-000000000999";
+    field(render(), "保存対戦ID").props.onChange?.({
+      target: { value: missingId },
+    });
+    button(render(), "開く").props.onClick?.();
+    await vi.waitFor(() =>
+      expect(hooks.values[10]).toMatchObject({
+        text: "このデモ記録に登録されていない保存対戦IDです。",
+      }),
+    );
+    expect(hooks.values[1]).toEqual(initial);
+    expect(loadCatalog).not.toHaveBeenCalled();
+    expect(restoreCloudBattle).not.toHaveBeenCalled();
 
     hooks.effects = [];
     render();
@@ -5328,6 +5377,10 @@ it("デモ保存先で読込・連続編集・競合後の未保存入力を保�
     await vi.waitFor(() =>
       expect(hooks.values[1]).toMatchObject({ sequence: 1 }),
     );
+    expect(text(render())).toContain(
+      "メモリ内のデモ記録に保存しました。デモ終了時に破棄されます。",
+    );
+    expect(text(render())).not.toContain("端末に保存しました。");
 
     const secondView = elements(render()).find(
       (element) => element.type === BattleEditorView,
@@ -5348,8 +5401,11 @@ it("デモ保存先で読込・連続編集・競合後の未保存入力を保�
     if (!conflictView) throw new Error("Missing conflict editor");
     conflictView.props.change(stale);
     await vi.waitFor(() =>
-      expect(button(render(), "最新の端末記録と比較")).toBeDefined(),
+      expect(button(render(), "最新のデモ記録と比較")).toBeDefined(),
     );
+    expect(text(render())).toContain("デモ記録の保存と競合しました。");
+    button(render(), "最新のデモ記録と比較").props.onClick?.();
+    await vi.waitFor(() => expect(text(render())).toContain("最新のデモ記録"));
 
     const displayed = elements(render()).find(
       (element) => element.type === BattleEditorView,
@@ -5366,6 +5422,12 @@ it("デモ保存先で読込・連続編集・競合後の未保存入力を保�
     expect(loadCatalog).not.toHaveBeenCalled();
     expect(loadTemporary).not.toHaveBeenCalled();
     expect(restoreCloudBattle).not.toHaveBeenCalled();
+    expect(listCollection).not.toHaveBeenCalled();
+    expect(conflicts).not.toHaveBeenCalled();
+    expect(adoptBattleConflict).not.toHaveBeenCalled();
+    expect(retryBattleConflict).not.toHaveBeenCalled();
+    expect(recoverBattleConflict).not.toHaveBeenCalled();
+    expect(localStorageGetItem).not.toHaveBeenCalled();
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(indexedDBOpen).not.toHaveBeenCalled();
   } finally {
