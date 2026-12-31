@@ -140,3 +140,65 @@ it("端末設定の永続化を無効にすると読み書きせず、幅だけ�
   expect(getItem).not.toHaveBeenCalled();
   expect(setItem).not.toHaveBeenCalled();
 });
+
+it("永続化無効ではデモの幅変更と再初期化後も保存済み設定を変えない", () => {
+  const storage = new Map([
+    ["poke-ciel:battle-columns:v1", '{"own":15,"opponent":35}'],
+  ]);
+  const getItem = vi.fn((key: string) => storage.get(key) ?? null);
+  const setItem = vi.fn((key: string, value: string) => {
+    storage.set(key, value);
+  });
+  vi.stubGlobal("window", { localStorage: { getItem, setItem } });
+  const props = { children: "対戦内容", persistLayout: false };
+  const render = () => {
+    hooks.cursor = 0;
+    return elements(BattleColumns(props));
+  };
+
+  hooks.effects = [];
+  expect(render().find((e) => e.type === "div")?.props.style).toEqual({
+    display: "grid",
+    gridTemplateColumns: "minmax(0, 25fr) minmax(0, 50fr) minmax(0, 25fr)",
+    gap: "1rem",
+  });
+  hooks.effects[0]?.();
+  expect(
+    render().find((e) => e.type === "div")?.props.style?.gridTemplateColumns,
+  ).toBe("minmax(0, 25fr) minmax(0, 50fr) minmax(0, 25fr)");
+  expect(storage.get("poke-ciel:battle-columns:v1")).toBe(
+    '{"own":15,"opponent":35}',
+  );
+  expect(getItem).not.toHaveBeenCalled();
+  expect(setItem).not.toHaveBeenCalled();
+
+  const sliders = render().filter((e) => e.type === "input");
+  expect(sliders.map((e) => e.props.value)).toEqual([25, 25]);
+  sliders[0]?.props.onChange?.({ target: { value: "30" } });
+  expect(
+    render().find((e) => e.type === "div")?.props.style?.gridTemplateColumns,
+  ).toBe("minmax(0, 30fr) minmax(0, 45fr) minmax(0, 25fr)");
+  expect(storage.get("poke-ciel:battle-columns:v1")).toBe(
+    '{"own":15,"opponent":35}',
+  );
+  expect(getItem).not.toHaveBeenCalled();
+  expect(setItem).not.toHaveBeenCalled();
+
+  hooks.values = [];
+  hooks.effects = [];
+  hooks.cursor = 0;
+  expect(render().find((e) => e.type === "div")?.props.style).toEqual({
+    display: "grid",
+    gridTemplateColumns: "minmax(0, 25fr) minmax(0, 50fr) minmax(0, 25fr)",
+    gap: "1rem",
+  });
+  hooks.effects[0]?.();
+  expect(
+    render().find((e) => e.type === "div")?.props.style?.gridTemplateColumns,
+  ).toBe("minmax(0, 25fr) minmax(0, 50fr) minmax(0, 25fr)");
+  expect(storage.get("poke-ciel:battle-columns:v1")).toBe(
+    '{"own":15,"opponent":35}',
+  );
+  expect(getItem).not.toHaveBeenCalled();
+  expect(setItem).not.toHaveBeenCalled();
+});
