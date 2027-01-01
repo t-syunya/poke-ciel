@@ -4,6 +4,8 @@ import { expect, type Page, test } from "@playwright/test";
 
 const label = "開発用デモ・合成データ";
 const battleId = "00000000-0000-4000-8000-000000000101";
+const preparingBattleId = "00000000-0000-4000-8000-000000000201";
+const lateBattleId = "00000000-0000-4000-8000-000000000301";
 const imageRoot =
   "https://raw.githubusercontent.com/PokeAPI/sprites/d7b009d97244ac1454f6ef44ed808ad5b9f8edab/sprites/pokemon";
 const garchompIcon = `${imageRoot}/versions/generation-ix/champions/icons/445.png`;
@@ -1335,6 +1337,250 @@ test("開発用デモの選出開始後も場面を往復して保存済みの�
   await preparingScene.click();
   await expect(preparingScene).toHaveAttribute("aria-pressed", "true");
   await expect(editor).toHaveAttribute("data-phase", "active");
+});
+
+test("開発用デモの終了取消は入力を保ち、確定後は別対戦へ結果・仮想・計算を引き継がない", async ({
+  page,
+}) => {
+  await mockPokemonImages(page);
+  await installDemoCalculationWorker(page);
+  await installDemoBattleSaveController(page);
+  const apiRequests: string[] = [];
+  await page.route("**/api/**", (route) => {
+    apiRequests.push(route.request().url());
+    return route.abort();
+  });
+  await page.goto(new URL("demo.html", process.env.PC_DEV_URL).href);
+
+  const scene = page.getByRole("group", { name: "デモ場面", exact: true });
+  const preparingScene = scene.getByRole("button", {
+    name: "選出前",
+    exact: true,
+  });
+  const lateScene = scene.getByRole("button", { name: "終盤", exact: true });
+  const workspace = page.getByRole("region", {
+    name: "対戦ワークスペース",
+    exact: true,
+  });
+  const editor = workspace.getByRole("region", {
+    name: "対戦編集",
+    exact: true,
+  });
+  const center = workspace.getByRole("region", {
+    name: "実際の場・計算・手動状態",
+    exact: true,
+  });
+  const actualResults = center.getByRole("region", {
+    name: "実際の状態で計算",
+    exact: true,
+  });
+  const actualDamages = actualResults.locator("tbody tr td:last-child");
+  const ownHp = center
+    .getByRole("group", { name: "自分の枠1：ガブリアス", exact: true })
+    .getByLabel("正確HP", { exact: true });
+  const opponentHp = center
+    .getByRole("group", { name: "相手の枠1：ウォッシュロトム", exact: true })
+    .getByLabel("正確HP", { exact: true });
+  const virtual = workspace.getByRole("region", {
+    name: "仮想条件",
+    exact: true,
+  });
+  const virtualResults = center.getByRole("region", {
+    name: "仮想の状態で計算",
+    exact: true,
+  });
+  const virtualDamages = virtualResults.locator("tbody tr td:last-child");
+  const virtualWeather = virtual.getByRole("combobox", {
+    name: "天候",
+    exact: true,
+  });
+  const virtualOwnHp = virtual
+    .getByRole("group", { name: "自分の枠1：ガブリアス", exact: true })
+    .getByLabel("正確HP", { exact: true });
+  const outcome = workspace.getByRole("combobox", {
+    name: "勝敗",
+    exact: true,
+  });
+  const reason = workspace.getByLabel("理由", { exact: true });
+  const tags = workspace.getByLabel("タグ（カンマ区切り）", { exact: true });
+  const memo = workspace.getByRole("textbox", {
+    name: "メモ",
+    exact: true,
+  });
+  const finish = workspace.getByRole("button", {
+    name: "結果を保存して終了",
+    exact: true,
+  });
+
+  await lateScene.click();
+  await expect(lateScene).toHaveAttribute("aria-pressed", "true");
+  await expect(editor).toHaveAttribute("data-phase", "active");
+  await expect(
+    workspace.getByText("対戦状況: 対戦中", { exact: true }),
+  ).toBeVisible();
+  await workspace.getByText("対戦の詳細", { exact: true }).click();
+  await expect(
+    workspace.getByText(`対戦ID: ${lateBattleId}`, { exact: true }),
+  ).toBeVisible();
+  await expect(ownHp).toHaveValue("31");
+  await expect(opponentHp).toHaveValue("47");
+  await expect(actualDamages).toHaveText(damageRanges(8));
+
+  await workspace
+    .getByRole("button", { name: "実際から仮想を作成", exact: true })
+    .click();
+  await virtualWeather.selectOption("sun");
+  await virtualOwnHp.fill("75");
+  await virtualOwnHp.blur();
+  await expect(virtualDamages).toHaveText(damageRanges(8));
+  await expect(virtualResults.getByText("計算中", { exact: true })).toHaveCount(
+    0,
+  );
+  await expect
+    .poll(async () =>
+      (await demoCalculationMessages(page)).some(
+        (message) =>
+          message.weather === "sun" &&
+          (message.attackerHp === 75 || message.defenderHp === 75),
+      ),
+    )
+    .toBe(true);
+
+  await outcome.selectOption("win");
+  await reason.fill("終了取消でも保持");
+  await tags.fill("取消,継続");
+  await memo.fill("次の対戦へ持ち越さないメモ");
+  const savesBeforeCancel = await demoBattleSaveCount(page);
+  page.once("dialog", (dialog) => void dialog.dismiss());
+  await finish.click();
+
+  await expect(outcome).toHaveValue("win");
+  await expect(reason).toHaveValue("終了取消でも保持");
+  await expect(tags).toHaveValue("取消,継続");
+  await expect(memo).toHaveValue("次の対戦へ持ち越さないメモ");
+  await expect(editor).toHaveAttribute("data-phase", "active");
+  await expect(
+    workspace.getByText("対戦状況: 対戦中", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    workspace.getByRole("region", { name: "保存した対戦結果", exact: true }),
+  ).toHaveCount(0);
+  await expect(virtualWeather).toHaveValue("sun");
+  await expect(virtualOwnHp).toHaveValue("75");
+  expect(await demoBattleSaveCount(page)).toBe(savesBeforeCancel);
+
+  page.once("dialog", (dialog) => void dialog.accept());
+  await finish.click();
+  await expect(
+    workspace.getByText("対戦状況: 終了済み", { exact: true }),
+  ).toBeVisible();
+  const summary = workspace.getByRole("region", {
+    name: "保存した対戦結果",
+    exact: true,
+  });
+  await expect(summary).toContainText("終了: 勝ち");
+  await expect(summary).toContainText("終了取消でも保持");
+  await expect(summary).toContainText("次の対戦へ持ち越さないメモ");
+  await expect(summary).toContainText("タグ: 取消、継続");
+
+  const next = workspace.getByRole("button", {
+    name: "選出から次の対戦を始める",
+    exact: true,
+  });
+  await expect(next).toBeVisible();
+  const messagesBeforeNext = (await demoCalculationMessages(page)).length;
+  await next.click();
+
+  await expect(preparingScene).toHaveAttribute("aria-pressed", "true");
+  await expect(lateScene).toHaveAttribute("aria-pressed", "false");
+  await expect(editor).toHaveAttribute("data-phase", "preparing");
+  await expect(
+    workspace.getByText("対戦状況: 選出中", { exact: true }),
+  ).toBeVisible();
+  await workspace.getByText("対戦の詳細", { exact: true }).click();
+  await expect(
+    workspace.getByText(`対戦ID: ${preparingBattleId}`, { exact: true }),
+  ).toBeVisible();
+  await expect(
+    workspace.getByText(`対戦ID: ${lateBattleId}`, { exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    workspace.getByRole("region", { name: "保存した対戦結果", exact: true }),
+  ).toHaveCount(0);
+  await expect(workspace).not.toContainText("終了取消でも保持");
+  await expect(workspace).not.toContainText("次の対戦へ持ち越さないメモ");
+
+  await workspace.getByText("選出中の計算を表示", { exact: true }).click();
+  await expect(virtual).toBeVisible();
+  await expect(
+    virtual.getByRole("button", { name: "仮想を閉じる", exact: true }),
+  ).toBeDisabled();
+  await expect(
+    virtual.getByRole("group", { name: "自分の枠1：ガブリアス", exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    center.getByRole("region", { name: "仮想の状態で計算", exact: true }),
+  ).toHaveCount(0);
+
+  const own = workspace.getByRole("region", {
+    name: "自分の6枠",
+    exact: true,
+  });
+  const selects = own.getByRole("combobox", { name: "選出", exact: true });
+  await selects.nth(1).selectOption("selected");
+  await selects.nth(0).selectOption("selected");
+  await selects.nth(4).selectOption("selected");
+  const start = workspace.getByRole("button", {
+    name: "対戦開始",
+    exact: true,
+  });
+  await expect(start).toBeEnabled();
+  await start.click();
+
+  await expect(editor).toHaveAttribute("data-phase", "active");
+  await expect(
+    workspace.getByText("対戦状況: 対戦中", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    workspace.getByRole("combobox", { name: "勝敗", exact: true }),
+  ).toHaveValue("unknown");
+  await expect(workspace.getByLabel("理由", { exact: true })).toHaveValue("");
+  await expect(
+    workspace.getByLabel("タグ（カンマ区切り）", { exact: true }),
+  ).toHaveValue("");
+  await expect(workspace.getByLabel("メモ", { exact: true })).toHaveValue("");
+  await expect(
+    workspace.getByRole("region", { name: "保存した対戦結果", exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    virtual.getByRole("button", { name: "仮想を閉じる", exact: true }),
+  ).toBeDisabled();
+  await expect(
+    center.getByRole("region", { name: "仮想の状態で計算", exact: true }),
+  ).toHaveCount(0);
+  await expect(actualDamages).toHaveText(damageRanges(8));
+  await expect
+    .poll(async () => (await demoCalculationMessages(page)).length)
+    .toBeGreaterThan(messagesBeforeNext);
+  const nextMessages = (await demoCalculationMessages(page)).slice(
+    messagesBeforeNext,
+  );
+  expect(nextMessages.length).toBeGreaterThan(0);
+  for (const message of nextMessages) {
+    expect(message.weather).toBe("none");
+    expect(message.attackerReflect).toBe(false);
+    expect(message.defenderReflect).toBe(false);
+    expect(message.attackerHp).not.toBe(75);
+    expect(message.defenderHp).not.toBe(75);
+  }
+
+  expect(apiRequests).toEqual([]);
+  expect(
+    await page.evaluate(async () => ({
+      localStorage: localStorage.length,
+      indexedDB: (await indexedDB.databases()).length,
+    })),
+  ).toEqual({ localStorage: 0, indexedDB: 0 });
 });
 
 test("開発用デモの仮想条件と計算Workerの未対応・失敗・遅延応答を検証する", async ({

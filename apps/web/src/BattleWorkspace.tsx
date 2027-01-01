@@ -660,6 +660,7 @@ export function BattleEditorView({
   inference,
   onInferenceRetry,
   selectionPolicy,
+  onNextBattle,
 }: {
   editor: BattleEditor;
   change: (editor: BattleEditor) => void;
@@ -674,6 +675,7 @@ export function BattleEditorView({
   inference?: OpponentInferenceState;
   onInferenceRetry?: () => void;
   selectionPolicy?: BattleSelectionPolicy;
+  onNextBattle?: () => void;
 }) {
   const battle = editor.battle;
   const preparingSelectionPolicy =
@@ -1115,11 +1117,18 @@ export function BattleEditorView({
       </details>
       {error && <p role="alert">{error.message}</p>}
       {battle.status === "finished" ? (
-        <BattleSummary
-          battle={battle}
-          species={species}
-          {...(facts ? { facts } : {})}
-        />
+        <>
+          <BattleSummary
+            battle={battle}
+            species={species}
+            {...(facts ? { facts } : {})}
+          />
+          {onNextBattle && (
+            <button type="button" onClick={onNextBattle}>
+              選出から次の対戦を始める
+            </button>
+          )}
+        </>
       ) : (
         <>
           <button
@@ -1401,6 +1410,7 @@ export function BattleWorkspace({
   localBattle,
   initialBattle,
   selectionPolicy,
+  onNextBattle,
   enableCalculation = true,
   inference: externalInference,
   onInferenceRetry,
@@ -1414,6 +1424,7 @@ export function BattleWorkspace({
   localBattle?: LocalBattleStore;
   initialBattle?: BattleWorkspaceInitialState;
   selectionPolicy?: BattleSelectionPolicy;
+  onNextBattle?: () => void;
   enableCalculation?: boolean;
   inference?: OpponentInferenceState;
   onInferenceRetry?: () => void;
@@ -2525,6 +2536,9 @@ export function BattleWorkspace({
             validateInference={externalInference === undefined}
             {...(inferenceRetry ? { onInferenceRetry: inferenceRetry } : {})}
             {...(selectionPolicy ? { selectionPolicy } : {})}
+            {...(onNextBattle && !candidate && !busy && !savingEdits
+              ? { onNextBattle }
+              : {})}
             change={(editor) => dispatchEdit(() => editor)}
             dispatch={dispatchEdit}
           />

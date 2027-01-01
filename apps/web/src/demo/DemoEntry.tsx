@@ -9,6 +9,7 @@ import { runDemoInference } from "./inference";
 import { demoBattleSelectionPolicy } from "./selection";
 
 const sceneLabels = ["対戦中", "選出前", "終盤"] as const;
+const preparingScene = sceneLabels.indexOf("選出前");
 const ignoreBattleState = () => {};
 
 function stopDemoInference(
@@ -188,6 +189,12 @@ export function DemoEntry({
     return loadScene(selected, (id) => store.reset(id));
   };
 
+  const startNextBattle = () => {
+    editingRef.current = false;
+    setEditing(false);
+    return loadScene(preparingScene, (id) => store.reset(id));
+  };
+
   return (
     <>
       <fieldset>
@@ -226,6 +233,7 @@ export function DemoEntry({
           onInferenceRetry={() => {
             if (inference.battleId) startInference(inference.battleId);
           }}
+          onNextBattle={startNextBattle}
         />
       ) : null}
     </>
