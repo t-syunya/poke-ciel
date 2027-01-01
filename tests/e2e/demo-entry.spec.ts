@@ -12,6 +12,44 @@ const garchompIcon = `${imageRoot}/versions/generation-ix/champions/icons/445.pn
 const rotomWashIcon = `${imageRoot}/versions/generation-ix/champions/icons/10009.png`;
 const garchompArtwork = `${imageRoot}/other/official-artwork/445.png`;
 const rotomWashArtwork = `${imageRoot}/other/official-artwork/10009.png`;
+const spriteDirectories = {
+  icon: "versions/generation-ix/champions/icons",
+  artwork: "other/official-artwork",
+} as const;
+const spriteForms = JSON.parse(
+  readFileSync("apps/web/src/pokeApiSprites.json", "utf8"),
+) as Record<keyof typeof spriteDirectories, Record<string, number>>;
+const fixedImageUrls = new Set(
+  Object.entries(spriteDirectories).flatMap(([use, directory]) =>
+    Object.values(spriteForms[use as keyof typeof spriteDirectories]).map(
+      (id) => `${imageRoot}/${directory}/${id}.png`,
+    ),
+  ),
+);
+type RecordedRequest = { url: string; resourceType: string };
+function disallowedImageRequests(requests: readonly RecordedRequest[]) {
+  return requests.filter(
+    ({ url, resourceType }) =>
+      resourceType === "image" && !fixedImageUrls.has(url),
+  );
+}
+const normalStorageSeed = {
+  localStorage: {
+    "poke-ciel:battle-columns:v1": '{"own":31,"opponent":22}',
+    [`poke-ciel-battle-start-v1:${JSON.stringify(["normal-owner", "normal-party"])}`]:
+      '{"kind":"sentinel","partyId":"normal-party"}',
+  },
+  indexedDB: {
+    name: "poke-ciel-battle-editor-v1:normal-owner",
+    version: 1,
+    store: "editors",
+    record: {
+      id: "00000000-0000-4000-8000-000000000901",
+      sequence: 7,
+      marker: "normal-save-sentinel",
+    },
+  },
+};
 const cases = [
   ["成功", null],
   ["読み込み失敗", "start"],
@@ -393,6 +431,111 @@ async function mockPokemonImages(page: Page) {
   );
 }
 
+async function seedNormalStorage(page: Page) {
+  const seedUrl = new URL("__normal-storage__", process.env.PC_DEV_URL).href;
+  await page.route(seedUrl, (route) =>
+    route.fulfill({ contentType: "text/html", body: "<!doctype html>" }),
+  );
+  await page.goto(seedUrl);
+  await page.evaluate(async (seed) => {
+    for (const [key, value] of Object.entries(seed.localStorage))
+      localStorage.setItem(key, value);
+    const database = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open(
+        seed.indexedDB.name,
+        seed.indexedDB.version,
+      );
+      request.onupgradeneeded = () => {
+        if (!request.result.objectStoreNames.contains(seed.indexedDB.store))
+          request.result.createObjectStore(seed.indexedDB.store, {
+            keyPath: "id",
+          });
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const transaction = database.transaction(
+          seed.indexedDB.store,
+          "readwrite",
+        );
+        transaction
+          .objectStore(seed.indexedDB.store)
+          .put(seed.indexedDB.record);
+        transaction.oncomplete = () => resolve();
+        transaction.onerror = transaction.onabort = () =>
+          reject(transaction.error);
+      });
+    } finally {
+      database.close();
+    }
+  }, normalStorageSeed);
+  await page.unroute(seedUrl);
+}
+
+async function storageSnapshot(page: Page) {
+  return page.evaluate(async () => {
+    const localEntries: [string, string | null][] = [];
+    for (let index = 0; index < localStorage.length; index++) {
+      const key = localStorage.key(index);
+      if (key !== null) localEntries.push([key, localStorage.getItem(key)]);
+    }
+    localEntries.sort(([left], [right]) => left.localeCompare(right));
+    const names = (await indexedDB.databases())
+      .flatMap((database) =>
+        typeof database.name === "string" ? [database.name] : [],
+      )
+      .sort();
+    const indexedDBEntries: {
+      name: string;
+      version: number;
+      stores: Record<string, unknown[]>;
+    }[] = [];
+    for (const name of names) {
+      const database = await new Promise<IDBDatabase>((resolve, reject) => {
+        const request = indexedDB.open(name);
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      try {
+        const stores: Record<string, unknown[]> = {};
+        for (const store of Array.from(database.objectStoreNames).sort()) {
+          stores[store] = await new Promise<unknown[]>((resolve, reject) => {
+            const request = database
+              .transaction(store, "readonly")
+              .objectStore(store)
+              .getAll();
+            request.onsuccess = () => resolve(request.result);
+            request.onerror = () => reject(request.error);
+          });
+        }
+        indexedDBEntries.push({
+          name: database.name,
+          version: database.version,
+          stores,
+        });
+      } finally {
+        database.close();
+      }
+    }
+    return {
+      localStorage: Object.fromEntries(localEntries),
+      indexedDB: indexedDBEntries,
+    };
+  });
+}
+
+async function expectFixedImages(page: Page, required = true) {
+  const sources = await page
+    .locator("img")
+    .evaluateAll((images) =>
+      images.map((image) => image.getAttribute("src") ?? ""),
+    );
+  if (required) expect(sources.length).toBeGreaterThan(0);
+  expect(sources.filter((source) => !fixedImageUrls.has(source))).toEqual([]);
+}
+
 async function installDemoBattleSaveController(page: Page) {
   await page.addInitScript(() => {
     Object.defineProperty(window, "__demoBattleSave", {
@@ -577,7 +720,7 @@ test("通常起動と本番の配信物にデモを含めない", async ({ page 
   expect(files).toContain(join(dist, "sw.js"));
   expect(files).toContain(join(dist, "index.html"));
   for (const file of files) {
-    expect(file).not.toMatch(/demo\.html$/);
+    expect(file).not.toMatch(/(?:^|\/)demo(?:[./-]|$)/i);
     if (/\.(js|html|json|webmanifest|css)$/.test(file)) {
       const content = readFileSync(file, "utf8");
       expect(
@@ -591,6 +734,17 @@ test("通常起動と本番の配信物にデモを含めない", async ({ page 
       ).toBe(false);
     }
   }
+  const manifestFile = join(dist, ".vite/manifest.json");
+  expect(files).toContain(manifestFile);
+  const manifest = JSON.parse(readFileSync(manifestFile, "utf8"));
+  expect(JSON.stringify(manifest)).not.toMatch(/demo/i);
+  const sw = readFileSync(join(dist, "sw.js"), "utf8");
+  const assetsMatch = sw.match(/^const ASSETS=(\[[^\n]*\]);$/m);
+  const assetsSource = assetsMatch?.[1];
+  if (!assetsSource) throw new Error("Missing service worker ASSETS");
+  const assets = JSON.parse(assetsSource) as string[];
+  expect(assets.length).toBeGreaterThan(0);
+  expect(assets.filter((asset) => /demo/i.test(asset))).toEqual([]);
 });
 
 test("開発用デモの選出画面で6枠から3体を順に選び、開始する", async ({
@@ -2348,14 +2502,44 @@ test("開発用デモのリセットは別タブの状態を変更しない", as
   await other.close();
 });
 
+test("固定画像URLの判定は同一オリジンの画像も許可集合と照合する", () => {
+  const origin = "http://127.0.0.1:5173";
+  const sameOrigin = {
+    url: `${origin}/sprites/999999999.png`,
+    resourceType: "image",
+  };
+  const nonexistent = {
+    url: `${imageRoot}/versions/generation-ix/champions/icons/999999999.png`,
+    resourceType: "image",
+  };
+  const leadingZero = {
+    url: `${imageRoot}/versions/generation-ix/champions/icons/0445.png`,
+    resourceType: "image",
+  };
+  expect(
+    disallowedImageRequests([
+      { url: garchompIcon, resourceType: "image" },
+      { url: `${origin}/src/main.tsx`, resourceType: "script" },
+      sameOrigin,
+      nonexistent,
+      leadingZero,
+    ]),
+  ).toEqual([sameOrigin, nonexistent, leadingZero]);
+});
+
 test("開発用デモで選出から計算・推定・終了・次戦開始までを1本通す", async ({
   page,
 }) => {
+  await seedNormalStorage(page);
+  const seededStorage = await storageSnapshot(page);
   await mockPokemonImages(page);
   await installDemoInferenceWorker(page);
-  const requests: string[] = [];
+  const requests: RecordedRequest[] = [];
   page.on("request", (request) => {
-    requests.push(new URL(request.url()).pathname);
+    requests.push({
+      url: request.url(),
+      resourceType: request.resourceType(),
+    });
   });
   await page.goto(new URL("demo.html", process.env.PC_DEV_URL).href);
 
@@ -2411,12 +2595,30 @@ test("開発用デモで選出から計算・推定・終了・次戦開始ま�
   await expect(own.locator("fieldset").nth(0)).toContainText("選出順: 2番目");
   await expect(own.locator("fieldset").nth(4)).toContainText("選出順: 3番目");
   await expect(start).toBeEnabled();
+  await expectFixedImages(page);
   await start.click();
 
   await expect(editor).toHaveAttribute("data-phase", "active");
   await expect(
     workspace.getByText("対戦状況: 対戦中", { exact: true }),
   ).toBeVisible();
+  const ownWidthSlider = workspace.getByRole("slider", {
+    name: "手持ちのカラム幅",
+    exact: true,
+  });
+  await expect(ownWidthSlider).toHaveValue("25");
+  await expect(
+    workspace.getByText("手持ち（25%）", { exact: true }),
+  ).toBeVisible();
+  await ownWidthSlider.press("ArrowRight");
+  await expect(ownWidthSlider).toHaveValue("26");
+  await expect(
+    workspace.getByText("手持ち（26%）", { exact: true }),
+  ).toBeVisible();
+  await expect(workspace.locator(".battle-columns")).toHaveAttribute(
+    "style",
+    /26fr/,
+  );
   const orders = own.getByRole("combobox", { name: "選出順", exact: true });
   await expect(orders.nth(1)).toHaveValue("1");
   await expect(orders.nth(0)).toHaveValue("2");
@@ -2436,6 +2638,7 @@ test("開発用デモで選出から計算・推定・終了・次戦開始ま�
     inference.locator(".battle-inference-candidate").first(),
   ).toContainText("ガブリアス");
   await expect(inference.getByText(/環境参照なし/)).toBeVisible();
+  await expectFixedImages(page);
 
   await workspace
     .getByRole("combobox", { name: "勝敗", exact: true })
@@ -2463,6 +2666,7 @@ test("開発用デモで選出から計算・推定・終了・次戦開始ま�
   await expect(summary).toContainText("通し確認");
   await expect(summary).toContainText("選出から次戦まで");
   await expect(summary).toContainText("タグ: 通し");
+  await expectFixedImages(page, false);
   await workspace
     .getByRole("button", { name: "選出から次の対戦を始める", exact: true })
     .click();
@@ -2498,15 +2702,40 @@ test("開発用デモで選出から計算・推定・終了・次戦開始ま�
   await expect(
     inference.locator(".battle-inference-candidate").first(),
   ).toBeVisible();
+  await expectFixedImages(page);
+  const origin = new URL(page.url()).origin;
+  const requestUrls = requests.map(({ url }) => new URL(url));
   expect(
-    requests.filter((path) =>
-      /^\/(api\/|src\/(main|shellGate)\.|sw\.js)/.test(path),
-    ),
+    requestUrls
+      .filter(
+        ({ pathname }) =>
+          /^\/(?:api|auth|oauth|login|sync)(?:\/|$)/i.test(pathname) ||
+          /^\/sw\.js$/.test(pathname) ||
+          /^\/(?:index\.html)?$/.test(pathname) ||
+          /^\/src\/(?:main|shellGate|App|SyncStatus|ConnectionStatus)\.(?:ts|tsx)$/.test(
+            pathname,
+          ),
+      )
+      .map(({ href }) => href),
   ).toEqual([]);
+  const external = requestUrls.filter((url) => url.origin !== origin);
+  expect(external.length).toBeGreaterThan(0);
+  expect(
+    external
+      .filter((url) => !fixedImageUrls.has(url.href))
+      .map(({ href }) => href),
+  ).toEqual([]);
+  expect(disallowedImageRequests(requests)).toEqual([]);
+  expect(await storageSnapshot(page)).toEqual(seededStorage);
   expect(
     await page.evaluate(async () => ({
-      localStorage: localStorage.length,
-      indexedDB: (await indexedDB.databases()).length,
+      controlled:
+        "serviceWorker" in navigator &&
+        navigator.serviceWorker.controller !== null,
+      registrations:
+        "serviceWorker" in navigator
+          ? (await navigator.serviceWorker.getRegistrations()).length
+          : 0,
     })),
-  ).toEqual({ localStorage: 0, indexedDB: 0 });
+  ).toEqual({ controlled: false, registrations: 0 });
 });

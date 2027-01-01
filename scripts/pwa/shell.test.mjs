@@ -4,6 +4,30 @@ import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import config, { shellVersion } from "../../apps/web/vite.config.ts";
 
+test("production builds reject development-only screens", () => {
+  const moduleParsed = config.plugins[0].moduleParsed;
+  const context = {
+    error(message) {
+      throw new Error(message);
+    },
+  };
+  for (const path of [
+    "demo.html",
+    "src/demo/start.ts",
+    "components.html",
+    "src/components/start.tsx",
+  ]) {
+    assert.throws(
+      () => moduleParsed.call(context, { id: `/apps/web/${path}` }),
+      /開発専用の画面が本番ビルドから参照されています。/,
+    );
+  }
+  for (const path of ["index.html", "src/main.tsx", "src/calculation.ts"])
+    assert.doesNotThrow(() =>
+      moduleParsed.call(context, { id: `/apps/web/${path}` }),
+    );
+});
+
 test("unsuccessful cached public responses fall back once without repairing stored bytes", async () => {
   for (const status of [302, 404, 503]) {
     for (const online of [true, false]) {
