@@ -28,16 +28,16 @@
 
 2027年1月1日に現在の作業ツリーで次を確認した。
 
-- 単体・画面試験: `TMPDIR="$PWD/.cache/task144-vitest" ./node_modules/.bin/vitest run apps/web/src/BattlePresentation.test.tsx apps/web/src/BattleWorkspace.test.tsx apps/web/src/demo/DemoEntry.test.tsx apps/web/src/demo/inference.test.ts --coverage.enabled=false` は4ファイル115件が成功した。根拠の本文表示と候補保持、外部推定の優先と再確認、成功・失敗・旧応答破棄、仮想編集との非干渉、未対応時の候補保持を確認した。
-- 静的検証: 変更した7ファイルの `./node_modules/.bin/biome check`、`node --run typecheck`、`cd apps/web && node --run typecheck`、`git diff --check` が成功した。テスト中の1件の型エラーはキャストを追加して解消した。
+- 単体・画面試験: `TMPDIR="$PWD/.cache/task144-vitest" ./node_modules/.bin/vitest run apps/web/src/BattlePresentation.test.tsx apps/web/src/BattleWorkspace.test.tsx apps/web/src/demo/DemoEntry.test.tsx apps/web/src/demo/inference.test.ts --coverage.enabled=false` は4ファイル121件が成功した。根拠の本文表示と候補保持、外部推定の優先と再確認、成功・失敗・旧応答破棄、仮想編集との非干渉、未対応時の候補保持、理由名 `__proto__` のフォールバックを確認した。
+- 静的検証: 今回変更した3ファイルの `./node_modules/.bin/biome check`、`node --run typecheck`、`cd apps/web && node --run typecheck`、`git diff --check 5e358af` が成功した。既存の実装7ファイルは前回の `biome check` と型チェックを成功済みである。
 - ビルド: `node --run build` が成功した。既存の500 kB超チャンク警告は残るが、`apps/web/dist` に `demo.html`、`DemoEntry`、`createDemoBattleStore`、`runDemoInference` の参照は含まれない。
-- Playwright: `demo-entry.spec.ts` は19件を認識した。親RunnerのLima実行では18件が成功し、推定Worker試験は待機中の古いスナップショットを参照したため失敗した。修正後はページから最新状態を再取得して照合する。ローカル実行は開発サーバー起動時に `listen EPERM: operation not permitted 127.0.0.1` となり、ブラウザを開始できなかった。修正後の実ブラウザ実行は未確認であり、成功扱いにせずPRのCIによる `make check-browser` に委ねる。
+- Playwright: `demo-entry.spec.ts` は19件を認識した。親RunnerのLima実行では18件が成功し、推定Worker試験は待機中の古いスナップショットを参照したため失敗した。修正後はページから最新状態を再取得して照合する。ローカル実行は開発サーバー起動時に `listen EPERM: operation not permitted 127.0.0.1` となり、ブラウザを開始できなかった。今回追加した「環境参照なし」表示の確認を含む修正後の実ブラウザ実行は未確認であり、成功扱いにせずPRのCIによる `make check-browser` に委ねる。
 - `make check`: 親Runnerの標準検証に委ねる。
 
-未確認事項は修正した推定Worker試験の再実行による候補・根拠表示、場面切替時の旧結果非表示、リセット後の新結果表示である。実API・永続保存・通常画面の実装は変更していないため、D1試験は対象外である。
+未確認事項は修正した推定Worker試験の再実行による候補・根拠・「環境参照なし」表示、場面切替時の旧結果非表示、リセット後の新結果表示である。実API・永続保存・通常画面の実装は変更していないため、D1試験は対象外である。
 
 ## 差分
 
-比較元は `bc84fc1`。追加と削除の合算は、実装151行（`BattlePresentation.tsx` 22、`BattleWorkspace.tsx` 38、`DemoEntry.tsx` 91）、試験528行（`BattlePresentation.test.tsx` 83、`BattleWorkspace.test.tsx` 134、`DemoEntry.test.tsx` 174、`demo-entry.spec.ts` 137）、文書・記録74行（README 2、本記録43、Backlog原文29）である。本記録とBacklog原文を含む合計753行で、見積もり262行を491行上回る。
+比較元は `5e358af`。追加と削除の合算は、実装176行（`BattlePresentation.tsx` 23、`BattleWorkspace.tsx` 47、`DemoEntry.tsx` 102、`inferencePresentation.ts` 4）、試験750行（`BattlePresentation.test.tsx` 154、`BattleWorkspace.test.tsx` 192、`DemoEntry.test.tsx` 232、`demo-entry.spec.ts` 172）、文書・記録74行（README 2、本記録43、Backlog原文29）である。本記録とBacklog原文を含む合計1000行で、見積もり262行を738行上回る。以前記録した753行は競合解消前の `bc84fc1` に対する比較の中間集計である。
 
-主因は画面状態の遷移、Workerの成功・失敗・取消の遅延応答、仮想編集との分離、既存の保存済み推定との優先関係を単体・画面・E2Eの各層で確認したことと、Chromiumで実時間の切替・失敗復帰を検証するWorker制御を追加したことである。実装は外部推定の受け渡しと実行世代による破棄に限定し、通常版の認証・同期・保存、実API、DB、依存関係は変更していない。
+主因は画面状態の遷移、Workerの成功・失敗・取消の遅延応答、仮想編集との分離、既存の保存済み推定との優先関係を単体・画面・E2Eの各層で確認したことと、Chromiumで実時間の切替・失敗復帰を検証するWorker制御を追加したことである。競合解消後は、候補IDの照合、保存対戦切替時の旧結果破棄、理由名 `__proto__` のフォールバック、E2Eの「環境参照なし」表示を確認する回帰試験を追加した。実装は外部推定の受け渡しと実行世代による破棄に限定し、通常版の認証・同期・保存、実API、DB、依存関係は変更していない。

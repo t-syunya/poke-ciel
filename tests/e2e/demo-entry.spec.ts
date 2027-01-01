@@ -804,6 +804,7 @@ test("開発用デモの合成観測を既定の推定Workerへ渡し、候補�
   const candidates = inference.locator(".battle-inference-candidate");
   await expect(candidates.first()).toBeVisible();
   await expect(candidates.first()).toContainText("ガブリアス");
+  await expect(inference.getByText(/環境参照なし/)).toBeVisible();
   const evidenceSummary = inference.getByText(
     "観測ごとの適用根拠・未検証状態",
     { exact: true },

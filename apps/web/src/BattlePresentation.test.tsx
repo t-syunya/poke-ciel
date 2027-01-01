@@ -391,6 +391,25 @@ it("観測ごとの適用根拠と未検証状態を表示し、旧形式・空�
   );
   expect(unsupportedHtml).toContain("ウォッシュロトム");
   expect(unsupportedHtml).toContain("未対応の根拠: unsupported-reason");
+
+  const prototypeReason = inferenceResult({
+    evidence: [
+      {
+        candidateId: candidate.build.id,
+        observationId: null,
+        eventId: id(205),
+        likelihood: null,
+        applied: false,
+        reason: "__proto__",
+      },
+    ],
+  });
+  const prototypeHtml = renderToStaticMarkup(
+    <OpponentInference
+      inference={{ status: "ready", result: prototypeReason }}
+    />,
+  );
+  expect(prototypeHtml).toContain("未対応の根拠: __proto__");
 });
 
 it("同じ種族の複数候補でも候補IDで根拠を照合し、候補外の根拠も保持する", () => {
