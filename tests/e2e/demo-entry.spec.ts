@@ -52,8 +52,12 @@ type DemoInferenceWorker = {
   retainedEvidence: boolean;
 };
 
+type DemoInferenceWorkerMode = "pass" | "fail" | "hold";
+
 type DemoInferenceTestApi = {
+  mode: DemoInferenceWorkerMode;
   workers: DemoInferenceWorker[];
+  release(): void;
 };
 
 const damageRanges = (count: number) =>
@@ -221,10 +225,20 @@ async function setDemoCalculationWorkerMode(
   }, mode);
 }
 
-async function installDemoInferenceWorker(page: Page) {
-  await page.addInitScript(() => {
+async function installDemoInferenceWorker(
+  page: Page,
+  initialMode: DemoInferenceWorkerMode = "pass",
+) {
+  await page.addInitScript((mode) => {
     const NativeWorker = window.Worker;
-    const api: DemoInferenceTestApi = { workers: [] };
+    const pending: (() => void)[] = [];
+    const api: DemoInferenceTestApi = {
+      mode,
+      workers: [],
+      release() {
+        for (const send of pending.splice(0)) send();
+      },
+    };
     Object.defineProperty(window, "__demoInference", { value: api });
     class ObservedWorker extends NativeWorker {
       constructor(url: string | URL, options?: WorkerOptions) {
@@ -253,6 +267,18 @@ async function installDemoInferenceWorker(page: Page) {
                 (observation) => observation.id ?? "",
               ),
             );
+            if (api.mode === "fail") {
+              queueMicrotask(() => {
+                if (!worker.terminated) this.dispatchEvent(new Event("error"));
+              });
+              return;
+            }
+            if (api.mode === "hold") {
+              pending.push(() => {
+                if (!worker.terminated) post(message);
+              });
+              return;
+            }
           }
           return post(message);
         }) as Worker["postMessage"];
@@ -291,6 +317,25 @@ async function installDemoInferenceWorker(page: Page) {
       configurable: true,
       writable: true,
     });
+  }, initialMode);
+}
+
+async function setDemoInferenceWorkerMode(
+  page: Page,
+  mode: DemoInferenceWorkerMode,
+) {
+  await page.evaluate((nextMode) => {
+    (
+      window as unknown as { __demoInference: DemoInferenceTestApi }
+    ).__demoInference.mode = nextMode;
+  }, mode);
+}
+
+async function releaseDemoInferenceRequests(page: Page) {
+  await page.evaluate(() => {
+    (
+      window as unknown as { __demoInference: DemoInferenceTestApi }
+    ).__demoInference.release();
   });
 }
 
@@ -723,7 +768,7 @@ test("開発用デモの選出を保って開始し、開始保存の連打と�
   ).toEqual({ localStorage: 0, indexedDB: 0 });
 });
 
-test("開発用デモの合成観測を既定の推定Workerへ渡し、リセットで旧Workerを停止する", async ({
+test("開発用デモの合成観測を既定の推定Workerへ渡し、候補・根拠表示と切替・リセット後の新結果を確認する", async ({
   page,
 }) => {
   await installDemoInferenceWorker(page);
@@ -738,6 +783,10 @@ test("開発用デモの合成観測を既定の推定Workerへ渡し、リセ�
   await expect(
     page.getByRole("region", { name: "対戦ワークスペース", exact: true }),
   ).toBeVisible();
+  const inference = page.getByRole("region", {
+    name: "相手の型推定と判明済みの情報",
+    exact: true,
+  });
   await expect
     .poll(
       async () => (await demoInferenceWorkers(page))[0]?.resultObservationIds,
@@ -750,21 +799,125 @@ test("開発用デモの合成観測を既定の推定Workerへ渡し、リセ�
   expect(first.errors).toBe(0);
   expect(first.candidates).toBeGreaterThan(0);
   expect(first.retainedEvidence).toBe(true);
+  const candidates = inference.locator(".battle-inference-candidate");
+  await expect(candidates.first()).toBeVisible();
+  await expect(candidates.first()).toContainText("ガブリアス");
+  const evidenceSummary = inference.getByText(
+    "観測ごとの適用根拠・未検証状態",
+    { exact: true },
+  );
+  const evidence = inference.getByText(/不適用、観測が未検証/).first();
+  await evidenceSummary.click();
+  await expect(evidence).toBeVisible();
 
-  await page.getByRole("button", { name: "リセット", exact: true }).click();
+  await setDemoInferenceWorkerMode(page, "hold");
+  await page.getByRole("button", { name: "終盤", exact: true }).click();
   await expect
     .poll(async () => (await demoInferenceWorkers(page)).length)
     .toBe(2);
   expect((await demoInferenceWorkers(page))[0]?.terminated).toBe(true);
   await expect
     .poll(
+      async () => (await demoInferenceWorkers(page))[1]?.observations.length,
+    )
+    .toBeGreaterThan(0);
+  expect((await demoInferenceWorkers(page))[1]?.results).toBe(0);
+  await expect(
+    inference.getByText("推定結果を読み込み中です。", { exact: true }),
+  ).toBeVisible();
+  await expect(candidates).toHaveCount(0);
+  await expect(inference.getByText(/不適用、観測が未検証/)).toHaveCount(0);
+
+  await setDemoInferenceWorkerMode(page, "pass");
+  await page.getByRole("button", { name: "対戦中", exact: true }).click();
+  await expect
+    .poll(async () => (await demoInferenceWorkers(page)).length)
+    .toBe(3);
+  expect((await demoInferenceWorkers(page))[1]?.terminated).toBe(true);
+  await expect
+    .poll(
+      async () => (await demoInferenceWorkers(page))[2]?.resultObservationIds,
+    )
+    .toEqual(["11111111-1111-4111-8111-111111111111"]);
+  await releaseDemoInferenceRequests(page);
+  expect((await demoInferenceWorkers(page))[1]?.results).toBe(0);
+  await expect(candidates.first()).toBeVisible();
+  await evidenceSummary.click();
+  await expect(evidence).toBeVisible();
+
+  await setDemoInferenceWorkerMode(page, "hold");
+  await page.getByRole("button", { name: "リセット", exact: true }).click();
+  await expect
+    .poll(async () => (await demoInferenceWorkers(page)).length)
+    .toBe(4);
+  expect((await demoInferenceWorkers(page))[2]?.terminated).toBe(true);
+  expect((await demoInferenceWorkers(page))[3]?.results).toBe(0);
+  await expect
+    .poll(
+      async () => (await demoInferenceWorkers(page))[3]?.observations.length,
+    )
+    .toBeGreaterThan(0);
+  await expect(
+    inference.getByText("推定結果を読み込み中です。", { exact: true }),
+  ).toBeVisible();
+  await expect(candidates).toHaveCount(0);
+  await expect(inference.getByText(/不適用、観測が未検証/)).toHaveCount(0);
+
+  await setDemoInferenceWorkerMode(page, "pass");
+  await page.getByRole("button", { name: "リセット", exact: true }).click();
+  await expect
+    .poll(async () => (await demoInferenceWorkers(page)).length)
+    .toBe(5);
+  expect((await demoInferenceWorkers(page))[3]?.terminated).toBe(true);
+  await expect
+    .poll(
+      async () => (await demoInferenceWorkers(page))[4]?.resultObservationIds,
+    )
+    .toEqual(["11111111-1111-4111-8111-111111111111"]);
+  await releaseDemoInferenceRequests(page);
+  expect((await demoInferenceWorkers(page))[3]?.results).toBe(0);
+  const last = (await demoInferenceWorkers(page))[4];
+  if (!last) throw new Error("Missing last inference worker");
+  expect(last.observations).toEqual(["11111111-1111-4111-8111-111111111111"]);
+  await expect(candidates.first()).toBeVisible();
+  await evidenceSummary.click();
+  await expect(evidence).toBeVisible();
+  expect(apiRequests).toEqual([]);
+});
+
+test("開発用デモは推定Worker失敗時にunavailableと再確認を表示する", async ({
+  page,
+}) => {
+  await installDemoInferenceWorker(page, "fail");
+  await mockPokemonImages(page);
+  await page.goto(new URL("demo.html", process.env.PC_DEV_URL).href);
+
+  const inference = page.getByRole("region", {
+    name: "相手の型推定と判明済みの情報",
+    exact: true,
+  });
+  await expect(
+    inference.getByText(
+      "未保存、期限切れ、または取得できませんでした。再確認してください。",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await expect(
+    inference.getByRole("button", { name: "再確認", exact: true }),
+  ).toBeEnabled();
+  await expect
+    .poll(async () => (await demoInferenceWorkers(page))[0]?.terminated)
+    .toBe(true);
+  await setDemoInferenceWorkerMode(page, "pass");
+  await inference.getByRole("button", { name: "再確認", exact: true }).click();
+  await expect
+    .poll(
       async () => (await demoInferenceWorkers(page))[1]?.resultObservationIds,
     )
     .toEqual(["11111111-1111-4111-8111-111111111111"]);
-  const second = (await demoInferenceWorkers(page))[1];
-  if (!second) throw new Error("Missing second inference worker");
-  expect(second.observations).toEqual(["11111111-1111-4111-8111-111111111111"]);
-  expect(apiRequests).toEqual([]);
+  await expect(
+    inference.locator(".battle-inference-candidate").first(),
+  ).toBeVisible();
 });
 
 test("開発用デモの双方の技と対象を既定の計算Workerで再計算する", async ({

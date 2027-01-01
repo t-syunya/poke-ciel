@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { SyncSession } from "../../../../packages/sync/src/session.mjs";
 import type { BattleCatalog } from "../BattleCalculation";
+import type { OpponentInferenceState } from "../BattlePresentation";
 import { BattleWorkspace } from "../BattleWorkspace";
 import type { BattleWorkspaceInitialState } from "../battlePreparation";
 import type { DemoBattleStore, DemoLocalBattle } from "./battles";
@@ -9,7 +10,49 @@ import { demoBattleSelectionPolicy } from "./selection";
 
 const sceneLabels = ["対戦中", "選出前", "終盤"] as const;
 const ignoreBattleState = () => {};
-const ignoreInference = () => {};
+
+function stopDemoInference(
+  stopInference: { current: () => void },
+  inferenceGeneration: { current: number },
+) {
+  inferenceGeneration.current++;
+  stopInference.current();
+  stopInference.current = () => {};
+}
+
+function startDemoInference(
+  store: DemoBattleStore,
+  mounted: { current: boolean },
+  stopInference: { current: () => void },
+  inferenceGeneration: { current: number },
+  setInference: (value: OpponentInferenceState) => void,
+  battleId: string,
+) {
+  stopDemoInference(stopInference, inferenceGeneration);
+  const generation = inferenceGeneration.current;
+  setInference({ status: "loading", result: null, battleId });
+  stopInference.current = runDemoInference(
+    store,
+    (response) => {
+      if (!mounted.current || generation !== inferenceGeneration.current)
+        return;
+      if (response.kind === "result") {
+        if ("targetPokemonId" in response.payload) {
+          setInference({ status: "ready", result: response.payload, battleId });
+        } else {
+          setInference({ status: "unavailable", result: null, battleId });
+        }
+      } else if (response.kind === "error") {
+        setInference({ status: "unavailable", result: null, battleId });
+      }
+    },
+    () => {
+      if (!mounted.current || generation !== inferenceGeneration.current)
+        return;
+      setInference({ status: "unavailable", result: null, battleId });
+    },
+  );
+}
 
 function prepareLoadedBattle(
   row: DemoLocalBattle,
@@ -40,27 +83,50 @@ export function DemoEntry({
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [inference, setInference] = useState<OpponentInferenceState>({
+    status: "loading",
+    result: null,
+    battleId: initialBattle.saved.id,
+  });
   const mounted = useRef(true);
   const loadingRef = useRef(false);
   const editingRef = useRef(false);
   const request = useRef(0);
   const stopInference = useRef<() => void>(() => {});
+  const inferenceGeneration = useRef(0);
+  const startInference = useCallback(
+    (battleId: string) => {
+      startDemoInference(
+        store,
+        mounted,
+        stopInference,
+        inferenceGeneration,
+        setInference,
+        battleId,
+      );
+    },
+    [store],
+  );
 
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
+      inferenceGeneration.current++;
     };
   }, []);
 
   useEffect(() => {
-    stopInference.current = runDemoInference(
+    startDemoInference(
       store,
-      ignoreInference,
-      ignoreInference,
+      mounted,
+      stopInference,
+      inferenceGeneration,
+      setInference,
+      initialBattle.saved.id,
     );
-    return () => stopInference.current();
-  }, [store]);
+    return () => stopDemoInference(stopInference, inferenceGeneration);
+  }, [store, initialBattle.saved.id]);
 
   const reportEditing = useCallback((value: boolean) => {
     if (!mounted.current || loadingRef.current) return;
@@ -73,22 +139,18 @@ export function DemoEntry({
       if (!mounted.current || loadingRef.current) return;
       const index = battleIds.indexOf(id);
       if (index < 0 || index === selected) return;
-      stopInference.current();
       setSelected(index);
-      stopInference.current = runDemoInference(
-        store,
-        ignoreInference,
-        ignoreInference,
-      );
+      startInference(id);
     },
-    [battleIds, selected, store],
+    [battleIds, selected, startInference],
   );
 
   const loadScene = async (
     index: number,
     load: (id: string) => Promise<DemoLocalBattle | null>,
   ) => {
-    stopInference.current();
+    stopDemoInference(stopInference, inferenceGeneration);
+    setInference({ status: "loading", result: null });
     setSelected(index);
     setBattle(null);
     setView((value) => value + 1);
@@ -105,13 +167,7 @@ export function DemoEntry({
       loadingRef.current = false;
       setBattle(next);
       setLoading(false);
-      if (mounted.current) {
-        stopInference.current = runDemoInference(
-          store,
-          ignoreInference,
-          ignoreInference,
-        );
-      }
+      if (mounted.current) startInference(next.saved.id);
     } catch {
       if (request.current !== current) return;
       loadingRef.current = false;
@@ -166,6 +222,10 @@ export function DemoEntry({
           localBattle={store}
           initialBattle={battle}
           selectionPolicy={demoBattleSelectionPolicy}
+          inference={inference}
+          onInferenceRetry={() => {
+            if (inference.battleId) startInference(inference.battleId);
+          }}
         />
       ) : null}
     </>

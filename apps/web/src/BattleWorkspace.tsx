@@ -651,6 +651,7 @@ export function BattleEditorView({
   change,
   persistLayout = true,
   enableCalculation = true,
+  validateInference = true,
   species,
   facts,
   master,
@@ -664,6 +665,7 @@ export function BattleEditorView({
   change: (editor: BattleEditor) => void;
   persistLayout?: boolean;
   enableCalculation?: boolean;
+  validateInference?: boolean;
   dispatch?: (action: (editor: BattleEditor) => BattleEditor) => void;
   species: NamedEntry[];
   facts?: { moves: NamedEntry[]; abilities: NamedEntry[]; items: NamedEntry[] };
@@ -683,14 +685,16 @@ export function BattleEditorView({
   const displayedInference =
     inference?.result &&
     (battle.status !== "active" ||
-      !inferenceResultMatchesBattle(
-        inference.result,
-        battle.versions,
-        opponentIdentity(battle),
-      ))
+      (validateInference &&
+        !inferenceResultMatchesBattle(
+          inference.result,
+          battle.versions,
+          opponentIdentity(battle),
+        )))
       ? { ...inference, result: null }
       : inference;
   const inferenceOpponent =
+    !validateInference ||
     displayedInference?.result === null ||
     displayedInference?.result === undefined
       ? currentOpponent(battle)
@@ -1398,6 +1402,8 @@ export function BattleWorkspace({
   initialBattle,
   selectionPolicy,
   enableCalculation = true,
+  inference: externalInference,
+  onInferenceRetry,
 }: {
   session: SyncSession;
   owner: string;
@@ -1409,6 +1415,8 @@ export function BattleWorkspace({
   initialBattle?: BattleWorkspaceInitialState;
   selectionPolicy?: BattleSelectionPolicy;
   enableCalculation?: boolean;
+  inference?: OpponentInferenceState;
+  onInferenceRetry?: () => void;
 }) {
   const [openedDb, setOpenedDb] = useState<BattleLocal | null>(null);
   const db = localBattle ?? openedDb;
@@ -1561,6 +1569,7 @@ export function BattleWorkspace({
     visible &&
     !localBattle &&
     !initialBattle &&
+    externalInference === undefined &&
     saved &&
     !saved.recoveredAs &&
     displayedEditor.current?.battle.status === "active"
@@ -1712,11 +1721,26 @@ export function BattleWorkspace({
     });
     setInferenceAttempt((value) => value + 1);
   };
-  const displayedInference: OpponentInferenceState = inferenceBattleId
-    ? inference.battleId === inferenceBattleId
-      ? inference
-      : { status: "loading", result: null, battleId: inferenceBattleId }
-    : { status: "idle", result: null };
+  const displayedInference: OpponentInferenceState =
+    externalInference !== undefined
+      ? externalInference.battleId === displayedEditor.current?.battle.id
+        ? externalInference
+        : {
+            status: "loading",
+            result: null,
+            ...(displayedEditor.current?.battle.id && {
+              battleId: displayedEditor.current.battle.id,
+            }),
+          }
+      : inferenceBattleId
+        ? inference.battleId === inferenceBattleId
+          ? inference
+          : { status: "loading", result: null, battleId: inferenceBattleId }
+        : { status: "idle", result: null };
+  const inferenceRetry =
+    externalInference === undefined
+      ? (onInferenceRetry ?? retryInference)
+      : onInferenceRetry;
   async function perform(
     action: (active: () => boolean) => Promise<void>,
     failureMessage = localBattle
@@ -2498,7 +2522,8 @@ export function BattleWorkspace({
             {...(master ? { master } : {})}
             {...(facts ? { facts } : {})}
             inference={displayedInference}
-            onInferenceRetry={retryInference}
+            validateInference={externalInference === undefined}
+            {...(inferenceRetry ? { onInferenceRetry: inferenceRetry } : {})}
             {...(selectionPolicy ? { selectionPolicy } : {})}
             change={(editor) => dispatchEdit(() => editor)}
             dispatch={dispatchEdit}
