@@ -578,7 +578,7 @@ test("通常起動と本番の配信物にデモを含めない", async ({ page 
   expect(files).toContain(join(dist, "index.html"));
   for (const file of files) {
     expect(file).not.toMatch(/demo\.html$/);
-    if (/\.(js|html|json)$/.test(file)) {
+    if (/\.(js|html|json|webmanifest|css)$/.test(file)) {
       const content = readFileSync(file, "utf8");
       expect(
         content.includes(label) ||
@@ -2346,4 +2346,167 @@ test("開発用デモのリセットは別タブの状態を変更しない", as
   await expect(weather(page)).toHaveValue("rain");
   await expect(undo(page)).toBeEnabled();
   await other.close();
+});
+
+test("開発用デモで選出から計算・推定・終了・次戦開始までを1本通す", async ({
+  page,
+}) => {
+  await mockPokemonImages(page);
+  await installDemoInferenceWorker(page);
+  const requests: string[] = [];
+  page.on("request", (request) => {
+    requests.push(new URL(request.url()).pathname);
+  });
+  await page.goto(new URL("demo.html", process.env.PC_DEV_URL).href);
+
+  const scene = page.getByRole("group", { name: "デモ場面", exact: true });
+  const preparingScene = scene.getByRole("button", {
+    name: "選出前",
+    exact: true,
+  });
+  const workspace = page.getByRole("region", {
+    name: "対戦ワークスペース",
+    exact: true,
+  });
+  const editor = workspace.getByRole("region", {
+    name: "対戦編集",
+    exact: true,
+  });
+  const own = workspace.getByRole("region", {
+    name: "自分の6枠",
+    exact: true,
+  });
+  const selects = own.getByRole("combobox", { name: "選出", exact: true });
+  const start = workspace.getByRole("button", {
+    name: "対戦開始",
+    exact: true,
+  });
+  const actual = workspace.getByRole("region", {
+    name: "実際の状態で計算",
+    exact: true,
+  });
+  const damages = actual.locator("tbody tr td:last-child");
+  const inference = workspace.getByRole("region", {
+    name: "相手の型推定と判明済みの情報",
+    exact: true,
+  });
+
+  await expect
+    .poll(async () => (await demoInferenceWorkers(page)).length)
+    .toBe(1);
+  await preparingScene.click();
+  await expect
+    .poll(async () => (await demoInferenceWorkers(page)).length)
+    .toBe(2);
+  await expect(preparingScene).toHaveAttribute("aria-pressed", "true");
+  await expect(editor).toHaveAttribute("data-phase", "preparing");
+  await expect(
+    workspace.getByText("対戦状況: 選出中", { exact: true }),
+  ).toBeVisible();
+  await expect(start).toBeDisabled();
+  await selects.nth(1).selectOption("selected");
+  await selects.nth(0).selectOption("selected");
+  await selects.nth(4).selectOption("selected");
+  await expect(own.locator("fieldset").nth(1)).toContainText("選出順: 1番目");
+  await expect(own.locator("fieldset").nth(0)).toContainText("選出順: 2番目");
+  await expect(own.locator("fieldset").nth(4)).toContainText("選出順: 3番目");
+  await expect(start).toBeEnabled();
+  await start.click();
+
+  await expect(editor).toHaveAttribute("data-phase", "active");
+  await expect(
+    workspace.getByText("対戦状況: 対戦中", { exact: true }),
+  ).toBeVisible();
+  const orders = own.getByRole("combobox", { name: "選出順", exact: true });
+  await expect(orders.nth(1)).toHaveValue("1");
+  await expect(orders.nth(0)).toHaveValue("2");
+  await expect(orders.nth(4)).toHaveValue("3");
+  await expect(actual.locator("tbody tr")).toHaveCount(8);
+  await expect(damages).toHaveText(damageRanges(8));
+  await expect
+    .poll(
+      async () => (await demoInferenceWorkers(page))[1]?.resultObservationIds,
+    )
+    .toEqual(["11111111-1111-4111-8111-111111111111"]);
+  const inferenceWorker = (await demoInferenceWorkers(page))[1];
+  if (!inferenceWorker) throw new Error("Missing inference worker");
+  expect(inferenceWorker.candidates).toBeGreaterThan(0);
+  expect(inferenceWorker.errors).toBe(0);
+  await expect(
+    inference.locator(".battle-inference-candidate").first(),
+  ).toContainText("ガブリアス");
+  await expect(inference.getByText(/環境参照なし/)).toBeVisible();
+
+  await workspace
+    .getByRole("combobox", { name: "勝敗", exact: true })
+    .selectOption("win");
+  await workspace.getByLabel("理由", { exact: true }).fill("通し確認");
+  await workspace
+    .getByLabel("タグ（カンマ区切り）", { exact: true })
+    .fill("通し");
+  await workspace
+    .getByRole("textbox", { name: "メモ", exact: true })
+    .fill("選出から次戦まで");
+  page.once("dialog", (dialog) => void dialog.accept());
+  await workspace
+    .getByRole("button", { name: "結果を保存して終了", exact: true })
+    .click();
+
+  await expect(
+    workspace.getByText("対戦状況: 終了済み", { exact: true }),
+  ).toBeVisible();
+  const summary = workspace.getByRole("region", {
+    name: "保存した対戦結果",
+    exact: true,
+  });
+  await expect(summary).toContainText("終了: 勝ち");
+  await expect(summary).toContainText("通し確認");
+  await expect(summary).toContainText("選出から次戦まで");
+  await expect(summary).toContainText("タグ: 通し");
+  await workspace
+    .getByRole("button", { name: "選出から次の対戦を始める", exact: true })
+    .click();
+
+  await expect
+    .poll(async () => (await demoInferenceWorkers(page)).length)
+    .toBe(3);
+  await expect(preparingScene).toHaveAttribute("aria-pressed", "true");
+  await expect(editor).toHaveAttribute("data-phase", "preparing");
+  await expect(
+    workspace.getByText("対戦状況: 選出中", { exact: true }),
+  ).toBeVisible();
+  await expect(summary).toHaveCount(0);
+  await expect(workspace).not.toContainText("選出から次戦まで");
+  await expect(start).toBeDisabled();
+  await selects.nth(1).selectOption("selected");
+  await selects.nth(0).selectOption("selected");
+  await selects.nth(4).selectOption("selected");
+  await expect(start).toBeEnabled();
+  await start.click();
+
+  await expect(editor).toHaveAttribute("data-phase", "active");
+  await expect(
+    workspace.getByText("対戦状況: 対戦中", { exact: true }),
+  ).toBeVisible();
+  await expect(actual.locator("tbody tr")).toHaveCount(8);
+  await expect(damages).toHaveText(damageRanges(8));
+  await expect
+    .poll(
+      async () => (await demoInferenceWorkers(page))[2]?.resultObservationIds,
+    )
+    .toEqual(["11111111-1111-4111-8111-111111111111"]);
+  await expect(
+    inference.locator(".battle-inference-candidate").first(),
+  ).toBeVisible();
+  expect(
+    requests.filter((path) =>
+      /^\/(api\/|src\/(main|shellGate)\.|sw\.js)/.test(path),
+    ),
+  ).toEqual([]);
+  expect(
+    await page.evaluate(async () => ({
+      localStorage: localStorage.length,
+      indexedDB: (await indexedDB.databases()).length,
+    })),
+  ).toEqual({ localStorage: 0, indexedDB: 0 });
 });
