@@ -310,6 +310,160 @@ it("近似スコアと環境確率を混同せず、未探索と矛盾を補完�
   expect(emptyHtml).not.toContain("0%");
 });
 
+it("観測ごとの適用根拠と未検証状態を表示し、旧形式・空配列・未対応候補を区別する", () => {
+  const candidate = inferenceResult().candidates[0];
+  if (!candidate) throw new Error("Missing candidate");
+  const evidence = [
+    {
+      candidateId: candidate.build.id,
+      observationId: id(201),
+      eventId: id(202),
+      likelihood: null,
+      applied: false,
+      reason: "unverified-observation",
+    },
+    {
+      candidateId: candidate.build.id,
+      observationId: id(203),
+      eventId: id(204),
+      likelihood: 0.6,
+      applied: true,
+      reason: "damage-distribution",
+    },
+  ];
+  const html = renderToStaticMarkup(
+    <OpponentInference
+      inference={{ status: "ready", result: inferenceResult({ evidence }) }}
+    />,
+  );
+  expect(html).toContain("観測ごとの適用根拠・未検証状態");
+  expect(html).toContain(
+    `候補 ${candidate.build.id} / イベント ${id(202)}: 不適用、観測が未検証`,
+  );
+  expect(html).toContain(
+    `候補 ${candidate.build.id} / イベント ${id(204)}: 適用、ダメージ乱数分布（尤度 0.6）`,
+  );
+  expect(html).not.toContain("unverified-observation");
+
+  const legacy = renderToStaticMarkup(
+    <OpponentInference
+      inference={{ status: "ready", result: inferenceResult() }}
+    />,
+  );
+  expect(legacy).toContain("この旧形式の結果には根拠が保存されていません。");
+  expect(legacy).not.toContain("評価された観測はありません。");
+
+  const empty = renderToStaticMarkup(
+    <OpponentInference
+      inference={{ status: "ready", result: inferenceResult({ evidence: [] }) }}
+    />,
+  );
+  expect(empty).toContain("評価された観測はありません。");
+
+  const unsupported = inferenceResult({
+    targetPokemonId: id(999),
+    candidates: [
+      {
+        ...candidate,
+        build: { ...candidate.build, id: id(103), speciesId: "rotomwash" },
+      },
+    ],
+    evidence: [
+      {
+        candidateId: id(103),
+        observationId: null,
+        eventId: id(202),
+        likelihood: null,
+        applied: false,
+        reason: "unsupported-reason",
+      },
+    ],
+  });
+  const unsupportedHtml = renderToStaticMarkup(
+    <OpponentInference
+      inference={{ status: "ready", result: unsupported }}
+      opponent={opponent()}
+      species={[
+        { id: "garchomp", nameJa: "ガブリアス" },
+        { id: "rotomwash", nameJa: "ウォッシュロトム" },
+      ]}
+    />,
+  );
+  expect(unsupportedHtml).toContain("ウォッシュロトム");
+  expect(unsupportedHtml).toContain("未対応の根拠: unsupported-reason");
+
+  const prototypeReason = inferenceResult({
+    evidence: [
+      {
+        candidateId: candidate.build.id,
+        observationId: null,
+        eventId: id(205),
+        likelihood: null,
+        applied: false,
+        reason: "__proto__",
+      },
+    ],
+  });
+  const prototypeHtml = renderToStaticMarkup(
+    <OpponentInference
+      inference={{ status: "ready", result: prototypeReason }}
+    />,
+  );
+  expect(prototypeHtml).toContain("未対応の根拠: __proto__");
+});
+
+it("同じ種族の複数候補でも候補IDで根拠を照合し、候補外の根拠も保持する", () => {
+  const candidate = inferenceResult().candidates[0];
+  if (!candidate) throw new Error("Missing candidate");
+  const second = {
+    ...candidate,
+    build: {
+      ...candidate.build,
+      id: id(102),
+      natureId: "adamant",
+      moves: ["outrage"],
+    },
+    weight: 0.25,
+  };
+  const result = inferenceResult({
+    candidates: [candidate, second],
+    evidence: [
+      {
+        candidateId: candidate.build.id,
+        observationId: id(201),
+        eventId: id(202),
+        likelihood: 0.6,
+        applied: true,
+        reason: "damage-distribution",
+      },
+      {
+        candidateId: second.build.id,
+        observationId: id(201),
+        eventId: id(203),
+        likelihood: 0.4,
+        applied: true,
+        reason: "damage-distribution",
+      },
+      {
+        candidateId: id(103),
+        observationId: id(201),
+        eventId: id(204),
+        likelihood: null,
+        applied: false,
+        reason: "unverified-observation",
+      },
+    ],
+  });
+  const html = renderToStaticMarkup(
+    <OpponentInference inference={{ status: "ready", result }} />,
+  );
+  expect(html).toContain(`<p>候補 ${candidate.build.id}</p>`);
+  expect(html).toContain(`<p>候補 ${second.build.id}</p>`);
+  expect(html).toContain(`候補 ${candidate.build.id} / イベント ${id(202)}`);
+  expect(html).toContain(`候補 ${second.build.id} / イベント ${id(203)}`);
+  expect(html).toContain(`候補 ${id(103)} / イベント ${id(204)}`);
+});
+
 it("読み込み中・結果なし・取得不可を表示し、失敗時に再確認できる", () => {
   const states: OpponentInferenceState[] = [
     { status: "loading", result: null },

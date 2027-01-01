@@ -12,6 +12,7 @@ import {
 import { hpPresentation } from "./battleHpPresentation";
 import type { NamedEntry } from "./CatalogChoice";
 import { catalogDisplayName, statLabels } from "./freeCalculationPresentation";
+import { inferenceReason } from "./inferencePresentation";
 import { natureChoices } from "./NatureChoice";
 
 import { type ImageUse, pokemonImage } from "./pokemonImages";
@@ -322,6 +323,27 @@ export function OpponentInference({
               矛盾: {text}
             </p>
           ))}
+          <details>
+            <summary>観測ごとの適用根拠・未検証状態</summary>
+            {result.evidence === undefined ? (
+              <p>この旧形式の結果には根拠が保存されていません。</p>
+            ) : result.evidence.length === 0 ? (
+              <p>評価された観測はありません。</p>
+            ) : (
+              <ul>
+                {result.evidence.map((row, index) => (
+                  <li key={`${row.candidateId}:${index}`}>
+                    候補 {row.candidateId} / イベント {row.eventId}:{" "}
+                    {row.applied ? "適用" : "不適用"}、
+                    {inferenceReason(row.reason)}
+                    {row.applied && row.likelihood !== null
+                      ? `（尤度 ${row.likelihood}）`
+                      : ""}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </details>
           {result.candidates.length ? (
             <ul className="battle-inference-candidates">
               {result.candidates.map((candidate, index) => (
@@ -329,6 +351,7 @@ export function OpponentInference({
                   key={`${candidate.build.id}:${index}`}
                   className="battle-inference-candidate"
                 >
+                  <p>候補 {candidate.build.id}</p>
                   <p>
                     <strong>
                       {pokemonName(species, candidate.build.speciesId)}

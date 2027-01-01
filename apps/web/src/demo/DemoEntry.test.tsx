@@ -1,7 +1,11 @@
 import type { ReactElement, ReactNode } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
-import type { WorkerResponse } from "../../../../packages/domain/src/index";
+import {
+  inferenceResultSchema,
+  type WorkerResponse,
+} from "../../../../packages/domain/src/index";
 import type { BattleCatalog } from "../BattleCalculation";
+import type { OpponentInferenceState } from "../BattlePresentation";
 import { BattleWorkspace } from "../BattleWorkspace";
 import type { BattleWorkspaceInitialState } from "../battlePreparation";
 import type { DemoBattleStore, DemoLocalBattle } from "./battles";
@@ -76,6 +80,8 @@ type Element = ReactElement<{
   onBattleState: (id: string, active: boolean) => void;
   onBattleOpened?: (id: string) => void;
   onEditing: (editing: boolean) => void;
+  inference?: OpponentInferenceState;
+  onInferenceRetry?: () => void;
   onNextBattle?: () => void;
 }>;
 
@@ -110,6 +116,68 @@ function initial(value: DemoLocalBattle): BattleWorkspaceInitialState {
     saved: { id: value.id, sequence: value.sequence, editor: value.editor },
     catalog,
   };
+}
+
+function inferenceResult(weight = 0.75) {
+  return inferenceResultSchema.parse({
+    schemaVersion: 1,
+    revision: 0,
+    targetPokemonId: "00000000-0000-4000-8000-000000000201",
+    candidates: [
+      {
+        build: {
+          schemaVersion: 1,
+          revision: 0,
+          id: "00000000-0000-4000-8000-000000000101",
+          speciesId: "garchomp",
+          level: 50,
+          stats: { hp: 215, atk: 182, def: 115, spa: 85, spd: 105, spe: 154 },
+          natureId: "jolly",
+          statPoints: { hp: 0, atk: 32, def: 0, spa: 0, spd: 0, spe: 32 },
+          abilityId: "roughskin",
+          itemId: "lifeorb",
+          moves: ["earthquake"],
+        },
+        weight,
+        listed: true,
+      },
+    ],
+    weightMeaning: "approximate",
+    contradictions: [],
+    observationIds: [],
+    observationHash: "hash",
+    search: {
+      explored: 1,
+      unexplored: 0,
+      cutoffReason: null,
+      generation: {
+        kind: "finite-profiles",
+        visited: 1,
+        candidates: 1,
+        complete: true,
+      },
+    },
+    versions: {
+      rulesetId: "r",
+      dataVersion: "v",
+      engineVersion: "m02-v2",
+      inferenceVersion: "m05",
+      metaVersion: null,
+    },
+    calculatedAt: "2026-12-06T00:00:00.000Z",
+    expiresAt: "2026-12-13T00:00:00.000Z",
+  });
+}
+
+function resultResponse(result = inferenceResult()) {
+  return { kind: "result", payload: result } as unknown as WorkerResponse;
+}
+
+function errorResponse() {
+  return {
+    kind: "error",
+    payload: { code: "INFERENCE_FAILED", retryable: false },
+  } as unknown as WorkerResponse;
 }
 
 function render(
@@ -229,6 +297,7 @@ it("保存対戦の表示通知で場面選択と推定を同期し、同じ場�
   const tree = render(battleStore, initialBattle);
 
   expect(runDemoInference).toHaveBeenCalledTimes(1);
+  expect(workspace(tree).props.inference).toMatchObject({ battleId: "a" });
   const first = inferenceRuns[0];
   if (!first) throw new Error("Missing first inference run");
   workspace(tree).props.onBattleOpened?.("a");
@@ -243,6 +312,11 @@ it("保存対戦の表示通知で場面選択と推定を同期し、同じ場�
   const synced = render(battleStore, initialBattle);
   expect(sceneButton(synced, "選出前").props["aria-pressed"]).toBe(true);
   expect(workspace(synced).key).toBe("0");
+  expect(workspace(synced).props.inference).toMatchObject({
+    status: "loading",
+    result: null,
+    battleId: "b",
+  });
   workspace(synced).props.onBattleOpened?.("b");
   expect(second.stop).not.toHaveBeenCalled();
   expect(runDemoInference).toHaveBeenCalledTimes(2);
@@ -255,6 +329,53 @@ it("保存対戦の表示通知で場面選択と推定を同期し、同じ場�
   expect(sceneButton(switched, "対戦中").props["aria-pressed"]).toBe(true);
   expect(workspace(switched).props.initialBattle?.saved.id).toBe("a");
   expect(workspace(switched).key).toBe("1");
+  expect(workspace(switched).props.inference).toMatchObject({
+    status: "loading",
+    result: null,
+    battleId: "a",
+  });
+});
+
+it("保存対戦の表示通知後に推定失敗から再確認すると、切り替え先の対戦IDで再実行する", () => {
+  const { store: battleStore } = store({
+    a: row("a", "active"),
+    b: row("b", "active"),
+  });
+  const initialBattle = initial(row("a", "active"));
+  const tree = render(battleStore, initialBattle);
+
+  workspace(tree).props.onBattleOpened?.("b");
+  expect(runDemoInference).toHaveBeenCalledTimes(2);
+  const second = inferenceRuns[1];
+  if (!second) throw new Error("Missing second inference run");
+  second.failed();
+  const failed = render(battleStore, initialBattle);
+  expect(workspace(failed).props.inference).toMatchObject({
+    status: "unavailable",
+    result: null,
+    battleId: "b",
+  });
+
+  workspace(failed).props.onInferenceRetry?.();
+  expect(second.stop).toHaveBeenCalledTimes(1);
+  expect(runDemoInference).toHaveBeenCalledTimes(3);
+  const retrying = render(battleStore, initialBattle);
+  expect(workspace(retrying).props.inference).toMatchObject({
+    status: "loading",
+    result: null,
+    battleId: "b",
+  });
+
+  const result = inferenceResult();
+  const third = inferenceRuns[2];
+  if (!third) throw new Error("Missing third inference run");
+  third.receive(resultResponse(result));
+  const ready = render(battleStore, initialBattle);
+  expect(workspace(ready).props.inference).toMatchObject({
+    status: "ready",
+    result,
+    battleId: "b",
+  });
 });
 
 it("未保存の編集候補がある間は別場面への切替を止める", async () => {
@@ -392,29 +513,110 @@ it("場面の表示中に合成観測の推定を開始し、リセット・場�
   expect(third.stop).toHaveBeenCalledTimes(1);
 });
 
-it("リセットで停止した場面の遅延した成功・失敗応答を採用しない", async () => {
+it("推定の開始・成功・失敗・再確認を状態へ反映する", () => {
   const active = row("a", "active");
+  const { store: battleStore } = store({ a: active });
+  const tree = render(battleStore, initial(active));
+
+  expect(workspace(tree).props.inference).toMatchObject({
+    status: "loading",
+    result: null,
+    battleId: "a",
+  });
+  const first = inferenceRuns[0];
+  if (!first) throw new Error("Missing first inference run");
+  const result = inferenceResult();
+  first.receive(resultResponse(result));
+  const ready = render(battleStore, initial(active));
+  expect(workspace(ready).props.inference).toMatchObject({
+    status: "ready",
+    result,
+    battleId: "a",
+  });
+
+  workspace(ready).props.onInferenceRetry?.();
+  expect(first.stop).toHaveBeenCalledTimes(1);
+  expect(runDemoInference).toHaveBeenCalledTimes(2);
+  const retrying = render(battleStore, initial(active));
+  expect(workspace(retrying).props.inference).toMatchObject({
+    status: "loading",
+    result: null,
+    battleId: "a",
+  });
+
+  const second = inferenceRuns[1];
+  if (!second) throw new Error("Missing second inference run");
+  second.failed();
+  const failed = render(battleStore, initial(active));
+  expect(workspace(failed).props.inference).toMatchObject({
+    status: "unavailable",
+    result: null,
+    battleId: "a",
+  });
+
+  workspace(failed).props.onInferenceRetry?.();
+  expect(second.stop).toHaveBeenCalledTimes(1);
+  expect(runDemoInference).toHaveBeenCalledTimes(3);
+  const third = inferenceRuns[2];
+  if (!third) throw new Error("Missing third inference run");
+  third.receive(errorResponse());
+  const errored = render(battleStore, initial(active));
+  expect(workspace(errored).props.inference).toMatchObject({
+    status: "unavailable",
+    result: null,
+    battleId: "a",
+  });
+});
+
+it.each([
+  "場面変更",
+  "リセット",
+] as const)("%sで停止した旧推定の遅延した成功・失敗応答を採用しない", async (operation) => {
+  const active = row("a", "active");
+  const preparing = row("b", "preparing");
   const resetBattle = row("a", "reset");
   const reset = vi.fn(async () => resetBattle);
-  const { store: battleStore } = store({ a: active }, reset);
-  const tree = render(battleStore, initial(active));
+  const { store: battleStore } = store({ a: active, b: preparing }, reset);
+  const initialBattle = initial(active);
+  const tree = render(battleStore, initialBattle);
   const first = inferenceRuns[0];
   if (!first) throw new Error("Missing first inference run");
 
-  resetButton(tree).props.onClick?.();
+  const firstResult = inferenceResult(0.75);
+  first.receive(resultResponse(firstResult));
+  const ready = render(battleStore, initialBattle);
+  expect(workspace(ready).props.inference).toMatchObject({
+    status: "ready",
+    result: firstResult,
+  });
+
+  if (operation === "リセット") resetButton(tree).props.onClick?.();
+  else sceneButton(tree, "選出前").props.onClick?.();
   expect(first.stop).toHaveBeenCalledTimes(1);
   await settle();
-  const resetTree = render(battleStore, initial(active));
-  const expected = workspace(resetTree).props.initialBattle?.saved;
+  const switched = render(battleStore, initialBattle);
+  expect(runDemoInference).toHaveBeenCalledTimes(2);
+  expect(workspace(switched).props.inference).toMatchObject({
+    status: "loading",
+    result: null,
+  });
+  if (operation === "リセット")
+    expect(workspace(switched).props.initialBattle?.saved.editor).toEqual(
+      resetBattle.editor,
+    );
 
-  first.receive({ kind: "result" } as unknown as WorkerResponse);
+  first.receive(resultResponse(inferenceResult(0.25)));
+  const afterLateSuccess = render(battleStore, initialBattle);
+  expect(workspace(afterLateSuccess).props.inference).toMatchObject({
+    status: "loading",
+    result: null,
+  });
   first.failed();
-  const afterLate = render(battleStore, initial(active));
-
-  expect(workspace(afterLate).props.initialBattle?.saved).toEqual(expected);
-  expect(
-    elements(afterLate).some((element) => element.props.role === "alert"),
-  ).toBe(false);
+  const afterLateFailure = render(battleStore, initialBattle);
+  expect(workspace(afterLateFailure).props.inference).toMatchObject({
+    status: "loading",
+    result: null,
+  });
 });
 
 it("終了後は選出前の対戦を初期化し、次の対戦として読み込む", async () => {

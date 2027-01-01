@@ -48,5 +48,7 @@ const reasons: Record<string, string> = {
   "speed-order-including-ties": "同速を含む行動順",
 };
 export function inferenceReason(reason: string) {
-  return reasons[reason] ?? `未対応の根拠: ${reason}`;
+  return Object.hasOwn(reasons, reason)
+    ? reasons[reason]
+    : `未対応の根拠: ${reason}`;
 }

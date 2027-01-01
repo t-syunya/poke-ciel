@@ -127,6 +127,8 @@ function renderWorkspace(
   initialBattle?: Parameters<typeof BattleWorkspace>[0]["initialBattle"],
   selectionPolicy?: BattleSelectionPolicy,
   onBattleOpened?: (id: string) => void,
+  inference?: OpponentInferenceState,
+  onInferenceRetry?: () => void,
   onNextBattle?: Parameters<typeof BattleWorkspace>[0]["onNextBattle"],
 ) {
   hooks.cursor = 0;
@@ -139,6 +141,8 @@ function renderWorkspace(
     ...(initialBattle && { initialBattle }),
     ...(selectionPolicy && { selectionPolicy }),
     ...(onBattleOpened && { onBattleOpened }),
+    ...(inference && { inference }),
+    ...(onInferenceRetry && { onInferenceRetry }),
     ...(onNextBattle && { onNextBattle }),
   });
 }
@@ -295,8 +299,7 @@ function runInferenceEffect() {
   const effect = hooks.effects[4];
   if (!effect) throw new Error("Missing inference effect");
   const cleanup = (effect as unknown as () => (() => void) | undefined)();
-  if (!cleanup) throw new Error("Missing inference cleanup");
-  return cleanup;
+  return cleanup ?? (() => {});
 }
 function inferenceHtml(tree: unknown) {
   return renderToStaticMarkup(OpponentInference(inferenceElement(tree)));
@@ -1805,6 +1808,116 @@ it("開いたままの画面も各同期周期で端末の最新保存を読み�
     cleanup?.();
     vi.useRealTimers();
   }
+});
+
+it("外部指定の推定を内部取得より優先し、再確認を外部へ委譲する", async () => {
+  const saved = activeSavedBattle("v", 126);
+  const internalResult = inferenceResultFor("v", "synthetic", id(23));
+  const externalResult = inferenceResultFor(
+    "other-version",
+    "rotomwash",
+    id(999),
+  );
+  const external: OpponentInferenceState = {
+    status: "ready",
+    result: externalResult,
+    battleId: saved.id,
+  };
+  const onInferenceRetry = vi.fn();
+  const loadTemporary = vi
+    .fn()
+    .mockResolvedValue(inferenceEnvelope(saved.id, internalResult));
+  const session = {
+    owner: "owner",
+    generation: 1,
+    loadTemporary,
+  } as unknown as SyncSession;
+  const render = () =>
+    renderWorkspace(
+      session,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      external,
+      onInferenceRetry,
+    );
+
+  render();
+  hooks.values[0] = { load: vi.fn(), save: vi.fn() };
+  hooks.values[1] = saved;
+  hooks.values[7] = [{ id: "rotomwash", nameJa: "ウォッシュロトム" }];
+  hooks.effects = [];
+  render();
+  const cleanup = runInferenceEffect();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const rendered = render();
+  const html = inferenceHtml(rendered);
+  expect(html).toContain("ウォッシュロトム");
+  expect(html).toContain("探索済み候補内の近似スコア: 50%");
+  expect(html).not.toContain("推定結果なし");
+  expect(inferenceState(rendered)).toEqual(external);
+  expect(loadTemporary).not.toHaveBeenCalled();
+
+  inferenceElement(rendered).onRetry?.();
+  expect(onInferenceRetry).toHaveBeenCalledTimes(1);
+  cleanup();
+});
+
+it("外部推定の対象対戦が表示中の保存対戦と異なる間は旧結果を表示しない", async () => {
+  const previous = activeSavedBattle("v", 126);
+  const next = activeSavedBattle("v", 127);
+  const result = inferenceResultFor("v", "rotomwash", id(999));
+  let external: OpponentInferenceState = {
+    status: "ready",
+    result,
+    battleId: previous.id,
+  };
+  const load = vi.fn().mockResolvedValue(next);
+  const localBattle = {
+    load,
+    save: vi.fn(),
+    list: vi.fn(),
+    close: vi.fn(),
+    loadCatalog: vi.fn(),
+  } as unknown as Parameters<typeof BattleWorkspace>[0]["localBattle"];
+  const onBattleOpened = vi.fn();
+  const render = () =>
+    renderWorkspace(
+      {} as SyncSession,
+      localBattle,
+      undefined,
+      undefined,
+      onBattleOpened,
+      external,
+    );
+
+  render();
+  hooks.values[1] = previous;
+  hooks.values[7] = [{ id: "rotomwash", nameJa: "ウォッシュロトム" }];
+  hooks.values[8] = loadedMaster(previous.editor);
+  const beforeOpen = render();
+  expect(inferenceState(beforeOpen)).toEqual(external);
+
+  field(render(), "保存対戦ID").props.onChange?.({
+    target: { value: next.id },
+  });
+  button(render(), "開く").props.onClick?.();
+  await vi.waitFor(() => expect(hooks.values[1]).toEqual(next));
+
+  const opened = render();
+  expect(onBattleOpened).not.toHaveBeenCalled();
+  expect(inferenceState(opened)).toEqual({
+    status: "loading",
+    result: null,
+    battleId: next.id,
+  });
+  const openedHtml = inferenceHtml(opened);
+  expect(openedHtml).toContain("推定結果を読み込み中です。");
+  expect(openedHtml).not.toContain("探索済み候補内の近似スコア");
+
+  external = { status: "ready", result, battleId: next.id };
+  expect(inferenceState(render())).toEqual(external);
 });
 
 it("activeで表示中の対戦だけ現在IDの保存済み推定を読み、保存形式を区別しない", async () => {
@@ -4683,6 +4796,79 @@ it("最大HP不明の割合ゲージは0〜100を割合のまま編集し、実�
   }
 });
 
+it("推定検証を無効にすると外部の不一致候補と現在の相手の判明情報を表示し、仮想編集と干渉しない", () => {
+  let editor = initial();
+  const opponent = editor.battle.opponent[0];
+  if (!opponent) throw new Error("Missing opponent");
+  editor = {
+    ...editor,
+    battle: activateBattle(
+      revealBattleInfo(editor.battle, {
+        ...opponent.revealed,
+        abilityId: showdownIdSchema.parse("pressure"),
+      }),
+    ),
+  };
+  const result = inferenceResultFor(
+    "other-version",
+    "rotomwash",
+    id(999),
+    undefined,
+    0.42,
+  );
+  const inference: OpponentInferenceState = { status: "ready", result };
+  const render = () => {
+    hooks.cursor = 0;
+    return BattleEditorView({
+      editor,
+      change: (next) => {
+        editor = next;
+      },
+      species: [
+        { id: build.speciesId, nameJa: "試験甲" },
+        { id: "rotomwash", nameJa: "ウォッシュロトム" },
+      ],
+      facts: {
+        moves: [],
+        abilities: [{ id: "pressure", nameJa: "プレッシャー" }],
+        items: [],
+      },
+      inference,
+      validateInference: false,
+    });
+  };
+  const inferenceMarkup = () => {
+    const panel = elements(render()).find(
+      (element) => element.type === OpponentInference,
+    );
+    if (!panel) throw new Error("Missing inference panel");
+    return renderToStaticMarkup(
+      OpponentInference(panel.props as InferencePanelProps),
+    );
+  };
+  const actualBefore = structuredClone(editor.battle);
+  const inferenceBefore = inferenceMarkup();
+  expect(inferenceBefore).toContain("ウォッシュロトム");
+  expect(inferenceBefore).toContain("探索済み候補内の近似スコア: 42%");
+  expect(inferenceBefore).toContain("試験甲");
+  expect(inferenceBefore).toContain("プレッシャー");
+  expect(inferenceBefore).not.toContain("現在の対面相手は未選択です。");
+
+  button(render(), "実際から仮想を作成").props.onClick?.();
+  const virtualArea = elements(render()).find(
+    (entry) => entry.props.className === "battle-virtual",
+  );
+  const stateFields = elements(virtualArea).find(
+    (entry) => entry.type === BattleStateFields,
+  ) as ReactElement<Parameters<typeof BattleStateFields>[0]> | undefined;
+  if (!stateFields) throw new Error("Missing virtual state fields");
+  field(BattleStateFields(stateFields.props), "天候").props.onChange?.({
+    target: { value: "sun" },
+  });
+  expect(editor.battle).toEqual(actualBefore);
+  expect(inferenceMarkup()).toBe(inferenceBefore);
+});
+
 it("仮想の天候・壁・HP・候補は実観測と判明情報を変えず、Undo/Redoと独立する", () => {
   let editor = initial();
   const opponent = editor.battle.opponent[0];
@@ -5856,6 +6042,8 @@ it("デモの終了取消は編集を保ち、確定連打は終了保存を重�
         { ...store, save },
         initialBattle,
         demoBattleSelectionPolicy,
+        undefined,
+        undefined,
         undefined,
         onNextBattle,
       );
